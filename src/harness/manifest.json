@@ -1,0 +1,146 @@
+{
+  "$comment": "src/harness/registry 的静态快照（原 benchmark/harness/manifest.json，2026-12-09 迁入）。生成脚本 export_harness_manifest.py 已删除；resolved_path 为 2026-12-08 本机快照值；打桩机制已移除（stubbed 字段与本地 stub 兜底不再存在）。",
+  "generated_at": "2026-12-08T11:56:28",
+  "resolution": "KB_HARNESS_<KEY>_CMD 环境变量 → 系统 PATH → 项目 npm node_modules（未命中 → 诚实降级 API 直连）",
+  "harnesses": [
+    {
+      "id": "OpenCode",
+      "mode": "cli",
+      "cli": "opencode",
+      "cmd_override_env": "KB_HARNESS_OPENCODE_CMD",
+      "resolved_path": "C:\\Users\\y00842095\\Desktop\\kb-bench-kit\\website\\frontend\\node_modules\\opencode-windows-x64/bin/opencode.exe",
+      "parser": "opencode-json",
+      "template": [
+        "{cli}",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        "volc/{model}",
+        "{q}"
+      ],
+      "install": "npm i -g opencode-ai（Windows 补装 opencode-windows-x64）",
+      "note": "",
+      "required_env": {},
+      "optional_env": {}
+    },
+    {
+      "id": "Claude Code",
+      "mode": "cli",
+      "cli": "claude",
+      "cmd_override_env": "KB_HARNESS_CLAUDE_CODE_CMD",
+      "resolved_path": "C:\\Users\\y00842095\\Desktop\\kb-bench-kit\\website\\frontend\\node_modules\\@anthropic-ai/claude-code/bin/claude.exe",
+      "parser": "claude-json",
+      "template": [
+        "{cli}",
+        "-p",
+        "{q}",
+        "--output-format",
+        "stream-json",
+        "--verbose"
+      ],
+      "install": "npm i -g @anthropic-ai/claude-code && node <pkg>/install.cjs",
+      "note": "官方 Anthropic 兼容端点，env 齐备即免 /login",
+      "required_env": {
+        "ANTHROPIC_AUTH_TOKEN": "方舟控制台 API Key（ark.volcengine.com/region:cn-beijing/apikey）；注意 apigateway 网关 key 不通用"
+      },
+      "optional_env": {
+        "ANTHROPIC_BASE_URL": {
+          "default": "https://ark.cn-beijing.volces.com/api/compatible",
+          "hint": "火山方舟 Anthropic 兼容端点（默认值即可）"
+        },
+        "ANTHROPIC_MODEL": {
+          "default": "volcengine/deepseek-v4.1-flash",
+          "hint": "方舟 Model ID（默认 deepseek-v4.1-flash）"
+        },
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": {
+          "default": "1",
+          "hint": "关闭后台遥测，避免额度静默消耗"
+        }
+      }
+    },
+    {
+      "id": "PI",
+      "mode": "cli",
+      "cli": "pi",
+      "cmd_override_env": "KB_HARNESS_PI_CMD",
+      "resolved_path": "C:\\Users\\y00842095\\AppData\\Local\\fnm_multishells\\22216_1794633795796\\pi.CMD",
+      "parser": "pi-json",
+      "template": [
+        "{cli}",
+        "--mode",
+        "json",
+        "-p",
+        "{q}",
+        "--model",
+        "volc/{model}"
+      ],
+      "install": "npm i -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "note": "",
+      "required_env": {},
+      "optional_env": {}
+    },
+    {
+      "id": "DSH",
+      "mode": "cli",
+      "cli": "dsh",
+      "cmd_override_env": "KB_HARNESS_DSH_CMD",
+      "resolved_path": "C:\\Users\\y00842095\\AppData\\Local\\fnm_multishells\\22216_1794633795796\\dsh.CMD",
+      "parser": "dsh-json",
+      "template": [
+        "{cli}",
+        "--profile",
+        "headless",
+        "--patch",
+        "{patch}",
+        "--json",
+        "{q}"
+      ],
+      "install": "npm i -g @deepseek-ai/dsh",
+      "note": "headless profile：单问即退出",
+      "required_env": {
+        "DEEPSEEK_API_KEY": "DeepSeek 官方 API Key（platform.deepseek.com），填入 .env 后 DSH headless 即真实推理"
+      },
+      "optional_env": {}
+    },
+    {
+      "id": "AICO",
+      "mode": "api",
+      "cli": "",
+      "cmd_override_env": "",
+      "resolved_path": "",
+      "parser": "text",
+      "template": [],
+      "install": "未提供（API 预留）",
+      "note": "",
+      "required_env": {},
+      "optional_env": {}
+    },
+    {
+      "id": "AIDO",
+      "mode": "api",
+      "cli": "",
+      "cmd_override_env": "",
+      "resolved_path": "",
+      "parser": "text",
+      "template": [],
+      "install": "未提供（API 预留）",
+      "note": "",
+      "required_env": {},
+      "optional_env": {}
+    },
+    {
+      "id": "AIDA",
+      "mode": "api",
+      "cli": "",
+      "cmd_override_env": "",
+      "resolved_path": "",
+      "parser": "text",
+      "template": [],
+      "install": "未提供（API 预留）",
+      "note": "",
+      "required_env": {},
+      "optional_env": {}
+    }
+  ]
+}

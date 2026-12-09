@@ -1,0 +1,5 @@
+{"id": "c1-l1-001", "pass": true, "retrieval_hit": true, "difficulty": "L1", "question_type": "fact"}
+{"id": "c2-l1-015", "pass": false, "retrieval_hit": true, "difficulty": "L1", "question_type": "lookup"}
+{"id": "c3-l2-023", "pass": true, "retrieval_hit": true, "difficulty": "L2", "question_type": "compare"}
+{"id": "c4-l3-028", "pass": false, "retrieval_hit": true, "difficulty": "L3", "question_type": "multi-hop"}
+{"id": "c5-l3-032", "pass": true, "retrieval_hit": true, "difficulty": "L3", "question_type": "calculation"}

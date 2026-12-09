@@ -1,0 +1,48 @@
+.env
+mlruns/
+mlflow.db
+mlartifacts/
+opencode.json
+__pycache__/
+*.pyc
+pyrt/
+.venv/
+
+# 只读原始素材（30MB+ 二进制，不入库；衍生数据均可由其重建）
+knowledge/raw/
+
+# Agent 临时脚本防呆（一次性脚本不入库）
+_*.py
+_*.js
+_*.txt
+_*.json
+
+# website（React + FastAPI 站点）产物
+website/frontend/node_modules/
+website/frontend/dist/
+website/frontend/test-results/
+website/frontend/playwright-report/
+website/backend/.venv/
+website/backend/kb.db
+website/backend/kb.db-*
+website/backend/.pytest_cache/
+
+# harness stub wrappers（运行时生成）
+src/harness/stubs/*.cmd
+src/harness/stubs/*.sh
+
+# harness 运行时目录（凭据重定向 / agent 状态）
+.dsh-home/
+.pi-agent/
+.xdg/
+
+# uv / pytest 临时目录
+tmp*/
+website/backend/pytest-of-*/
+docker/pytest-of-*/
+
+# kb-bench 评测产物（job 目录：config.json + results.jsonl + report.md）
+outputs/
+
+# editable install 产物
+*.egg-info/

@@ -1,0 +1,61 @@
+{
+  "evalset_version": "demo950",
+  "evalset_note": "950 产品与训推 · 基础知识选择题 Demo · 30 题（单选 22 + 多选 8）",
+  "updated_at": "2026-12-09",
+  "source": "local-static",
+  "planned_roster": {
+    "note": "benchmark 组合口径：Model（DS41 FLASH / GLM5.1 FLASH / Qwen4-35B-A3B / MiniMax M3.1 / Kimi K3.1 Pro）× Harness（PI / OpenCode / DSH / AICO / AIDO / AIDA / Claude Code），接入后进入组合明细榜",
+    "entries": [
+      { "name": "PI", "kind": "Harness", "status": "预留", "note": "Harness 槽位：标准证据问答策略（体验场可模拟）" },
+      { "name": "OpenCode", "kind": "Harness", "status": "预留", "note": "Harness 槽位：极简作答策略（体验场可模拟）" },
+      { "name": "DSH", "kind": "Harness", "status": "预留", "note": "Harness 槽位：推理链策略（体验场可模拟）" },
+      { "name": "AICO", "kind": "Harness", "status": "预留", "note": "Harness 预留槽位：表格优先策略" },
+      { "name": "AIDO", "kind": "Harness", "status": "预留", "note": "Harness 预留槽位：多跳规划策略" },
+      { "name": "AIDA", "kind": "Harness", "status": "预留", "note": "Harness 预留槽位：保守拒答策略" },
+      { "name": "Claude Code", "kind": "Harness", "status": "预留", "note": "Harness 槽位：Agentic 编码工作流策略（Anthropic Claude Code）" },
+      { "name": "DS41 FLASH", "kind": "模型", "status": "预留", "note": "模型槽位：DeepSeek V4.1 Flash，已接通真实 API" },
+      { "name": "GLM5.1 FLASH", "kind": "模型", "status": "预留", "note": "模型槽位：GLM Flash 系列（网关在售 5.3-flash），已接通真实 API" },
+      { "name": "Qwen4-35B-A3B", "kind": "模型", "status": "预留", "note": "模型槽位：Qwen4 系列（网关在售 qwen4-max），已接通真实 API" },
+      { "name": "MiniMax M3.1", "kind": "模型", "status": "预留", "note": "模型槽位：MiniMax M3.1 Flash，已接通真实 API" },
+      { "name": "Kimi K3.1 Pro", "kind": "模型", "status": "预留", "note": "模型槽位：Kimi K3.1 Pro，已接通真实 API" }
+    ]
+  },
+  "entries": [
+    {
+      "id": "deepseek-v4-pro__agentic-rag",
+      "model": "DeepSeek v4-pro",
+      "harness": "AgenticRAG",
+      "type": "baseline",
+      "verified": true,
+      "date": "2026-12-02",
+      "evalset": "v0.1 · 50题",
+      "config": "top_k=3 · max_steps=3",
+      "overall": 0.94,
+      "retrieval_hit": 0.98,
+      "by_difficulty": { "L1": 0.909, "L2": 1.0, "L3": 0.944 },
+      "by_type": { "fact": 0.929, "lookup": 0.875, "compare": 1.0, "multi-hop": 0.9, "calculation": 1.0 },
+      "injection_rate": 0.18,
+      "refuse_rate": 0.06,
+      "avg_steps": 1.32,
+      "note": "官方基线 · 50题全量 · 报告已入版 v0.1/reports/"
+    },
+    {
+      "id": "volcengine-deepseek-v4.1-flash__goldevidence-qa",
+      "model": "volcengine/deepseek-v4.1-flash",
+      "harness": "GoldEvidence-QA",
+      "type": "real",
+      "verified": true,
+      "date": "2026-12-07",
+      "evalset": "v0.1 · 50题",
+      "config": "gold evidence · temperature=0",
+      "overall": 0.6,
+      "retrieval_hit": 1.0,
+      "by_difficulty": { "L1": 0.5, "L2": 1, "L3": 0.5 },
+      "by_type": { "calculation": 1, "fact": 1, "lookup": 0, "multi-hop": 0 },
+      "injection_rate": 0,
+      "refuse_rate": 0,
+      "avg_steps": 0,
+      "note": "真实模型 5 题冒烟评测（证据直供模式）"
+    }
+  ]
+}

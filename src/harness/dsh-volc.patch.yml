@@ -1,0 +1,17 @@
+# DSH → 火山网关（OpenAI 协议）：llm-pi-ai 插件（自定义 OpenAI 接口，web Models 页同源配置）。
+# 全环境变量驱动：VERIFY_LM_BASE_URL / VERIFY_LM_API_KEY 由后端注入进程环境。
+- id: llm-pi-ai
+  config:
+    providers:
+      volc:
+        apiKeyEnv: "VERIFY_LM_API_KEY"
+        displayName: "DS41 FLASH（火山网关）"
+        api: "openai-completions"
+        baseURL: !!js process.env.VERIFY_LM_BASE_URL
+        models:
+          - id: "deepseek-v4.1-flash"
+            name: "DS41 FLASH"
+- id: agent-default-model
+  config:
+    provider: "volc"
+    model: "deepseek-v4.1-flash"

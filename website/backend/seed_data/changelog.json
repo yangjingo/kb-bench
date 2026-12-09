@@ -1,0 +1,54 @@
+{
+  "entries": [
+    {
+      "date": "2026-12-09",
+      "tag": "site",
+      "title": "网站重构：单 Demo 数据集托管",
+      "items": [
+        "benchmark 托管收窄为单一 Demo：950 基础知识选择题 30 题（单选 22 + 多选 8，覆盖 12 门课程）",
+        "数据集版本 demo950 · review_status=human_inherited（继承题库人工审核）",
+        "完整评测集迁移至分支管理：knowledge_synth_pipe（50 题）/ basic_synth_pipe（400 题），经 bench/<线名>/vX.Y tag 发布"
+      ]
+    },
+    {
+      "date": "2026-12-04",
+      "tag": "site",
+      "title": "KB-Bench 网站上线",
+      "items": [
+        "四页面站点：首页 / 评测集·示例 / 排行榜 / 提交评测",
+        "数据层预留 API 切换，当前为本地 JSON（Baseline 真实 + MOCK 标注）",
+        "harness 支持 --sut weknora 端到端评测线"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "tag": "evalset",
+      "title": "评测集 v0.1 冻结发布",
+      "items": [
+        "50 题终版：5 题型 × 3 难度 × 5 子域，四层闸门全过",
+        "manifest 含 sha256；冻结快照 benchmark/knowledge/versions/v0.1/",
+        "v0.1.1 修订：反泄题铁律 + LEAKED_FORMULA / LOCATED_QUESTION 双闸门"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "tag": "baseline",
+      "title": "官方基线报告入版",
+      "items": [
+        "AgenticRAG（DeepSeek v4-pro）× v0.1 全量 50 题",
+        "pass 47/50 = 0.94 · retrieval_hit 0.98 · 报告入版 v0.1/reports/"
+      ]
+    },
+    {
+      "date": "未发布",
+      "tag": "plan",
+      "title": "950 产品训推域导入（建议 v1.0）",
+      "items": [
+        "762 候选 → 入库 748 / 拒 14（反泄题 + 反定位闸门）",
+        "新增 judge_match 度量（判断题）",
+        "v0.2 规划：人工抽检 → review_status=human_checked；v0.3：新领域接入",
+        "提交侧规划：SKILL / CLI 一键提交接口（用户友好调用，见提交页 TODO）"
+      ]
+    }
+  ]
+}

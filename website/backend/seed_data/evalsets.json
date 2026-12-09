@@ -1,0 +1,202 @@
+{
+  "knowledge_domains": [
+    {
+      "id": "kb-950-demo",
+      "name": "950 产品与训推 · 基础知识选择题（Demo）",
+      "status": "frozen",
+      "version": "demo950",
+      "questions": 30,
+      "kb_blocks": 0,
+      "atoms": 458,
+      "sha256": "—",
+      "note": "网页托管 Demo · 单选×22 + 多选×8 · 覆盖 12 门课程 · 源自 950 离线题库 V4"
+    }
+  ],
+  "sub_domains": [
+    {
+      "name": "工勘规划与部署",
+      "cn": "工勘规划与部署",
+      "count": 3
+    },
+    {
+      "name": "集群组网",
+      "cn": "集群组网",
+      "count": 3
+    },
+    {
+      "name": "训练与微调",
+      "cn": "训练与微调",
+      "count": 3
+    },
+    {
+      "name": "产品与芯片",
+      "cn": "产品与芯片",
+      "count": 3
+    },
+    {
+      "name": "基础设施与液冷",
+      "cn": "基础设施与液冷",
+      "count": 3
+    },
+    {
+      "name": "维护与可靠性",
+      "cn": "维护与可靠性",
+      "count": 3
+    },
+    {
+      "name": "推理部署与优化",
+      "cn": "推理部署与优化",
+      "count": 3
+    },
+    {
+      "name": "交付实施",
+      "cn": "交付实施",
+      "count": 2
+    },
+    {
+      "name": "训练验证",
+      "cn": "训练验证",
+      "count": 2
+    },
+    {
+      "name": "AI平台能力",
+      "cn": "AI平台能力",
+      "count": 2
+    },
+    {
+      "name": "平台操作",
+      "cn": "平台操作",
+      "count": 2
+    },
+    {
+      "name": "交付分工与能力",
+      "cn": "交付分工与能力",
+      "count": 1
+    }
+  ],
+  "difficulty": [
+    {
+      "level": "L1",
+      "name": "基础记忆",
+      "def": "单跳 · 事实/查表直接作答",
+      "count": 29,
+      "color": "l1"
+    },
+    {
+      "level": "L2",
+      "name": "理解比较",
+      "def": "短链推理 · 对比辨析",
+      "count": 0,
+      "color": "l2"
+    },
+    {
+      "level": "L3",
+      "name": "计算应用",
+      "def": "数值计算 / 多条件应用",
+      "count": 1,
+      "color": "l3"
+    }
+  ],
+  "types": [
+    {
+      "code": "C1",
+      "name": "fact 记忆判断",
+      "count": 26,
+      "level": "L1",
+      "desc": "知识点记忆与判断（judge/single）"
+    },
+    {
+      "code": "C2",
+      "name": "lookup 查表",
+      "count": 3,
+      "level": "L1",
+      "desc": "材料摘录定位（single 数据/公式类）"
+    },
+    {
+      "code": "C3",
+      "name": "compare 对比",
+      "count": 0,
+      "level": "L2",
+      "desc": "方案/参数对比辨析"
+    },
+    {
+      "code": "C5",
+      "name": "calculation 计算",
+      "count": 1,
+      "level": "L3",
+      "desc": "确定性数值计算"
+    }
+  ],
+  "schema_fields": [
+    {
+      "field": "id",
+      "desc": "题号（保留 950 题库原始 id）"
+    },
+    {
+      "field": "format",
+      "desc": "single 单选 / multi 多选（demo 仅收录选择题）"
+    },
+    {
+      "field": "question / options",
+      "desc": "题面与选项（选择题原貌）"
+    },
+    {
+      "field": "answer / answer_labels",
+      "desc": "参考答案文本与正确选项标签"
+    },
+    {
+      "field": "evidence[]",
+      "desc": "逐字证据锚定：section + verbatim（材料摘录原文）"
+    },
+    {
+      "field": "metric",
+      "desc": "judge_match / number_match / key_match"
+    },
+    {
+      "field": "explanation",
+      "desc": "题库自带解析"
+    },
+    {
+      "field": "version · review_status",
+      "desc": "demo950 · human_inherited（继承题库人工审核）"
+    }
+  ],
+  "examples": [
+    {
+      "id": "950-c1-l1-0011",
+      "level": "L1",
+      "type": "single",
+      "domain": "工勘规划与部署",
+      "q": "Atlas950工勘预估方案中，海外液冷部署推荐使用哪一种工质液？",
+      "a": "乙二醇工质液",
+      "evidence": "材料04｜幻灯片 3：（当前阶段海外推荐使用乙二醇工质液） / （当前阶段海外推荐使用乙二醇工质液） / 注：相关参数为预估值，最终以上市发布版本为准 / 5"
+    },
+    {
+      "id": "950-c2-l1-0104",
+      "level": "L1",
+      "type": "single",
+      "domain": "交付分工与能力",
+      "q": "模型迁移调优的远近一体阵型中，远程FAE与现场FAE的建议配比为多少？",
+      "a": "7:3",
+      "evidence": "材料13｜幻灯片 14：远程/现场FAE配比建议：7:3 / 必选"
+    },
+    {
+      "id": "950-c1-l1-0055",
+      "level": "L1",
+      "type": "multi",
+      "domain": "工勘规划与部署",
+      "q": "搬运工勘应核对运输通道的哪些条件？",
+      "a": "通道和门洞的有效空间；沿途承重及坡道、台阶风险",
+      "evidence": "材料02｜幻灯片 26；材料04｜幻灯片 7：空间 / 承重 / 路勘；材料02｜幻灯片 26；材料04｜幻灯片 7：无斜坡 / 台阶"
+    },
+    {
+      "id": "950-c5-l3-0014",
+      "level": "L3",
+      "type": "single",
+      "domain": "交付实施",
+      "q": "700亿参数模型，FP32权重理论约280GB，INT4约（　），未计量化尺度、运行时及KV额外开销。",
+      "a": "35GB",
+      "evidence": "材料12｜幻灯片 35：速推理计算。以700亿参数模型为例，在FP32精度下权重需占用约280GB显存，而采用INT4量化后 / 可缩减至约35GB，大幅降低了部署门槛。 / msModelSlim是华为异腾平台推出的压缩加速工具包，以加速为目标、压缩为技术、丹腾为根本，面向"
+    }
+  ]
+}

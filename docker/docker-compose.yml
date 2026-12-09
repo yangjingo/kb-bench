@@ -1,0 +1,45 @@
+name: kb-bench
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    image: kb-bench:latest
+    container_name: kb-bench
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - ./.env
+    environment:
+      KB_DB: /app/data/kb.db
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+    volumes:
+      - kb-data:/app/data
+      - pi-agent:/app/.pi-agent
+      - xdg:/app/.xdg
+      - ./.env:/app/.env:ro
+    working_dir: /app/website/backend
+    command: >-
+      sh -c "[ -f /app/data/kb.db ] || python seed.py;
+      exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  kb-data:
+  pi-agent:
+  xdg:
