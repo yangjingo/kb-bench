@@ -10,13 +10,20 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import harness_client as hc
-from src.harness import cli_runner
-from src.harness import registry
+from src.harness import cli_runner, probe, registry
 
 client = TestClient(app)
 
 
-def test_probe_contract():
+def test_probe_contract(monkeypatch):
+    def fake_harness_probe(key, _cli):
+        installed = key == "PI"
+        return {"mode": "cli" if installed else "api", "installed": installed,
+                "version": "fixture" if installed else "", "latency_ms": 0 if installed else None}
+
+    monkeypatch.setattr(probe, "_CACHE", {"data": None, "at": 0.0})
+    monkeypatch.setattr(probe, "probe_harness", fake_harness_probe)
+    monkeypatch.setattr(probe, "probe_model_conn", lambda *_: {"ok": True, "latency_ms": 1, "error": ""})
     r = client.get("/api/v1/playground/probe")
     assert r.status_code == 200
     data = r.json()
@@ -32,6 +39,7 @@ def test_probe_contract():
         assert h["mode"] in ("cli", "api")
     # 组合矩阵 = 模型 × harness
     assert len(data["combos"]) == len(data["models"]) * len(data["harnesses"])
+    assert data["combos"]["dsv41|PI"] == {"ok": True, "mode": "cli", "harness_installed": True}
     # 缓存生效：连续两次 checked_at 一致
     r2 = client.get("/api/v1/playground/probe")
     assert r2.json()["checked_at"] == data["checked_at"]
