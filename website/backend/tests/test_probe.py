@@ -4,12 +4,14 @@
 """
 
 import json
+import sys
 
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import harness_client as hc
 from src.harness import cli_runner
+from src.harness import registry
 
 client = TestClient(app)
 
@@ -35,16 +37,14 @@ def test_probe_contract():
     assert r2.json()["checked_at"] == data["checked_at"]
 
 
-def test_harness_mode_resolution():
-    # 注册表解析返回二元组 (mode, path)；OpenCode/Claude 为项目依赖必装
-    for key in ("OpenCode", "Claude Code"):
-        mode, path = hc.resolve_harness(key)
-        assert mode == "cli" and path
-    # PI/DSH 视本机安装情况：装了走真实 CLI，未装诚实降级 API 直连
-    for key in ("PI", "DSH"):
-        mode, path = hc.resolve_harness(key)
-        assert len((mode, path)) == 2 and mode in ("cli", "api")
-    # 预留 harness 恒 api 直连
+def test_harness_mode_resolution(tmp_path, monkeypatch):
+    for key in ("OpenCode", "Claude Code", "PI", "DSH"):
+        monkeypatch.setenv(registry.CMD_ENV[key], sys.executable)
+        assert hc.resolve_harness(key) == ("cli", sys.executable)
+
+    monkeypatch.setenv(registry.CMD_ENV["DSH"], str(tmp_path / "missing-dsh"))
+    assert hc.resolve_harness("DSH") == ("api", "")
+
     for key in ("AICO", "AIDO", "AIDA"):
         assert hc.resolve_harness(key) == ("api", "")
 

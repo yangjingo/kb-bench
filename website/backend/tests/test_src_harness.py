@@ -52,7 +52,8 @@ def test_required_env_guidance(monkeypatch):
 
 
 def test_cli_stream_env_guidance_dsh(monkeypatch):
-    """DSH 缺 DEEPSEEK_API_KEY：cli_stream 产出引导 error（真实 CLI 已解析）。"""
+    """DSH CLI 可解析但缺少密钥时，返回配置提示。"""
+    monkeypatch.setenv(harness_registry.CMD_ENV["DSH"], sys.executable)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     evs = list(cli_runner.cli_stream("DSH", "ping", "DS41 FLASH"))
     assert evs and evs[0]["type"] == "note"  # 真实 CLI note 先行
@@ -73,12 +74,13 @@ def test_mode_reserved():
 
 
 def test_probe_all_contract_and_ttl(monkeypatch):
+    monkeypatch.setenv(harness_registry.CMD_ENV["PI"], sys.executable)
     conns = {
         "dsv41": {"base": "", "key": "", "scheme": "Bearer", "model_id": "x"},
     }
     monkeypatch.setattr("src.harness.probe._CACHE", {"data": None, "at": 0.0})
     d1 = probe_all(conns, ["PI", "AICO"], harness_cli=HARNESS_CLI)
-    # PI：本机全局安装 → mode=cli；AICO：预留 api
+    # Pi 由测试提供可执行文件，AICO 保持预留模式。
     assert d1["combos"]["dsv41|PI"] == {"ok": False, "mode": "cli", "harness_installed": True}
     assert d1["combos"]["dsv41|AICO"] == {"ok": False, "mode": "api", "harness_installed": False}
     assert d1["ttl"] == TTL
