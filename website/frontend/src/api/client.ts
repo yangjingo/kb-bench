@@ -13,28 +13,36 @@ import type {
   ComboAnswer,
   ArenaRound,
   ChatEvent,
-  MlflowInfo,
-  MlflowRuns,
 } from "../types/dto";
 
-/* ETag 感知：轮询时若内容未变（304），零数据传输、直接复用上次解析结果 */
-const etags = new Map<string, string>();
-const bodies = new Map<string, unknown>();
+const responses = new Map<string, { data: unknown; etag: string | null; checkedAt: number }>();
+const inFlight = new Map<string, Promise<unknown>>();
 
-async function get<T>(path: string): Promise<T> {
+async function get<T>(path: string, maxAge = 0): Promise<T> {
+  const cached = responses.get(path);
+  if (cached && Date.now() - cached.checkedAt < maxAge) return cached.data as T;
+  const pending = inFlight.get(path);
+  if (pending) return pending as Promise<T>;
   const headers: Record<string, string> = {};
-  const etag = etags.get(path);
-  if (etag) headers["If-None-Match"] = etag;
-  const res = await fetch(`/api/v1${path}`, { headers });
-  if (res.status === 304) return bodies.get(path) as T;
-  if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
-  const data = (await res.json()) as T;
-  const newEtag = res.headers.get("ETag");
-  if (newEtag) {
-    etags.set(path, newEtag);
-    bodies.set(path, data);
+  if (cached?.etag) headers["If-None-Match"] = cached.etag;
+  const request = fetch(`/api/v1${path}`, { headers }).then(async (res) => {
+    if (res.status === 304 && cached) {
+      cached.checkedAt = Date.now();
+      return cached.data as T;
+    }
+    if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
+    const data = await res.json() as T;
+    const etag = res.headers.get("ETag");
+    if (maxAge || etag) responses.set(path, { data, etag, checkedAt: Date.now() });
+    else responses.delete(path);
+    return data;
+  });
+  inFlight.set(path, request);
+  try {
+    return await request;
+  } finally {
+    inFlight.delete(path);
   }
-  return data;
 }
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
@@ -48,9 +56,9 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  leaderboard: () => get<Leaderboard>("/leaderboard"),
-  evalsets: () => get<Evalsets>("/evalsets"),
-  bank: () => get<Bank>("/playground/bank"),
+  leaderboard: () => get<Leaderboard>("/leaderboard", 5000),
+  evalsets: () => get<Evalsets>("/evalsets", 60_000),
+  bank: () => get<Bank>("/playground/bank", 60_000),
   probe: (force = false) => get<ProbeMatrix>(`/playground/probe${force ? "?force=1" : ""}`),
   sample: (n: number) => post<SampleResponse>("/playground/sample", { n }),
   comboAnswer: (questionId: string, model: string, harness: string) =>
@@ -118,10 +126,8 @@ export const api = {
       }
     }
   },
-  faq: () => get<FaqData>("/faq"),
-  changelog: () => get<Changelog>("/changelog"),
-  mlflowInfo: () => get<MlflowInfo>("/mlflow/info"),
-  mlflowRuns: (limit = 20) => get<MlflowRuns>(`/mlflow/runs?limit=${limit}`),
+  faq: () => get<FaqData>("/faq", 60_000),
+  changelog: () => get<Changelog>("/changelog", 60_000),
   voteTally: (questionId: string, a: string, b: string) =>
     get<Tally>(
       `/playground/votes?question_id=${encodeURIComponent(questionId)}&combo_a=${encodeURIComponent(a)}&combo_b=${encodeURIComponent(b)}`,

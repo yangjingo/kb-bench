@@ -10,24 +10,17 @@ if [[ ! -f docker/.env ]]; then
   exit 1
 fi
 docker compose version >/dev/null 2>&1 || { echo "==> 需要 Docker Compose v2（docker compose）"; exit 1; }
+compose=(docker compose --env-file docker/.env -f docker/docker-compose.yml)
 
 # 2) 构建并启动
 echo "==> 构建镜像"
-docker compose -f docker/docker-compose.yml build
-echo "==> 启动服务"
-docker compose -f docker/docker-compose.yml up -d
-
-# 3) 健康检查
-PORT="${PORT:-8000}"
-echo "==> 等待健康检查（最长 60s）"
-for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
-    echo "==> 服务已就绪: http://127.0.0.1:${PORT}"
-    docker compose -f docker/docker-compose.yml ps
-    exit 0
-  fi
-  sleep 2
-done
-echo "==> 健康检查超时，最近日志："
-docker compose -f docker/docker-compose.yml logs --tail=50
-exit 1
+"${compose[@]}" build
+echo "==> 启动 Web 和 Worker 并等待健康检查"
+if ! "${compose[@]}" up -d --wait --wait-timeout 75; then
+  "${compose[@]}" ps -a
+  "${compose[@]}" logs --tail=50
+  exit 1
+fi
+binding=$("${compose[@]}" port web 8000)
+echo "==> 服务已就绪: http://127.0.0.1:${binding##*:}"
+"${compose[@]}" ps

@@ -5,8 +5,8 @@
 
 import hashlib
 import json
-import os
 import random
+import secrets
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -15,10 +15,13 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from . import models, schemas
+from .auth import require_admin, require_local_admin, secret_digest
 from .db import get_db
+from .evaluation_auth import legacy_token
 from .services import harness_client as hc
 from .services import llm
 from .services import mlflow_service as mf
+from .submission_quota import consume_submission_slot
 
 router = APIRouter(prefix="/api/v1")
 
@@ -30,8 +33,8 @@ def _invalidate() -> None:
     _cache.clear()
 
 
-def _serve_cached(request: Request, key: str, build) -> Response:
-    hit = _cache.get(key)
+def _serve_cached(request: Request, key: str, build, *, cache=True) -> Response:
+    hit = _cache.get(key) if cache else None
     if hit:
         body, etag = hit
         if request.headers.get("if-none-match") == etag:
@@ -40,7 +43,10 @@ def _serve_cached(request: Request, key: str, build) -> Response:
     data = build()
     body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     etag = '"' + hashlib.md5(body.encode("utf-8")).hexdigest() + '"'
-    _cache[key] = (body, etag)
+    if cache:
+        _cache[key] = (body, etag)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
     return Response(content=body, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
@@ -49,10 +55,11 @@ def _content(db: Session, key: str) -> dict | list | None:
     return row.data if row else None
 
 
-def require_token(x_api_token: str = Header(default="")) -> None:
-    expected = os.environ.get("KB_API_TOKEN", "dev-token")
-    if x_api_token != expected:
+def require_token(request: Request, x_api_token: str = Header(default="")) -> str:
+    expected = legacy_token(request)
+    if not expected or not secrets.compare_digest(x_api_token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="invalid or missing X-Api-Token")
+    return secret_digest(x_api_token)
 
 
 # ---------- 读接口（与旧静态 JSON 同构） ----------
@@ -62,10 +69,9 @@ def require_token(x_api_token: str = Header(default="")) -> None:
 async def leaderboard(request: Request, db: Session = Depends(get_db)):
     def build() -> dict:
         meta = _content(db, "leaderboard_meta") or {}
-        # verified 正常展示；pending 一起展示但带未核实标记（前端徽标）；rejected 不外显
         entries = (
             db.query(models.Submission)
-            .filter(models.Submission.status.in_(["verified", "pending"]))
+            .filter(models.Submission.status == "verified", models.Submission.verified.is_(True))
             .order_by(models.Submission.overall.desc())
             .all()
         )
@@ -99,7 +105,7 @@ async def leaderboard(request: Request, db: Session = Depends(get_db)):
             ],
         }
 
-    return _serve_cached(request, "leaderboard", build)
+    return _serve_cached(request, "leaderboard", build, cache=False)
 
 
 @router.get("/evalsets")
@@ -354,12 +360,15 @@ def vote(body: schemas.VoteIn, db: Session = Depends(get_db)):
 def submit(
     body: schemas.SubmissionIn,
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    token_digest: str = Depends(require_token),
 ):
     from .services.aggregation import aggregate_results
 
-    agg = aggregate_results(body, verified=body.verified)
+    if body.verified:
+        raise HTTPException(status_code=403, detail="请使用管理员审核流程")
+    agg = aggregate_results(body, verified=False)
     sub_id = f"{body.model}__{body.harness}".lower().replace(" ", "-").replace("/", "-")
+    consume_submission_slot(db, token_digest)
 
     def _mlflow_log(status: str) -> dict | None:
         """每次提交 = 一次 MLflow run（<Q, ANS> + 裁决留档）；MLflow 故障不阻断提交。"""
@@ -380,13 +389,8 @@ def submit(
 
     existing = db.get(models.Submission, sub_id)
     if existing:  # 同组合 24h 内可覆盖重提：直接覆盖
-        # 覆盖后重置核实态：pending 提交不得借覆盖绕过审核继承 verified
-        body_verified = body.verified
         for k, v in agg["fields"].items():
             setattr(existing, k, v)
-        if not body_verified:
-            existing.verified = False
-            existing.status = "pending"
         db.commit()
         _invalidate()
         run = _mlflow_log(existing.status)
@@ -402,17 +406,18 @@ def submit(
             "submission_status": agg["fields"]["status"], "verified": agg["fields"]["verified"]}
 
 
-@router.get("/mlflow/info")
+@router.get("/mlflow/info", dependencies=[Depends(require_admin)])
 def mlflow_info():
     """MLflow 入口信息：UI 地址 / 跟踪库 / 实验（前端 MLflow 入口使用）。"""
-    return mf.info()
+    details = mf.info()
+    return {key: details[key] for key in ("ui_url", "evaluation_ui_url", "experiment")}
 
 
-@router.get("/mlflow/runs")
+@router.get("/mlflow/runs", dependencies=[Depends(require_admin)])
 def mlflow_runs(limit: int = 20):
     """最近提交 run 列表（每次提交 = 一次 run，含逐题 <Q, ANS> + 裁决 artifact）。"""
     try:
-        return {"runs": mf.list_runs(limit), **mf.info()}
+        return {"runs": mf.list_runs(limit), **mlflow_info()}
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=f"MLflow 不可用: {exc}") from exc
 
@@ -421,7 +426,7 @@ def mlflow_runs(limit: int = 20):
 def upload_questions(
     body: schemas.QuestionsBulkIn,
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    _token: str = Depends(require_token),
 ):
     """数据集 CLI 上传原始题目 → 体验场题库（Content.question_bank，按 id 合并）。"""
     row = db.get(models.Content, "question_bank")
@@ -448,10 +453,12 @@ def upload_questions(
 def admin_list_submissions(
     status: str = "pending",
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理员：按状态列出提交（pending=待核实 / verified=已放行 / rejected=已拒绝 / all）。"""
-    q = db.query(models.Submission).order_by(models.Submission.overall.desc())
+    q = db.query(models.Submission).filter(
+        ~db.query(models.EvaluationSubmission).filter(models.EvaluationSubmission.id == models.Submission.id).exists()
+    ).order_by(models.Submission.overall.desc())
     if status != "all":
         q = q.filter(models.Submission.status == status)
     return {
@@ -475,14 +482,16 @@ def admin_list_submissions(
 def admin_verify_submission(
     submission_id: str,
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理员核实通过 → 进入真实榜单。"""
     row = db.get(models.Submission, submission_id)
-    if not row:
+    if not row or db.get(models.EvaluationSubmission, submission_id):
         raise HTTPException(status_code=404, detail="submission not found")
     row.verified = True
     row.status = "verified"
+    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=_admin.tenant, actor=f"admin:{_admin.username}",
+                                       action="submission.legacy_verified"))
     db.commit()
     _invalidate()
     return {"ok": True, "id": row.id, "status": row.status}
@@ -492,14 +501,16 @@ def admin_verify_submission(
 def admin_reject_submission(
     submission_id: str,
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理员拒绝（保留记录可追溯，不进榜单）。"""
     row = db.get(models.Submission, submission_id)
-    if not row:
+    if not row or db.get(models.EvaluationSubmission, submission_id):
         raise HTTPException(status_code=404, detail="submission not found")
     row.verified = False
     row.status = "rejected"
+    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=_admin.tenant, actor=f"admin:{_admin.username}",
+                                       action="submission.legacy_rejected"))
     db.commit()
     _invalidate()
     return {"ok": True, "id": row.id, "status": row.status}
@@ -509,11 +520,11 @@ def admin_reject_submission(
 def delete_submission(
     submission_id: str,
     db: Session = Depends(get_db),
-    _token: None = Depends(require_token),
+    _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理接口：下架测试 / 违规条目。"""
     row = db.get(models.Submission, submission_id)
-    if not row:
+    if not row or db.get(models.EvaluationSubmission, submission_id):
         raise HTTPException(status_code=404, detail="submission not found")
     db.delete(row)
     db.commit()

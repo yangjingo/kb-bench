@@ -51,14 +51,19 @@ def probe_all(force: bool = False) -> dict:
 
 def stream_answer(model_key: str, harness: str, question: str, evidence: str):
     """统一答案流：CLI 真实调用优先，未装 CLI 降级 API 直连并注入 note 事件。"""
-    _expose_gateway()
-    _ensure_provider_configs()
     mode, _path = harness_mode(harness)
     if mode == "cli":
+        if harness in {"PI", "OpenCode"} and not _gateway_configured():
+            yield {"type": "error", "text": "模型网关缺少配置，请设置 VERIFY_LM_BASE_URL 和 VERIFY_LM_API_KEY"}
+            return
+        _expose_gateway()
+        _expose_credentials()
+        pi_agent_dir = _ensure_provider_configs() if harness in {"PI", "OpenCode"} else None
         yield from cli_stream(
             harness, question,
             model_label=llm.MODELS[model_key]["label"],
-            model_id=_short_model_id(model_key),
+            model_id=llm.cfg_model_id(model_key),
+            pi_agent_dir=pi_agent_dir,
         )
         return
     if harness in HARNESS_CLI:
@@ -83,19 +88,18 @@ def _expose_credentials() -> None:
     os.environ.setdefault("DEEPSEEK_API_KEY", llm.GATEWAY["key"])
 
 
-def _short_model_id(model_key: str) -> str:
-    """网关 model_id 可能含组织前缀（volcengine/deepseek-v4.1-flash）→ 取末段作短名。"""
-    model_id = llm.cfg_model_id(model_key)
-    return model_id.rsplit("/", 1)[-1] or model_key
+def _gateway_configured() -> bool:
+    key = llm.GATEWAY["key"]
+    return bool(llm.GATEWAY["base"] and key and not key.startswith("<"))
 
 
-def _ensure_provider_configs() -> None:
+def _ensure_provider_configs() -> str | None:
     """为全部 enabled 模型生成 PI/Opencode 的 OpenAI 兼容 provider 配置。"""
-    from src.harness import provider_config as pc
-
+    if not _gateway_configured():
+        return None
     models = [
-        {"id": _short_model_id(k), "model_id": llm.cfg_model_id(k), "label": v["label"]}
-        for k, v in llm.MODELS.items() if v.get("enabled")
+        {"id": v["model_id"], "label": v["label"]}
+        for v in llm.MODELS.values() if v.get("enabled") and v.get("model_id")
     ]
-    pc.ensure_pi_agent_dir(models, base_url=llm.GATEWAY["base"])
-    pc.ensure_opencode_config(models)
+    provider_config.ensure_opencode_config(models)
+    return provider_config.ensure_pi_agent_dir(models, base_url=llm.GATEWAY["base"])

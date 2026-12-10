@@ -1,16 +1,9 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, fmtPct } from "../api/client";
+import { api } from "../api/client";
+import DatasetPipeline from "../components/DatasetPipeline";
+import PublicDataStatus from "../components/PublicDataStatus";
 import SectionHead from "../components/SectionHead";
-import type { Evalsets, Leaderboard } from "../types/dto";
-
-const PIPELINE = [
-  { no: "STEP 1", h: "知识源接入", p: "白皮书 / 题库 / 领域语料" },
-  { no: "STEP 2", h: "知识原子化", p: "verbatim + SHA1 锚定" },
-  { no: "STEP 3", h: "问题合成 C1~C5", p: "五种策略 × 10 倍候选" },
-  { no: "STEP 4", h: "反幻觉质检", p: "六层防线漏斗筛选" },
-  { no: "STEP 5", h: "Model × Harness 评测", p: "矩阵化报告上榜" },
-];
+import { usePublicData } from "../hooks/use-public-data";
 
 const STATUS_PILL: Record<string, string> = {
   frozen: "frozen",
@@ -24,39 +17,26 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function Home() {
-  const [es, setEs] = useState<Evalsets | null>(null);
-  const [lb, setLb] = useState<Leaderboard | null>(null);
-
-  useEffect(() => {
-    api.evalsets().then(setEs).catch(console.error);
-    api.leaderboard().then(setLb).catch(console.error);
-  }, []);
+  const { data: es, failed: datasetFailed, refresh: refreshDatasets } = usePublicData(api.evalsets);
+  const { data: lb, failed: boardFailed, refresh: refreshBoard } = usePublicData(api.leaderboard);
 
   const baseline = lb?.entries.find((e) => e.type === "baseline");
 
   return (
     <>
-      <header className="hero">
+      <header className="hero home-hero">
         <div className="wrap">
           <div className="hero-badges">
-            <span className="badge hl">Model × Harness 双维评测</span>
-            <span className="badge">KB 多知识域 · 即插即用</span>
-            <span className="badge">反幻觉六层质检</span>
-            <span className="badge">评测集版本冻结 · sha256</span>
-            <span className="badge">多知识域可扩展</span>
+            <span className="badge hl">评测集 {lb?.evalset_version ?? "Demo950"}</span>
           </div>
           <h1>
-            知识库问答的
-            <br />
-            系统化评测基准：<span className="grad">Model × Harness × KB</span>
+            知识库评测基准<br />
+            <span className="grad">Model × Harness × KB</span>
           </h1>
-          <p className="sub">
-            从知识原子出发，经反幻觉质检构建中文知识检索评测集；同一冻结知识库（KB）下，比较不同「被测模型 ×
-            检索框架」组合的检索、事实与计算表现——让每一次上榜都可追溯、可复现。
-          </p>
+          <p className="sub">在同一冻结知识库下，比较模型与检索框架的查询、作答和证据命中表现。</p>
           <div className="hero-ctas">
-            <Link className="btn btn-primary" to="/evalsets">浏览评测集</Link>
-            <Link className="btn btn-ghost" to="/leaderboard">查看排行榜</Link>
+            <Link className="btn btn-primary" to="/leaderboard">查看排行榜</Link>
+            <Link className="btn btn-ghost" to="/evalsets">浏览评测集</Link>
             <Link className="btn btn-ghost" to="/submit">提交评测</Link>
           </div>
           <div className="stats">
@@ -74,12 +54,12 @@ export default function Home() {
             </div>
             <div className="stat">
               <div className="num">
-                {baseline ? (baseline.overall * 100).toFixed(0) : "94"}
-                <small>%</small>
+                {baseline ? <>{(baseline.overall * 100).toFixed(0)}<small>%</small></> : "—"}
               </div>
               <div className="lab">官方基线通过率（AgenticRAG · 真实入版）</div>
             </div>
           </div>
+          {boardFailed && <PublicDataStatus label="榜单摘要" failed retry={refreshBoard} />}
         </div>
       </header>
 
@@ -111,23 +91,14 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section dataset-pipeline" id="dataset-pipeline">
         <div className="wrap">
           <SectionHead
             kicker="Pipeline · 数据构造方案"
             title="评测题是怎么构造出来的"
             desc="评测题不人工编写：先从知识源原子化提取，再由 DSPy + MLflow 管线按五种策略合成候选，经反幻觉质检漏斗逐层筛选，全程留痕可追溯。"
           />
-          <div className="pipeline">
-            {PIPELINE.map((s, i) => (
-              <div key={s.no} className={`pipe-step${i === PIPELINE.length - 1 ? " accent" : ""}`}>
-                <span className="no">{s.no}</span>
-                <h4>{s.h}</h4>
-                <p>{s.p}</p>
-                <span className="arrow">→</span>
-              </div>
-            ))}
-          </div>
+          <DatasetPipeline />
         </div>
       </section>
 
@@ -138,7 +109,8 @@ export default function Home() {
             title="知识域总览"
             desc="不局限于单一领域：评测集按知识域组织，每个域独立冻结版本，均可被任意 Model × Harness 组合评测。"
           />
-          <div className="table-wrap">
+          {!es && <PublicDataStatus label="知识域" failed={datasetFailed} retry={refreshDatasets} />}
+          {es && <div className="table-wrap" role="region" aria-label="知识域总览" tabIndex={0}>
             <table>
               <thead>
                 <tr><th>知识域</th><th>状态</th><th>题量</th><th>知识原子</th><th>说明</th></tr>
@@ -162,8 +134,8 @@ export default function Home() {
                 ))}
               </tbody>
             </table>
-          </div>
-          <p className="lb-note">完整子域 × 难度 × 题型分布与示例题 → <Link to="/evalsets">评测集与示例页</Link></p>
+          </div>}
+          <p className="lb-note">难度、题型分布与示例题见 <Link to="/evalsets">评测集与示例页</Link></p>
         </div>
       </section>
 
@@ -190,21 +162,24 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section home-architecture" id="service-architecture">
         <div className="wrap">
           <SectionHead
             kicker="Architecture"
-            title="数据同步与服务架构（已上线）"
-            desc="kb-bench 提交 → pending 待核实 → 管理员核实放行 → 服务端重算聚合 → REST API（ETag 条件响应）→ 前端 30s 条件轮询在线刷新，全链路无需重新部署。"
+            title="数据同步与服务架构"
+            desc="从冻结计划到榜单发布，答卷、评分版本和审核记录可追溯。"
           />
-          <div className="card" style={{ padding: 12 }}>
+          <picture className="home-architecture-figure">
+            <source media="(max-width: 760px)" srcSet="/arch-sync-mobile.svg" width={360} height={631} />
             <img
-              src="/arch-sync.svg?v=2"
-              alt="KB-Bench 数据同步与服务架构图：评测执行、提交与核实、数据服务、前端在线刷新四区，全链路已上线；pending 带未核实徽标，rejected 不外显"
-              style={{ width: "100%", height: "auto", display: "block" }}
+              src="/arch-sync.svg?v=3"
+              alt="KB-Bench 数据同步与服务架构图。冻结并执行、封存答卷、独立评分、审核与上榜依次衔接。执行追踪异步导出至 MLflow，评分与审核记录保存至 PostgreSQL。"
+              width={1000}
+              height={563}
+              loading="lazy"
             />
-          </div>
-          <p className="lb-note">排行榜页的 30s 条件轮询（ETag/304）即基于此架构 · 详见 <Link to="/leaderboard">排行榜</Link> 与 <Link to="/submit">提交评测</Link></p>
+          </picture>
+          <p className="lb-note">总榜每 30 秒通过 ETag 检查更新。<Link to="/leaderboard">查看榜单</Link> · <Link to="/submit">提交评测</Link></p>
         </div>
       </section>
     </>

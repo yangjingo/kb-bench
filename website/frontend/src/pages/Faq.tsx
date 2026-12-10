@@ -1,23 +1,9 @@
-import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { FaqData } from "../types/dto";
+import PublicDataStatus from "../components/PublicDataStatus";
+import { usePublicData } from "../hooks/use-public-data";
 
 export default function Faq() {
-  const [data, setData] = useState<FaqData | null>(null);
-  const [open, setOpen] = useState<Set<number>>(new Set());
-
-  useEffect(() => {
-    api.faq().then(setData).catch(console.error);
-  }, []);
-
-  const toggle = (i: number) => {
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
-  };
+  const { data, failed, refresh } = usePublicData(api.faq);
 
   return (
     <>
@@ -32,14 +18,15 @@ export default function Faq() {
       </header>
       <section className="section" style={{ paddingTop: 20 }}>
         <div className="wrap">
+          {!data && <PublicDataStatus label="常见问题" failed={failed} retry={refresh} />}
           {(data?.faqs ?? []).map((f, i) => (
-            <div key={i} className={`faq-item${open.has(i) ? " open" : ""}`}>
-              <button className="faq-q" onClick={() => toggle(i)}>
+            <details key={i} className="faq-item">
+              <summary className="faq-q">
                 {f.q}
-                <span className="ind">+</span>
-              </button>
+                <span className="ind" aria-hidden="true">+</span>
+              </summary>
               <div className="faq-a">{f.a}</div>
-            </div>
+            </details>
           ))}
         </div>
       </section>

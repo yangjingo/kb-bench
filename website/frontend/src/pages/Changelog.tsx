@@ -1,13 +1,9 @@
-import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { Changelog } from "../types/dto";
+import PublicDataStatus from "../components/PublicDataStatus";
+import { usePublicData } from "../hooks/use-public-data";
 
 export default function Changelog() {
-  const [data, setData] = useState<Changelog | null>(null);
-
-  useEffect(() => {
-    api.changelog().then(setData).catch(console.error);
-  }, []);
+  const { data, failed, refresh } = usePublicData(api.changelog);
 
   return (
     <>
@@ -22,7 +18,8 @@ export default function Changelog() {
       </header>
       <section className="section" style={{ paddingTop: 20 }}>
         <div className="wrap">
-          <div className="timeline">
+          {!data && <PublicDataStatus label="更新日志" failed={failed} retry={refresh} />}
+          {data && <div className="timeline">
             {(data?.entries ?? []).map((c, i) => {
               const isPlan = c.date === "未发布";
               return (
@@ -39,7 +36,7 @@ export default function Changelog() {
                 </div>
               );
             })}
-          </div>
+          </div>}
         </div>
       </section>
     </>

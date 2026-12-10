@@ -1,17 +1,23 @@
 [project]
-name = "zhisuan-evalset"
-version = "0.1.0"
+name = "kb-bench"
+version = "0.2.3"
 description = "智算组网知识检索评测集合成管线（DSPy + MLflow）"
 requires-python = ">=3.10"
 dependencies = [
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+synthesis = [
     "dspy>=2.6",
     "python-dotenv>=1.0",
     "mlflow>=2.17",
-    "mcp>=2.3",  # src/kb/mcp_server.py：MCP 2.x（MCPServer）；v1 的 FastMCP 已改名
+    "mcp>=2.3",
 ]
 
-[project.scripts]
-kb-bench = "bench_cli.cli:main"
+[project.entry-points."kb_bench.runners"]
+pi-local = "bench_cli.pi_runner:run"
+subprocess = "bench_cli.subprocess_runner:run"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -22,3 +28,6 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+harness = ["manifest.json", "dsh-volc.patch.yml"]

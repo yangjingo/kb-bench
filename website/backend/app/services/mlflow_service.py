@@ -143,4 +143,6 @@ def list_runs(limit: int = 20) -> list[dict]:
 
 
 def info() -> dict:
-    return {"ui_url": UI_URL, "tracking_uri": TRACKING_URI, "experiment": EXPERIMENT}
+    evaluation_ui = os.environ.get("KB_EVAL_MLFLOW_UI_URL") or "http://127.0.0.1:8501/#/experiments"
+    return {"ui_url": UI_URL, "evaluation_ui_url": evaluation_ui, "tracking_uri": TRACKING_URI,
+            "experiment": EXPERIMENT}

@@ -5,9 +5,12 @@
  *  - PromptInput（ai-chat composer 同源）
  *  - ScrollToBottom / MessageError / ToolCall / ThinkingIndicator（随 message-parts 依赖）
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../api/client";
+import PublicDataStatus from "../components/PublicDataStatus";
+import { usePublicData } from "../hooks/use-public-data";
+import "../styles/playground.css";
 import type { BankItem, ChatEvent, ProbeMatrix, Usage } from "../types/dto";
 import { cn } from "@/lib/utils";
 import {
@@ -17,24 +20,17 @@ import {
 } from "@/lib/chatcn-icons";
 import { EmptyState } from "@/components/ui/chatcn/empty-state";
 import {
-  Conversation,
-  ConversationContent,
-} from "@/components/ui/chatcn/conversation";
-import { Message, MessageContent } from "@/components/ui/chatcn/message";
-import { MessageParts } from "@/components/ui/chatcn/message-parts";
-import { StreamingText } from "@/components/ui/chatcn/streaming-text";
-import { MessageError } from "@/components/ui/chatcn/message-error";
-import { ScrollToBottom } from "@/components/ui/chatcn/scroll-to-bottom";
-import {
   PromptInput,
   PromptInputActions,
-  PromptInputButton,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputToolbar,
   PromptInputTools,
 } from "@/components/ui/chatcn/prompt-input";
 import type { ChatcnMessage, ChatcnPart } from "@/lib/chatcn-types";
+import type { Turn } from "./PlaygroundConversation";
+
+const PlaygroundConversation = lazy(() => import("./PlaygroundConversation"));
 
 const MODELS = [
   { key: "dsv41", label: "DS41 FLASH" },
@@ -89,14 +85,6 @@ function sealMessage(msg: ChatcnMessage): ChatcnMessage {
 
 /* ------------------------------------------------------------------ */
 
-interface Turn {
-  id: string;
-  role: "user" | "assistant";
-  question?: string;
-  answer?: ChatcnMessage;
-  note?: string;
-}
-
 export default function Playground() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -107,37 +95,47 @@ export default function Playground() {
   const [errText, setErrText] = useState("");
   const [probe, setProbe] = useState<ProbeMatrix | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probeFailed, setProbeFailed] = useState(false);
+  const probeInFlight = useRef(false);
 
   /* 题库推荐问题：真实题目，随机 3 个，可刷新 */
-  const [pool, setPool] = useState<BankItem[]>([]);
+  const { data: bank, failed: bankFailed, refresh: refreshBank } = usePublicData(api.bank);
   const [picks, setPicks] = useState<BankItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
-  const startRef = useRef(0);
 
   useEffect(() => {
-    api.bank().then(b => {
-      setPool(b.items);
-      setPicks(sample(b.items, 3));
-    }).catch(() => { /* 题库不可用时不阻塞页面 */ });
-    api.probe().then(setProbe).catch(() => { /* 探测失败不阻塞 */ });
+    if (bank) setPicks(sample(bank.items, 3));
+  }, [bank]);
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
   }, []);
 
-  const reprobe = useCallback(() => {
+  const checkProbe = useCallback((force = false) => {
+    if (probeInFlight.current) return;
+    probeInFlight.current = true;
     setProbing(true);
-    api.probe(true).then(setProbe).catch(() => {}).finally(() => setProbing(false));
+    setProbeFailed(false);
+    api.probe(force).then(setProbe).catch(() => setProbeFailed(true)).finally(() => {
+      probeInFlight.current = false;
+      setProbing(false);
+    });
   }, []);
 
-  const refreshPicks = useCallback(() => setPicks(sample(pool, 3)), [pool]);
+  const refreshPicks = useCallback(() => {
+    if (bank) setPicks(sample(bank.items, 3));
+  }, [bank]);
 
   /* 发送：用户自由输入或题库选题 */
   const send = useCallback((question: string) => {
     const q = question.trim();
-    if (!q || streaming) return;
+    if (!q || abortRef.current) return;
     setErrText("");
     setUsage(null);
     setElapsed(null);
     setStreaming(true);
-    startRef.current = performance.now();
+    const started = performance.now();
     const uid = `u${Date.now()}`;
     const aid = `a${Date.now()}`;
     setTurns(prev => [
@@ -151,6 +149,8 @@ export default function Playground() {
     api.chatStream(
       { question: q, model, harness },
       (ev: ChatEvent) => {
+        if (ev.type === "usage") { setUsage(ev.usage ?? null); return; }
+        if (ev.type === "error") { setErrText(ev.text ?? "未知错误"); return; }
         setTurns(prev => {
           const last = prev[prev.length - 1];
           if (!last || last.role !== "assistant" || !last.answer) return prev;
@@ -187,19 +187,8 @@ export default function Playground() {
               msg = { ...msg, parts };
               break;
             }
-            case "usage":
-              setUsage(ev.usage ?? null);
-              break;
             case "note":
-              setTurns(prev => {
-                const last = prev[prev.length - 1];
-                if (!last) return prev;
-                return [...prev.slice(0, -1), { ...last, note: ev.text ?? "" }];
-              });
-              break;
-            case "error":
-              setErrText(ev.text ?? "未知错误");
-              break;
+              return [...prev.slice(0, -1), { ...last, note: ev.text ?? "" }];
             case "done":
               msg = sealMessage(msg);
               break;
@@ -209,23 +198,22 @@ export default function Playground() {
       },
       ctrl.signal,
     )
-      .then(() => {
+      .catch(e => {
+        if (!ctrl.signal.aborted) setErrText(String(e));
+      })
+      .finally(() => {
+        if (abortRef.current !== ctrl) return;
         setTurns(prev => {
           const last = prev[prev.length - 1];
           if (last?.role === "assistant" && last.answer)
             return [...prev.slice(0, -1), { ...last, answer: sealMessage(last.answer) }];
           return prev;
         });
-      })
-      .catch(e => {
-        if (!ctrl.signal.aborted) setErrText(String(e));
-      })
-      .finally(() => {
-        setElapsed((performance.now() - startRef.current) / 1000);
+        setElapsed((performance.now() - started) / 1000);
         setStreaming(false);
         abortRef.current = null;
       });
-  }, [model, harness, streaming]);
+  }, [model, harness]);
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
 
@@ -247,7 +235,8 @@ export default function Playground() {
             streaming={streaming}
             probe={probe}
             probing={probing}
-            onProbe={reprobe}
+            probeFailed={probeFailed}
+            onProbe={checkProbe}
           />
           {(usage || elapsed !== null) && (
             <div className="pg-stats" data-testid="pg-stats">
@@ -269,17 +258,14 @@ export default function Playground() {
   );
 
   return (
-    <section className="pg flex h-[calc(100vh-62px)] flex-col">
+    <section className={`pg flex flex-col${turns.length ? " pg-conversation-active" : ""}`}>
       {/* Hero：与全站各页 header.hero 同规格（间距/字号），宽度 .wrap 1060px */}
-      <header className="hero" style={{ padding: "64px 0 40px" }}>
+      <header className="hero pg-hero">
         <div className="wrap">
           <div className="hero-badges">
-            <span className="badge hl">流式 Thinking · Tool · Content</span>
-            <span className="badge">KB：950 基础知识选择题 · 30 题 Demo</span>
-            <span className="badge">题库随机抽样 · 可换一批</span>
-            <span className="badge">耗时与上下文消耗统计</span>
+            <span className="badge hl">Demo950 · 30 道选择题</span>
           </div>
-          <h1 style={{ fontSize: 40 }}>
+          <h1>
             体验场：<span className="grad">Model × Harness × KB</span> 流式实测
           </h1>
           <p className="sub">
@@ -297,60 +283,22 @@ export default function Playground() {
             suggestions={picks.map(p => ({ label: p.q, prompt: p.q }))}
             onSuggestion={q => send(q)}
           >
-            <div className="mt-5 flex justify-center">
-              <button className="pg-refresh" onClick={refreshPicks} data-testid="pg-refresh">
+            {!bank && <PublicDataStatus label="推荐题" failed={bankFailed} retry={refreshBank} />}
+            {bank && picks.length > 0 && <div className="mt-5 flex justify-center">
+              <button type="button" className="pg-refresh" onClick={refreshPicks} data-testid="pg-refresh">
                 换一批推荐题
               </button>
-            </div>
+            </div>}
           </EmptyState>
         </div>
       ) : (
         <>
-          <Conversation className="min-h-0 flex-1">
-            <ConversationContent className="mx-auto w-full max-w-[820px] px-5 py-6">
-              {turns.map(t =>
-                t.role === "user" ? (
-                  <Message key={t.id} from="user" state="done">
-                    <MessageContent>{t.question}</MessageContent>
-                  </Message>
-                ) : (
-                  <Message key={t.id} from="assistant" state={streaming ? "streaming" : "done"}>
-                    <MessageContent>
-                      {t.note && (
-                        <div className="pg-note" role="status">{t.note}</div>
-                      )}
-                      {t.answer && t.answer.parts.length > 0 && (
-                        <MessageParts
-                          message={t.answer}
-                          streaming={streaming}
-                          thinkingLabel="思考中"
-                          renderText={(text, ctx) => (
-                            <StreamingText
-                              text={text}
-                              streaming={ctx.streaming}
-                              caret={ctx.streaming}
-                            />
-                          )}
-                        />
-                      )}
-                    </MessageContent>
-                  </Message>
-                ),
-              )}
-              {errText && (
-                <MessageError
-                  title="请求失败"
-                  description={errText}
-                  onRetry={() => {
-                    const lastUser = [...turns].reverse().find(t => t.role === "user");
-                    setErrText("");
-                    if (lastUser?.question) send(lastUser.question);
-                  }}
-                />
-              )}
-            </ConversationContent>
-            <ScrollToBottom />
-          </Conversation>
+          <Suspense fallback={<p className="wrap public-data-status" role="status">正在打开会话…</p>}>
+            <PlaygroundConversation turns={turns} streaming={streaming} error={errText} retry={() => {
+              const lastUser = [...turns].reverse().find((turn) => turn.role === "user");
+              if (lastUser?.question) send(lastUser.question);
+            }} />
+          </Suspense>
           <div className="pg-composer">{composer}</div>
         </>
       )}
@@ -380,6 +328,7 @@ function ComboPicker({
   streaming,
   probe,
   probing,
+  probeFailed,
   onProbe,
 }: {
   model: string;
@@ -390,7 +339,8 @@ function ComboPicker({
   streaming?: boolean;
   probe?: ProbeMatrix | null;
   probing?: boolean;
-  onProbe?: () => void;
+  probeFailed: boolean;
+  onProbe: (force?: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -406,12 +356,22 @@ function ComboPicker({
 
   const modelLabel = MODELS.find(m => m.key === model)?.label ?? model;
   return (
-    <div className="pg-combo" ref={ref}>
-      <PromptInputButton
-        tooltip="切换 Model × Harness 组合"
+    <div className="pg-combo" ref={ref} onKeyDown={(event) => {
+      if (event.key === "Escape" && open) {
+        setOpen(false);
+        ref.current?.querySelector("button")?.focus();
+      }
+    }}>
+      <button type="button"
+        title="切换 Model × Harness 组合"
         className={cn("pg-combo-btn", streaming && "on")}
         data-testid="pg-combo"
-        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        aria-controls="pg-combo-options"
+        onClick={() => {
+          if (!open && !probe) onProbe();
+          setOpen(!open);
+        }}
       >
         <ModelIcon className="pg-combo-ic" />
         {modelLabel}
@@ -419,16 +379,16 @@ function ComboPicker({
         <ToolIcon className="pg-combo-ic" />
         {harness}
         <ChevronDownIcon className="pg-combo-ic pg-combo-caret" />
-      </PromptInputButton>
+      </button>
       {open && (
-        <div className="pg-combo-panel" data-testid="pg-combo-panel">
+        <div className="pg-combo-panel" id="pg-combo-options" data-testid="pg-combo-panel">
           <div className="pg-combo-head">
             <span>
-              {probe
+              {probing ? "正在探测…" : probeFailed ? "探测失败，可重试" : probe
                 ? `探测于 ${probe.checked_at.replace("T", " ")}（缓存 ${probe.ttl}s）`
-                : "探测中…"}
+                : "尚未探测"}
             </span>
-            <button type="button" className="pg-combo-reprobe" onClick={onProbe} disabled={probing}>
+            <button type="button" className="pg-combo-reprobe" onClick={() => onProbe(true)} disabled={probing}>
               {probing ? "探测中…" : "重新探测"}
             </button>
           </div>

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 631" lang="zh-CN">
+  <title>KB-Bench 数据同步与服务架构图</title>
+  <desc>冻结执行、封存答卷、独立评分、审核与上榜依次衔接。执行记录脱敏后异步导出至 MLflow，评分与审核记录存入 PostgreSQL。</desc>
+  <defs>
+    <marker id="advance" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M2 1l5 3-5 3" fill="none" stroke="#8F4522" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; fill: #30302D; }
+    .role { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 700; letter-spacing: .7px; fill: #8F4522; }
+    .title { font-size: 19px; font-weight: 700; }
+    .detail { font-size: 13.5px; fill: #6B6B62; }
+    .arrow { fill: none; stroke: #8F4522; stroke-width: 1.7; marker-end: url(#advance); }
+    .aux { fill: none; stroke: #8F4522; stroke-width: 1.1; stroke-dasharray: 4 4; marker-end: url(#advance); }
+    .card { fill: #F1F0E8; stroke: #C9C8BC; }
+  </style>
+  <rect x="1" y="1" width="358" height="629" rx="14" fill="#F9F8F3" stroke="#C9C8BC"/>
+  <path class="arrow" d="M180 124V141"/>
+  <path class="arrow" d="M180 245V262"/>
+  <path class="arrow" d="M180 366V383"/>
+  <path class="aux" d="M43 73H24V517H91V541"/>
+  <path class="aux" d="M317 315H336V517H269V541"/>
+
+  <g transform="translate(43 22)">
+    <rect class="card" width="274" height="102" rx="9"/>
+    <text class="role" x="16" y="22">CLI / EXECUTION WORKER</text>
+    <text class="title" x="16" y="50">冻结并执行</text>
+    <text class="detail" x="16" y="75">固定数据与运行配置<tspan x="16" dy="18">本地运行或平台受控执行</tspan></text>
+  </g>
+  <g transform="translate(43 143)">
+    <rect class="card" width="274" height="102" rx="9"/>
+    <text class="role" x="16" y="22">EVIDENCE BUNDLE</text>
+    <text class="title" x="16" y="50">封存答卷</text>
+    <text class="detail" x="16" y="75">校验文件摘要与评测计划<tspan x="16" dy="18">保留逐题答卷与证据</tspan></text>
+  </g>
+  <g transform="translate(43 264)">
+    <rect width="274" height="102" rx="9" fill="#F9E5D2" stroke="#A6522B"/>
+    <text class="role" x="16" y="22">VERIFIER</text>
+    <text class="title" x="16" y="50">独立评分</text>
+    <text class="detail" x="16" y="75">按冻结规则核验答案<tspan x="16" dy="18">保存独立评分版本</tspan></text>
+  </g>
+  <g transform="translate(43 385)">
+    <rect width="274" height="102" rx="9" fill="#EEEFDF" stroke="#5A7248"/>
+    <text x="16" y="22" class="role" style="fill:#5A7248">LEADERBOARD</text>
+    <text class="title" x="16" y="50">审核与上榜</text>
+    <text class="detail" x="16" y="75">标注明细的审核状态<tspan x="16" dy="18">满足发布条件后上正式榜</tspan></text>
+  </g>
+
+  <g transform="translate(14 543)">
+    <rect class="card" width="154" height="72" rx="9"/>
+    <text x="12" y="29" font-size="15" font-weight="700">MLflow 追踪</text>
+    <text class="detail" x="12" y="53">异步导出脱敏记录</text>
+  </g>
+  <g transform="translate(192 543)">
+    <rect class="card" width="154" height="72" rx="9"/>
+    <text x="12" y="29" font-size="15" font-weight="700">PostgreSQL</text>
+    <text class="detail" x="12" y="53">保存评分与审核记录</text>
+  </g>
+</svg>

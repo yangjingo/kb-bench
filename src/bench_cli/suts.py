@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from src.harness.registry import CMD_ENV
+from harness.registry import CMD_ENV
 
 BUILTIN_AGENTS = ("agentic-rag", "kb-qa")
 
@@ -71,7 +71,7 @@ class ModelConfig:
     def as_dspy_kwargs(self) -> dict:
         """构造 dspy.LM kwargs；未显式给网关+模型时回退 .env 的 VERIFY_LM。"""
         if not (self.model and self.api_url):
-        from harness.config import verify_lm
+            from harness.config import verify_lm
 
             return verify_lm().as_dspy()
         kwargs: dict = {
@@ -105,7 +105,7 @@ def build_kb(name: str, kb_args: dict | None = None):
         from harness.config import project_root
 
         kb_root = kb_args.pop("kb_root", "") or (
-            project_root() / "knowledge" / "kb" / "zhisuan-wp-atlas850e-v5"
+            os.path.join(project_root(), "knowledge", "kb", "zhisuan-wp-atlas850e-v5")
         )
         return KBIndex(kb_root)
     if name == "weknora":
@@ -124,7 +124,7 @@ class HarnessCliSUT:
     kind = "harness-cli"
 
     def __init__(self, slug: str, model_cfg: ModelConfig | None = None, timeout: int = _HARNESS_TIMEOUT):
-        from src.harness.registry import resolve_harness
+        from harness.registry import resolve_harness
 
         self.slug = slug
         self.key = HARNESS_SLUGS[slug]
@@ -135,7 +135,7 @@ class HarnessCliSUT:
             raise RuntimeError(f"{self.key} CLI 不可用（安装或用 KB_HARNESS_*_CMD 指定路径）")
         self.path = path
         # PI/Opencode 的网关 provider 配置（models.json / opencode.json）幂等生成
-        from src.harness.provider_config import ensure_opencode_config, ensure_pi_agent_dir
+        from harness.provider_config import ensure_opencode_config, ensure_pi_agent_dir
 
         short = (self.model_cfg.model_id or "").rsplit("/", 1)[-1]
         models = [{"id": short, "model_id": self.model_cfg.model_id or "", "label": self.model_cfg.label()}]
@@ -150,7 +150,7 @@ class HarnessCliSUT:
         return f"{self.key} CLI · {tag} · model={self.model_cfg.label()} · 单题超时 {self.timeout}s"
 
     def answer(self, question: str) -> dict:
-        from src.harness.cli_runner import cli_stream
+        from harness.cli_runner import cli_stream
 
         parts: list[str] = []
         error = ""
@@ -187,7 +187,7 @@ class AgenticRagSUT:
     ):
         import dspy
 
-        from src.harness.rag_baseline import AgenticRAG
+        from harness.rag_baseline import AgenticRAG
 
         if kb is None:
             raise ValueError("agentic-rag 需要检索型 KB（--kb local），不能为 none")

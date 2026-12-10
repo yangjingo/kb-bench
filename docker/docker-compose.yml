@@ -1,5 +1,37 @@
 name: kb-bench
 
+x-network-env: &network-env
+  HTTP_PROXY:
+  HTTPS_PROXY:
+  NO_PROXY:
+
+x-model-env: &model-env
+  VERIFY_LM_BASE_URL:
+  VERIFY_LM_API_KEY:
+  VERIFY_LM_AUTH_SCHEME:
+  KB_REGISTERED_RUNNERS:
+  KB_EVAL_KNOWLEDGE_ROOT:
+
+x-worker-env: &worker-env
+  KB_DB: /app/data/kb.db
+  KB_WORKER_DATABASE_MODE: "${KB_DATABASE_URL:+postgresql}"
+
+x-worker-health: &worker-health
+  interval: 15s
+  timeout: 8s
+  retries: 3
+  start_period: 10s
+
+x-worker: &worker
+  image: kb-bench:latest
+  restart: unless-stopped
+  volumes:
+    - kb-data:/app/data
+  working_dir: /app/website/backend
+  depends_on:
+    web:
+      condition: service_healthy
+
 services:
   web:
     build:
@@ -16,28 +48,92 @@ services:
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:8000"
-    env_file:
-      - ./.env
     environment:
+      <<: [*network-env, *model-env]
       KB_DB: /app/data/kb.db
-      HTTP_PROXY: ${HTTP_PROXY:-}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1}
+      KB_DATABASE_URL:
+      KB_API_TOKEN:
+      KB_EVAL_TOKENS:
+      KB_ADMIN_ORIGIN:
+      KB_ARTIFACT_ROOT: /app/data/artifacts
+      KB_CERTIFIED_RUNNERS:
+      KB_EVAL_PRICING_FILE:
+      KB_EVAL_QUEUE_LIMIT:
+      KB_EVAL_TENANT_QUEUE_LIMIT:
+      KB_EVAL_RETRY_AFTER_S:
+      KB_MODEL_DSV41:
+      KB_MODEL_GLM51:
+      KB_MODEL_QWEN4:
+      KB_MODEL_MINIMAX:
+      KB_MODEL_KIMI:
+      KB_MODEL_STEP:
+      SYNTH_LM_BASE_URL:
+      SYNTH_LM_API_KEY:
+      SYNTH_LM_AUTH_SCHEME:
+      DEEPSEEK_API_KEY:
+      ANTHROPIC_API_KEY:
+      ANTHROPIC_AUTH_TOKEN:
+      ANTHROPIC_BASE_URL:
+      ANTHROPIC_MODEL:
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:
+      OPENAI_API_KEY:
+      OPENAI_BASE_URL:
+      MLFLOW_TRACKING_URI:
+      MLFLOW_ARTIFACT_ROOT:
+      MLFLOW_EXPERIMENT_WEB:
+      MLFLOW_UI_URL:
+      KB_EVAL_MLFLOW_UI_URL:
     volumes:
       - kb-data:/app/data
       - pi-agent:/app/.pi-agent
       - xdg:/app/.xdg
-      - ./.env:/app/.env:ro
     working_dir: /app/website/backend
     command: >-
-      sh -c "[ -f /app/data/kb.db ] || python seed.py;
-      exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+      sh -ec 'if [ -n "$$KB_DATABASE_URL" ]; then python -m alembic upgrade head;
+      elif [ ! -f /app/data/kb.db ]; then python seed.py; fi;
+      exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1'
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  execute:
+    <<: *worker
+    environment:
+      <<: [*worker-env, *network-env, *model-env]
+      KB_DATABASE_URL: "${KB_EXECUTE_DATABASE_URL:-}"
+      KB_ARTIFACT_ROOT: /app/data/artifacts
+    command: ["python", "-m", "app.evaluation_worker", "execute"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-m", "app.evaluation_worker", "execute", "--check"]
+  score:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      KB_DATABASE_URL: "${KB_SCORE_DATABASE_URL:-}"
+      KB_ARTIFACT_ROOT: /app/data/artifacts
+    command: ["python", "-m", "app.evaluation_worker", "score"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-m", "app.evaluation_worker", "score", "--check"]
+  export:
+    <<: *worker
+    environment:
+      <<: [*worker-env, *network-env]
+      KB_DATABASE_URL: "${KB_EXPORT_DATABASE_URL:-}"
+      KB_EVAL_MLFLOW_TRACKING_URI: ${KB_EVAL_MLFLOW_TRACKING_URI:-sqlite:////app/data/mlflow-evaluation.db}
+      MLFLOW_TRACKING_TOKEN:
+      MLFLOW_TRACKING_USERNAME:
+      MLFLOW_TRACKING_PASSWORD:
+      MLFLOW_TRACKING_SERVER_CERT_PATH:
+      MLFLOW_TRACKING_CLIENT_CERT_PATH:
+    command: ["python", "-m", "app.evaluation_worker", "export"]
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD", "python", "-m", "app.evaluation_worker", "export", "--check"]
 
 volumes:
   kb-data:

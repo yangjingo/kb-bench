@@ -1,270 +1,132 @@
-import { useEffect, useState } from "react";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import CodeBlock from "../components/CodeBlock";
-import SectionHead from "../components/SectionHead";
-import { api, fmtPct } from "../api/client";
-import type { MlflowRuns } from "../types/dto";
 
-const INFO = `# 数据集基本信息：版本 / 题数 / 难度×策略×题型分布 / manifest sha256
-kb-bench info                        # 默认 knowledge 线最新冻结版
-kb-bench info -d basic@v1.0          # 或指定 track@version
+declare const __KB_CLI_WHEEL__: string;
 
-# 自动读取 git remote → codehub 地址与下载命令
-kb-bench download --repo ssh://git@kwe-g.codehub.huawei.com:2222/y00842095/kb-bench-kit.git`;
-
-const RUN_KB = `# 评测线②：KB 端到端 QA（被测 = 知识库自身）
-kb-bench run -a kb-qa --kb weknora --limit 20
-
-# 评测线①：内置 DSPy 基线 × 本地 KB 检索
-kb-bench run -a agentic-rag --kb local --top-k 3 --max-steps 3`;
-
-const RUN_HARNESS = `# Agent Harness CLI × 模型（claude-code / opencode / pi / dsh）
-kb-bench run -a claude-code -m deepseek-v4-pro --kb none --limit 5
-kb-bench run -a opencode   -m deepseek-v4-pro --kb weknora
-
-# 断点续跑 / 全量重跑
-kb-bench run --use-cache outputs/<job-name>
-kb-bench run --use-cache outputs/<job-name> --no-resume`;
-
-const RUN_OUTPUT = `outputs/<track-version-agent-kb-model-时间戳>/
-├── config.json          # 全量运行配置（三轴 + 选择器，可复现）
-├── results.jsonl        # 逐题结果（上榜提交物）
-└── baseline_report.md   # 总体 × 难度 × 策略 × 题型矩阵报告`;
-
-const VALIDATE = `# 校验通过才会放行提交；失败会打印行号与原因
-kb-bench validate outputs/<job>/results.jsonl -d demo950@demo950`;
-
-const RESULT_FMT = `{"id": "c1-l1-001", "pass": true,  "retrieval_hit": true,
- "difficulty": "L1", "question_type": "fact"}
-{"id": "c1-l1-002", "pass": false, "difficulty": "L1"}
-
-# 必填：id（全文件唯一）· pass（布尔；兼容 metrics.pass 嵌套）
-# 可选：retrieval_hit / difficulty / question_type；其余字段忽略
-# 汇总指标不上传 —— overall / by_difficulty 等由服务端按逐题结果重算`;
-
-const SUBMIT = `# 提交 → pending 待核实（榜单可见，带 ⏳ 未核实徽标）
-kb-bench submit outputs/<job>/results.jsonl \\
-  --model deepseek-v4-pro --harness DSH \\
-  -d demo950@demo950 --api http://<site> \\
-  --config-desc "headless" --note "首轮全量"
-
-# 预览 payload（含评测集 sha256 快照，不发送）
-kb-bench submit ... --dry-run`;
-
-const REVIEW = `# 管理员：查看待核实列表（pending | verified | rejected | all）
-kb-bench admin list --api http://<site>
-
-# 核实放行 → 徽标消失，进入正式榜单
-kb-bench admin review <model__harness> verify --api http://<site>
-
-# 拒绝 → 从榜单移除，记录保留可追溯
-kb-bench admin review <model__harness> reject --api http://<site>`;
-
-const UPLOAD_Q = `# 数据集管理员：原始题目导入体验场题库（merge 按 id 合并）
-kb-bench upload-questions -d demo950@demo950 --api http://<site>`;
-
-const FLOW = [
-  { no: "STEP 1", title: "获取评测集", cmd: "kb-bench info / download" },
-  { no: "STEP 2", title: "跑评测", cmd: "kb-bench run -a … --kb … -m …" },
-  { no: "STEP 3", title: "校验格式", cmd: "kb-bench validate …" },
-  { no: "STEP 4", title: "提交 ⏳ 待核实", cmd: "kb-bench submit …" },
-  { no: "STEP 5", title: "核实 ✓ 转正", cmd: "kb-bench admin review … verify" },
+const config = `schema_version: agent_config/v2
+model:
+  name: MODEL_NAME
+  provider: PROVIDER
+  snapshot: MODEL_ID
+harness:
+  name: HARNESS_NAME
+  revision: HARNESS_VERSION
+  adapter: subprocess`;
+const result = '{"task_id":"TASK_ID","repeat_index":1,"execution_attempt":1,"status":"completed","output":{"answer":"OPTION_ID","citations":[]}}';
+const agentGuide = "/AGENTS.md";
+const wheelDownload = __KB_CLI_WHEEL__ ? `/downloads/${__KB_CLI_WHEEL__}` : undefined;
+const CLI = 'uvx --from "WHEEL_URL" python -m bench_cli.cli';
+const sections = [
+  { id: "submission-agent", label: "交给 Agent" },
+  { id: "submission-data", label: "下载数据与创建计划" },
+  { id: "submission-bundle", label: "打包与提交" },
+  { id: "submission-progress", label: "查看评分进度" },
+  { id: "submission-errors", label: "排查失败" },
 ];
-
-const AGENT_SKILL = `# SKILL 指令包随仓库分发 —— codehub 地址：
-ssh://git@kwe-g.codehub.huawei.com:2222/y00842095/kb-bench-kit.git
-
-# clone 后把下面文件喂给 Agent（Codex / Claude 等），即获得完整评测流程指令：
-docs/skill/kb-bench-cli/SKILL.md
-
-# 内容：何时使用 / 前置条件 / 三轴命令 / 工作流 / 结果解读 / 排错 / 扩展指南`;
-
-const AGENT_CLI = `# 标准安装（有 PyPI）
-uv pip install -e .
-kb-bench --help
-
-# 内网无 PyPI：仓库根启动器（免安装，PYTHONPATH 指向 src）
-.\\kb-bench.cmd list`;
-
 export default function Submit() {
-  const [mf, setMf] = useState<MlflowRuns | null>(null);
+  const [search] = useSearchParams();
+  const evaluation = search.get("evaluation");
 
-  useEffect(() => {
-    api.mlflowRuns(20).then(setMf).catch(console.error);
-  }, []);
+  if (evaluation) {
+    return <Navigate to={`/leaderboard?evaluation=${encodeURIComponent(evaluation)}#evaluation-report`} replace />;
+  }
+
+  const agentPrompt = [
+    "请读取我提供的 AGENTS.md，按指引执行评测并提交。缺少前置条件时先请我补齐，收到后再发起评测请求。",
+    "KB_SITE_API=[填入管理员提供的评测服务根网址]\nWHEEL_URL=[填入可访问的 wheel 地址或本地文件路径]\nKB_API_TOKEN 由我注入运行环境，请仅检查是否已配置。\n从 list 选择 DATASET_ID 和 Profile。公开数据集无需单独申请授权。",
+    "创建计划前，把精确模型 ID（含版本）、供应商、运行方式、Harness 名称和实际版本列给我确认。环境变量、已有配置和会话默认值仅作为候选。我已明确指定的完整配置，核对一致即可使用。预览发现差异时，重新确认后再执行。",
+    "评分完成后，按指引汇报 plan_id、submission_id、分数、覆盖率和审核状态，保留失败 Trial 和证据目录。",
+  ].join("\n\n");
 
   return (
-    <>
-      <header className="hero" style={{ padding: "64px 0 40px" }}>
+    <main className="submission">
+      <header className="hero">
         <div className="wrap">
-          <div className="hero-badges">
-            <span className="badge hl">Submission</span>
-            <span className="badge">kb-bench CLI · pending → verified 审核流</span>
-            <span className="badge">服务端重算指标 · sha256 一致性</span>
-          </div>
-          <h1 style={{ fontSize: 40 }}>
-            提交你的 <span className="grad">Model × Harness × KB</span> 组合
-          </h1>
-          <p className="sub">
-            四步上榜：获取评测集 → 跑评测（kb-bench run 或任意框架）→ 校验 → 提交。提交即刻以
-            「⏳ 未核实」徽标上榜，管理员核实后转正——每一条榜单记录都可追溯、可复现。
-          </p>
-          <div className="flow">
-            {FLOW.map((s, i) => (
-              <div key={s.no} style={{ display: "contents" }}>
-                {i > 0 && <div className="flow-arrow">→</div>}
-                <div className={`flow-node${i === FLOW.length - 1 ? " fn-final" : ""}`}>
-                  <div className="fn-no">{s.no}</div>
-                  <div className="fn-title">{s.title}</div>
-                  <div className="fn-cmd">{s.cmd}</div>
-                </div>
-              </div>
-            ))}
+          <h1>用 CLI <span className="grad">提交评测</span></h1>
+          <p className="sub">下载冻结数据，按计划组织答卷和证据，再用提交 ID 跟踪评分与审核。</p>
+          <div className="hero-ctas">
+            <a className="btn btn-primary" href="#submission-agent">查看评测模板</a>
+            <Link className="btn btn-ghost" to="/evalsets">浏览评测集</Link>
           </div>
         </div>
       </header>
+      <div className="wrap submission-layout">
+        <nav className="submission-contents" aria-label="评测提交流程">
+          <ol>
+            {sections.map(({ id, label }) => <li key={id}><a href={`#${id}`}>{label}</a></li>)}
+          </ol>
+        </nav>
+        <div className="submission-guide">
+          <section id="submission-agent" aria-labelledby="submission-agent-title" tabIndex={-1}>
+            <h2 id="submission-agent-title">交给 Agent 执行</h2>
+            <p>向评测管理员获取<strong>评测服务地址</strong>（<code>KB_SITE_API</code>）和<strong>评测令牌</strong>（<code>KB_API_TOKEN</code>），再复制模板交给 Agent。</p>
+            <CodeBlock title="AGENTS 评测模板" code={agentPrompt} copyLabel="复制 AGENTS 模板" />
+            <div className="submission-downloads">
+              <a className="btn btn-ghost" href={agentGuide} download>下载 AGENTS.md</a>
+              {wheelDownload && <a className="btn btn-ghost" href={wheelDownload} download>下载 CLI wheel</a>}
+            </div>
+          </section>
 
-      <section className="section" id="mlflow">
-        <div className="wrap">
-          <SectionHead
-            kicker="MLflow"
-            title="提交运行记录（每次提交 = 一次 run）"
-            desc="在线裁判（确定性 judge）对每个 Q/ANS 的判决与全部指标按 run 留档，artifact qa_judge.json 逐题可查。UI 本地启动：mlflow ui --backend-store-uri sqlite:///mlflow.db --port 8500。"
-          />
-          <p style={{ marginBottom: 14 }}>
-            <a className="btn btn-primary" href={mf?.ui_url} target="_blank" rel="noreferrer">
-              打开 MLflow UI ↗
-            </a>
-          </p>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Run</th><th>Model</th><th>Harness</th><th>评测集</th><th>Overall</th><th>通过/题数</th><th>状态</th><th>详情</th></tr>
-              </thead>
-              <tbody>
-                {(mf?.runs ?? []).map((r) => (
-                  <tr key={r.run_id}>
-                    <td><code style={{ fontSize: 12 }}>{r.name}</code></td>
-                    <td>{r.model}</td>
-                    <td>{r.harness}</td>
-                    <td>{r.evalset_version}</td>
-                    <td className="num-cell">{fmtPct(r.overall ?? 0)}</td>
-                    <td className="num-cell">{r.n_pass ?? "—"} / {r.n_items}</td>
-                    <td><span className="pill s">{r.status}</span></td>
-                    <td><a href={r.ui_url} target="_blank" rel="noreferrer">查看 run ↗</a></td>
-                  </tr>
-                ))}
-                {(mf?.runs ?? []).length === 0 && (
-                  <tr><td colSpan={8} style={{ color: "var(--muted)" }}>
-                    暂无 run —— 完成一次提交后，这里会出现对应的 MLflow run。
-                  </td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <section id="submission-data" aria-labelledby="submission-data-title" tabIndex={-1}>
+            <h2 id="submission-data-title">下载冻结数据并创建计划</h2>
+            <p>在运行环境中设置 <code>KB_SITE_API</code> 和 <code>KB_API_TOKEN</code>，将 <code>WHEEL_URL</code> 替换为 wheel 地址或路径。从 <code>list</code> 返回的 <code>combinations</code> 中选择 <code>DATASET_ID</code> 和 <code>PROFILE</code>。公开数据集无需单独申请授权，下载文件只含作答输入。</p>
+            <CodeBlock title="发现并下载数据" code={`${CLI} list
+${CLI} download -d DATASET_ID --dir ./dataset`} />
+            <h3>用本机 Pi 运行并提交</h3>
+            <p>先确认精确模型 ID、供应商、OpenAI 兼容网关和实际 Pi 版本。通过环境配置 <code>VERIFY_LM_BASE_URL</code> 和 <code>VERIFY_LM_API_KEY</code>。核对 <code>evaluation_target</code> 和运行配置与确认结果一致后，再加 <code>--execute</code> 执行。</p>
+            <CodeBlock title="本地执行和查分" code={`${CLI} init-agent --model "MODEL_ID" --provider "PROVIDER" --gateway-url "GATEWAY_URL"
+${CLI} eval -d DATASET_ID --profile PROFILE
+${CLI} eval -d DATASET_ID --profile PROFILE --execute --out-dir ./bundle`} />
+            <details>
+              <summary>准备外部答卷</summary>
+              <p>提供真实运行配置，用 <code>--plan-file</code> 将冻结计划写成 UTF-8 文件。用 <code>data.expected_trials</code> 核对轮次。</p>
+              <CodeBlock title="agent.yaml" code={config} />
+              <CodeBlock title="创建外部答卷计划" code={`${CLI} eval -d DATASET_ID --profile PROFILE --plan-file plan.json`} />
+            </details>
+          </section>
+
+          <section id="submission-bundle" aria-labelledby="submission-bundle-title" tabIndex={-1}>
+            <h2 id="submission-bundle-title">组织逐题结果并提交</h2>
+            <p>按冻结的题目 ID 和轮次填写 UTF-8 的 <code>results.jsonl</code>，每个 Trial 一行。将示例中的 ID 和答案替换为真实记录，保留失败 Trial。用生成的 <code>trials</code> 核对计划的 <code>expected_trials</code>。</p>
+            <CodeBlock title="results.jsonl · 选择题单行示例" code={result} />
+            <p><code>bundle</code> 把外部答卷整理成证据目录。<code>eval --bundle</code> 读取目录中的计划 ID 并校验，执行提交时自动打包为 ZIP。对同一份证据可直接重试原提交。</p>
+            <CodeBlock title="生成证据目录" code={`${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle`} />
+            <details>
+              <summary>附上执行轨迹</summary>
+              <p>本地 Pi 自动记录实际输入和可见回复。外部运行器用 CLI 生成模板，填入实测时间、步骤和输入输出后随答卷打包。</p>
+              <CodeBlock title="Trace 模板与打包" code={`${CLI} bundle --trace-template trace.jsonl
+${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle --traces trace.jsonl`} />
+            </details>
+            <CodeBlock title="校验和提交" code={`${CLI} eval --bundle ./bundle
+${CLI} eval --bundle ./bundle --execute`} />
+          </section>
+
+          <section id="submission-progress" aria-labelledby="submission-progress-title" tabIndex={-1}>
+            <h2 id="submission-progress-title">查看进度并确认成功</h2>
+            <p>用提交返回的 <code>data.submission_id</code> 替换 <code>SUBMISSION_ID</code>。直接查询返回当前状态，<code>--wait</code> 会等待评分完成。</p>
+            <CodeBlock title="查询提交" code={`${CLI} submission SUBMISSION_ID --wait
+${CLI} submission SUBMISSION_ID --format md`} />
+            <dl className="submission-stages">
+              <div className="card"><dt>已受理</dt><dd><code>pending</code> 表示排队，<code>scoring</code> 表示评分中。</dd></div>
+              <div className="card"><dt>已评分</dt><dd><code>status: scored</code> 且有 <code>assessment_set_id</code>。用 <code>summary.coverage</code> 核对覆盖率。</dd></div>
+              <div className="card"><dt>审核通过</dt><dd><code>review_status</code> 为 <code>verified</code>，且 <code>reviewed_set_id</code> 与 <code>assessment_set_id</code> 一致。</dd></div>
+            </dl>
+            <p>托管任务也可以用 Evaluation ID 调用 <code>submission</code>。用 <code>--section</code> 聚焦状态、评分或审核。</p>
+            <Link className="btn btn-ghost" to="/leaderboard">查看排行榜</Link>
+          </section>
+
+          <section id="submission-errors" aria-labelledby="submission-errors-title" tabIndex={-1}>
+            <h2 id="submission-errors-title">排查失败</h2>
+            <p>脚本读取 <code>ok</code>、<code>error.code</code>、<code>error.message</code> 和 <code>error.retryable</code>。如有 <code>hint</code> 或 <code>details</code>，其中会说明修复动作、问题行号或可继续查询的 ID。</p>
+            <dl className="submission-status">
+              <div><dt>令牌错误</dt><dd><code>INVALID_TOKEN</code> 或 <code>INSUFFICIENT_SCOPE</code>。检查服务地址和令牌权限。</dd></div>
+              <div><dt>提交次数用尽</dt><dd><code>SUBMISSION_TOKEN_LIMIT_REACHED</code>。联系管理员为同一评测身份签发新令牌。</dd></div>
+              <div><dt>证据错误</dt><dd><code>INVALID_TRIALS</code> 查看 <code>details.issues</code> 的行号。摘要不符时用 <code>bundle</code> 重新生成清单。</dd></div>
+              <div><dt>等待超时</dt><dd><code>WAIT_TIMEOUT</code> 时用返回的提交 ID 继续查询。<code>SCORING_FAILED</code> 时将提交 ID 交给管理员排查。</dd></div>
+            </dl>
+          </section>
         </div>
-      </section>
-
-      <section className="section" style={{ paddingTop: 20 }}>
-        <div className="wrap">
-          <SectionHead kicker="Agent Quickstart" title="Agent 如何获取 SKILL 与 CLI" />
-          <div className="two-col" style={{ marginBottom: 36 }}>
-            <CodeBlock title="① SKILL · 完整评测流程指令包" code={AGENT_SKILL} />
-            <CodeBlock title="② CLI · 安装与验证" code={AGENT_CLI} />
-          </div>
-          <div className="steps">
-            <div className="step">
-              <div className="step-no">1</div>
-              <div className="content">
-                <h3>获取评测集</h3>
-                <p>
-                  当前推荐 <b>demo950</b>（30 题选择题 Demo，题目-选项-答案-证据齐备）。
-                  <code>info</code> 一条命令给出版本、题数分布与 codehub 地址，<code>download</code> 直接拉仓库。
-                </p>
-                <CodeBlock title="数据集信息与下载" code={INFO} />
-              </div>
-            </div>
-
-            <div className="step">
-              <div className="step-no">2</div>
-              <div className="content">
-                <h3>跑评测：kb-bench run（或任意框架）</h3>
-                <p>
-                  一个评测循环 × 三轴正交配置：<b>Agent</b>（执行器）× <b>KB</b>（知识源）× <b>Model</b>（模型）。
-                  CLI 未安装的 harness 诚实降级 API 直连模式，不冒充真实 CLI 计分。
-                </p>
-                <div className="two-col">
-                  <CodeBlock title="内置执行器 × KB" code={RUN_KB} />
-                  <CodeBlock title="Agent Harness CLI × 模型" code={RUN_HARNESS} />
-                </div>
-                <p style={{ marginTop: 14 }}>
-                  每次运行生成独立 job 目录，结果逐题落盘、支持断点续跑：
-                </p>
-                <CodeBlock title="产出结构" code={RUN_OUTPUT} />
-              </div>
-            </div>
-
-            <div className="step">
-              <div className="step-no">3</div>
-              <div className="content">
-                <h3>校验结果格式</h3>
-                <p>
-                  榜单只认<b>逐题结果</b>，汇总指标由服务端重算（不信任客户端合计，防刷分）。先本地校验再提交：
-                </p>
-                <div className="two-col">
-                  <CodeBlock title="validate" code={VALIDATE} />
-                  <CodeBlock title="results.jsonl · 单行格式" code={RESULT_FMT} />
-                </div>
-              </div>
-            </div>
-
-            <div className="step">
-              <div className="step-no">4</div>
-              <div className="content">
-                <h3>提交上榜（⏳ 未核实 → 管理员转正）</h3>
-                <p>
-                  提交即刻上榜、带「⏳ 未核实」徽标；管理员核实后徽标消失、进入正式榜单。
-                  同组合重复提交覆盖更新并重置回待核实——已核实数据不能绕过审核。
-                </p>
-                <div className="two-col">
-                  <CodeBlock title="提交" code={SUBMIT} />
-                  <div className="card" style={{ alignSelf: "start" }}>
-                    <h3 style={{ marginTop: 0 }}>榜单展示规则</h3>
-                    <p><span className="pill ok">已校验</span> verified · 正常参与排名</p>
-                    <p><span className="pill pending">⏳ 未核实</span> pending · 展示但分数仅供参考</p>
-                    <p><span className="pill l3">rejected</span> 不外显，记录保留可追溯</p>
-                    <p style={{ marginTop: 12, fontSize: 13, color: "var(--dim)" }}>
-                      鉴权：Header <code>X-Api-Token</code>（管理员设定 KB_API_TOKEN 并分发；CLI 用
-                      --token 或同名环境变量）。提交前先 validate，失败会给出行号与原因。
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="step">
-              <div className="step-no">5</div>
-              <div className="content">
-                <h3>管理员核实</h3>
-                <p>核对评测集版本（sha256）、题量完整性与分数合理性后放行；拒绝则保留记录不外显。</p>
-                <CodeBlock title="管理员命令" code={REVIEW} />
-              </div>
-            </div>
-
-            <div className="step" style={{ borderStyle: "dashed", marginTop: 18 }}>
-              <div className="step-no" style={{ borderStyle: "dashed", color: "var(--dim)", background: "none" }}>+</div>
-              <div className="content">
-                <h3>附加 · 原始题目导入体验场</h3>
-                <p>
-                  数据集管理员可把冻结评测集导入网站体验场题库（playground 可选题），merge 模式按 id
-                  合并、可重复执行：
-                </p>
-                <CodeBlock title="upload-questions" code={UPLOAD_Q} />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-    </>
+      </div>
+    </main>
   );
 }

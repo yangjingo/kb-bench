@@ -1,14 +1,25 @@
 import os
+from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from anyio import to_thread
 
 from .api import router
+from .auth import router as auth_router
 from .db import Base, engine
+from .evaluation_admission import queue_limits
+from .datasets_api import router as datasets_router
+from .evaluation_api import router as evaluation_router
+from .operations_api import router as operations_router
+from .runs_api import router as runs_router
+from .submissions_api import router as submissions_router
 
 app = FastAPI(title="KB-Bench API", version="0.1.0")
 
@@ -30,9 +41,43 @@ async def _cache_headers(request, call_next):
     resp = await call_next(request)
     if request.url.path.startswith("/assets/"):
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif request.url.path.startswith(("/api/auth/", "/api/v1/admin/", "/api/v1/mlflow/", "/api/v2/submissions")):
+        resp.headers["Cache-Control"] = "private, no-store"
     return resp
 
 app.include_router(router)
+app.include_router(auth_router)
+app.include_router(evaluation_router)
+app.include_router(datasets_router)
+app.include_router(runs_router)
+app.include_router(submissions_router)
+app.include_router(operations_router)
+
+
+def _api_error(status, code, message, details=None, headers=None):
+    request_id = "req_" + uuid4().hex
+    return JSONResponse(
+        {"error": {"code": code, "message": message, "retryable": status in {429, 502, 503, 504},
+                   "details": details or {}}, "request_id": request_id},
+        status_code=status, headers={**(headers or {}), "X-Request-ID": request_id},
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _evaluation_http_error(request: Request, exc: StarletteHTTPException):
+    if not request.url.path.startswith(("/api/v2/", "/api/auth/")):
+        return await http_exception_handler(request, exc)
+    if isinstance(exc.detail, dict):
+        return _api_error(exc.status_code, exc.detail["code"], exc.detail["message"], headers=exc.headers)
+    return _api_error(exc.status_code, "HTTP_ERROR", str(exc.detail), headers=exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _evaluation_validation_error(request: Request, exc: RequestValidationError):
+    if not request.url.path.startswith(("/api/v2/", "/api/auth/")):
+        return await request_validation_exception_handler(request, exc)
+    fields = [{"location": item["loc"], "code": item["type"]} for item in exc.errors()]
+    return _api_error(422, "INVALID_REQUEST", "请求字段未通过校验", {"fields": fields})
 
 
 @app.get("/healthz")
@@ -42,7 +87,19 @@ def healthz() -> dict:
 
 @app.on_event("startup")
 def _create_tables() -> None:
-    Base.metadata.create_all(engine)
+    queue_limits()
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(engine)
+        return
+    from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    config = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+    expected = ScriptDirectory.from_config(config).get_heads()
+    with engine.connect() as connection:
+        if sorted(MigrationContext.configure(connection).get_current_heads()) != sorted(expected):
+            raise RuntimeError("Apply the backend Alembic migrations before starting PostgreSQL mode")
 
 
 @app.on_event("startup")
@@ -59,7 +116,11 @@ if os.path.isdir(DIST):
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str) -> FileResponse:
         """SPA 兜底：静态文件存在则返回，否则回 index.html（前端路由接管）。"""
+        if full_path == "api" or full_path.startswith("api/"):
+            raise StarletteHTTPException(status_code=404)
         fp = os.path.normpath(os.path.join(DIST, full_path))
-        if fp.startswith(os.path.abspath(DIST)) and os.path.isfile(fp):
+        if fp.startswith(os.path.abspath(DIST) + os.sep) and os.path.isfile(fp):
             return FileResponse(fp)
+        if full_path == "downloads" or full_path.startswith("downloads/"):
+            raise StarletteHTTPException(status_code=404)
         return FileResponse(os.path.join(DIST, "index.html"), headers={"Cache-Control": "no-store"})

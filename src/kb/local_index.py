@@ -25,6 +25,25 @@ from harness.textutil import bigrams  # noqa: E402  复用全仓唯一文本工�
 
 from .base import BaseKB  # noqa: E402
 
+
+def index_chunks(chunks):
+    return [(chunk, bigrams(chunk["text"])) for chunk in chunks]
+
+
+def search_chunks(index, query, top_k, chapter=None):
+    grams = bigrams(query)
+    scored = []
+    for chunk, text in index:
+        if chapter is not None and chunk.get("chapter") != chapter:
+            continue
+        overlap = len(grams & text)
+        score = overlap / max(len(grams), 1) * (1 + 0.1 * min(overlap, 50) / 50)
+        if score > 0:
+            scored.append((score, chunk))
+    scored.sort(key=lambda item: -item[0])
+    return [{"id": chunk["id"], "chapter": chunk["chapter"], "section": chunk.get("section"),
+             "score": round(score, 4), "text": chunk["text"]} for score, chunk in scored[:top_k]]
+
 QA_PROMPT = """你是严谨的技术文档问答助手。只能依据下面给出的【知识库片段】回答，禁止引入片段之外的知识。
 
 【知识库片段】
@@ -52,7 +71,7 @@ class KBIndex(BaseKB):
         self.chunks: list[dict] = [
             json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()
         ]
-        self._grammed = [(c, bigrams(c["text"])) for c in self.chunks]
+        self._grammed = index_chunks(self.chunks)
         self.manifest: dict = {}
         mpath = self.root / "manifest.json"
         if mpath.exists():
@@ -91,26 +110,7 @@ class KBIndex(BaseKB):
 
     # ---------- 检索型接口 ----------
     def search(self, query: str, top_k: int = 5, chapter: int | None = None) -> list[dict]:
-        q = bigrams(query)
-        scored = []
-        for c, t in self._grammed:
-            if chapter is not None and c.get("chapter") != chapter:
-                continue
-            overlap = len(q & t)
-            score = overlap / max(len(q), 1) * (1 + 0.1 * min(overlap, 50) / 50)
-            if score > 0:
-                scored.append((score, c))
-        scored.sort(key=lambda x: -x[0])
-        return [
-            {
-                "id": c["id"],
-                "chapter": c["chapter"],
-                "section": c.get("section"),
-                "score": round(s, 4),
-                "text": c["text"],
-            }
-            for s, c in scored[:top_k]
-        ]
+        return search_chunks(self._grammed, query, top_k, chapter)
 
     def get(self, chunk_id: str) -> dict | None:
         return next((c for c in self.chunks if c["id"] == chunk_id), None)
@@ -136,7 +136,7 @@ class KBIndex(BaseKB):
         try:
             import dspy
 
-        from harness.config import verify_lm
+            from harness.config import verify_lm
 
             cfg = verify_lm()
             if not (cfg.base_url and cfg.api_key and cfg.model):

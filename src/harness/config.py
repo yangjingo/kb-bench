@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-from src.harness.paths import ENV_PATH
+from .paths import ENV_PATH
 
 load_dotenv(ENV_PATH)  # 仓库根 .env 或 docker/.env（配置已迁入 docker/，容器内挂载为根 .env）
 

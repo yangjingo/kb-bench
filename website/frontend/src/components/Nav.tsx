@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
-import { NavLink } from "react-router-dom";
-import { api } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 
 const LINKS = [
   { to: "/", label: "首页" },
@@ -13,45 +12,41 @@ const LINKS = [
 ];
 
 export default function Nav() {
-  const [mlflowUrl, setMlflowUrl] = useState<string>("");
-
-  useEffect(() => {
-    api.mlflowInfo().then((info) => setMlflowUrl(info.ui_url)).catch(() => {});
-  }, []);
+  const { pathname } = useLocation();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => { setExpanded(false); }, [pathname]);
 
   return (
-    <nav className="nav">
+    <nav className="nav" aria-label="主导航" onKeyDown={(event) => {
+      if (event.key === "Escape" && expanded) {
+        setExpanded(false);
+        toggle.current?.focus();
+      }
+    }}>
       <div className="wrap nav-inner">
         <NavLink className="logo" to="/">
           <b>KB</b>
           <span className="dot">·</span>
           <span className="bench">Bench</span>
         </NavLink>
-        <div className="nav-links">
-          {LINKS.map((l) => (
-            <NavLink
-              key={l.to}
-              to={l.to}
-              end={l.to === "/"}
-              className={({ isActive }) => (isActive ? "active" : "")}
-            >
-              {l.label}
-            </NavLink>
-          ))}
+        <button ref={toggle} type="button" className="btn btn-ghost nav-toggle"
+          aria-expanded={expanded} aria-controls="site-menu" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "关闭菜单" : "菜单"}
+        </button>
+        <div className="nav-menu" id="site-menu" data-expanded={expanded}>
+          <div className="nav-links">
+            {LINKS.map(({ to, label }) => (
+              <NavLink key={to} to={to} end={to === "/"} onClick={() => setExpanded(false)}
+                className={({ isActive }) => (isActive ? "active" : "")}>
+                {label}
+              </NavLink>
+            ))}
+          </div>
+          <div className="nav-admin">
+            <NavLink className="btn btn-ghost" to="/admin" onClick={() => setExpanded(false)}>登录</NavLink>
+          </div>
         </div>
-        <a
-          className="btn btn-ghost"
-          href={mlflowUrl || undefined}
-          target="_blank"
-          rel="noreferrer"
-          title="MLflow UI：每次在线提交 = 一次 run（含 Q/ANS 与裁判判决）"
-          style={{ opacity: mlflowUrl ? 1 : 0.5, marginRight: 12 }}
-        >
-          MLflow ↗
-        </a>
-        <NavLink className="btn btn-primary nav-cta" to="/submit">
-          提交评测
-        </NavLink>
       </div>
     </nav>
   );

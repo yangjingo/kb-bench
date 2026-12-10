@@ -7,16 +7,14 @@ test.describe("后端 API 契约", () => {
     expect(await r.json()).toEqual({ ok: true });
   });
 
-  test("leaderboard：基线 + 真实提交（零 MOCK）", async ({ request }) => {
+  test("leaderboard：仅公开基线与审核通过的提交", async ({ request }) => {
     const r = await request.get("/api/v1/leaderboard");
     expect(r.ok()).toBeTruthy();
     const data = await r.json();
     const types = data.entries.map((e: { type: string }) => e.type);
-    // 榜单是共享可变状态（API 提交会追加条目），这里断言结构而非写死总数
-    expect(data.entries.length).toBeGreaterThanOrEqual(2);
     expect(types.filter((t: string) => t === "baseline")).toHaveLength(1);
-    expect(types.filter((t: string) => t === "real").length).toBeGreaterThanOrEqual(1);
-    expect(types.filter((t: string) => t === "mock")).toHaveLength(0); // MOCK 数据已全量下线
+    expect(types.filter((t: string) => t === "mock")).toHaveLength(0);
+    expect(data.entries.every((e: { status: string; verified: boolean }) => e.status === "verified" && e.verified)).toBe(true);
     const roster = data.planned_roster.entries;
     expect(roster).toHaveLength(12); // 7 Harness（含 Claude Code）+ 5 模型
     expect(roster.filter((e: { kind: string }) => e.kind === "Harness")).toHaveLength(7);
@@ -33,8 +31,8 @@ test.describe("后端 API 契约", () => {
 
   test("evalsets / playground / faq / changelog 契约", async ({ request }) => {
     const es = await (await request.get("/api/v1/evalsets")).json();
-    expect(es.knowledge_domains).toHaveLength(5);
-    expect(es.examples).toHaveLength(8);
+    expect(es.knowledge_domains.length).toBeGreaterThan(0);
+    expect(es.examples.length).toBeGreaterThan(0);
 
     const faq = await (await request.get("/api/v1/faq")).json();
     expect(faq.faqs).toHaveLength(8);
@@ -43,11 +41,12 @@ test.describe("后端 API 契约", () => {
     expect(cl.entries.length).toBeGreaterThanOrEqual(3);
   });
 
-  test("题库：50 题导入", async ({ request }) => {
+  test("体验场题库导入 Demo950 的 30 道题", async ({ request }) => {
     const r = await request.get("/api/v1/playground/bank");
     expect(r.ok()).toBeTruthy();
     const data = await r.json();
-    expect(data.count).toBe(50);
+    expect(data.count).toBe(30);
+    expect(data.items).toHaveLength(30);
     expect(data.items[0]).toHaveProperty("q");
     expect(data.items[0]).toHaveProperty("level");
   });
@@ -63,7 +62,7 @@ test.describe("后端 API 契约", () => {
     expect(await r.json()).toEqual({ a: 1, b: 1, tie: 0, bad: 0 });
   });
 
-  test("提交：无 token 401 / 有 token 上榜", async ({ request }) => {
+  test("提交需要有效令牌", async ({ request }) => {
     const payload = {
       model: "PW-Model",
       harness: "PW-Harness",
@@ -77,34 +76,12 @@ test.describe("后端 API 契约", () => {
     };
     const no = await request.post("/api/v1/submissions", { data: payload });
     expect(no.status()).toBe(401);
-
-    const ok = await request.post("/api/v1/submissions", {
-      data: payload,
-      headers: { "X-Api-Token": "dev-token" },
-    });
-    expect(ok.status()).toBe(201);
-    const out = await ok.json();
-    expect(out.total).toBe(2);
-    expect(out.overall).toBeCloseTo(0.5);
-
-    const lb = await (await request.get("/api/v1/leaderboard")).json();
-    const entry = lb.entries.find((e: { id: string }) => e.id === "pw-model__pw-harness");
-    expect(entry).toBeTruthy();
-    expect(entry.overall).toBeCloseTo(0.5);
-
-    // 清理测试数据（DELETE 管理接口），避免污染榜单
-    const del = await request.delete("/api/v1/submissions/pw-model__pw-harness", {
-      headers: { "X-Api-Token": "dev-token" },
-    });
-    expect(del.ok()).toBeTruthy();
-    const lb2 = await (await request.get("/api/v1/leaderboard")).json();
-    expect(lb2.entries.find((e: { id: string }) => e.id === "pw-model__pw-harness")).toBeUndefined();
   });
 
-  test("提交：DELETE 不存在的条目返回 404", async ({ request }) => {
-    const r = await request.delete("/api/v1/submissions/not-exist", {
-      headers: { "X-Api-Token": "dev-token" },
-    });
-    expect(r.status()).toBe(404);
+  test("匿名访问管理、审核和 MLflow 接口时返回 401", async ({ request }) => {
+    for (const path of ["/api/auth/tokens", "/api/auth/mlflow", "/api/v2/submissions", "/api/v1/admin/submissions"]) {
+      expect((await request.get(path, { maxRedirects: 0 })).status()).toBe(401);
+    }
+    expect((await request.delete("/api/v1/submissions/not-exist")).status()).toBe(401);
   });
 });

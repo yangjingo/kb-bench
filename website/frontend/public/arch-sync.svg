@@ -1,102 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" font-family="PingFang SC, Microsoft YaHei, Segoe UI, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 562.5" lang="zh-CN">
+  <title>KB-Bench 数据同步与服务架构图</title>
+  <desc>评测计划冻结后由 CLI 或受控 Worker 执行。答卷通过摘要校验后封存，独立评分保留评分版本，审核按规则决定发布。执行尝试的脱敏记录异步导出至 MLflow，评分与审核记录存入 PostgreSQL。</desc>
   <defs>
-    <marker id="ar" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M1,1 L8,4 L1,7" fill="none" stroke="#A6522B" stroke-width="1.4"/>
+    <marker id="advance" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M2 1l6 4-6 4" fill="none" stroke="#8F4522" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
   </defs>
+  <style>
+    text { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; fill: #30302D; }
+    .rail { font-size: 14px; font-weight: 700; letter-spacing: 2px; fill: #6B6B62; }
+    .role { font-family: ui-monospace, Consolas, monospace; font-size: 13px; font-weight: 600; letter-spacing: .6px; fill: #8F4522; }
+    .title { font-size: 24px; font-weight: 700; }
+    .detail { font-size: 16px; fill: #6B6B62; }
+    .arrow { fill: none; stroke: #8F4522; stroke-width: 1.7; marker-end: url(#advance); }
+    .aux { fill: none; stroke: #8F4522; stroke-width: 1.2; stroke-dasharray: 5 5; marker-end: url(#advance); }
+    .card { fill: #F1F0E8; stroke: #C9C8BC; }
+  </style>
+  <rect x="1" y="1" width="998" height="560.5" rx="15" fill="#F9F8F3" stroke="#C9C8BC"/>
+  <text class="rail" x="26" y="53">评测与发布</text>
+  <path d="M112 48H974" stroke="#D8D6C9"/>
+  <text class="rail" x="26" y="367">后台记录</text>
+  <path d="M112 362H974" stroke="#D8D6C9"/>
 
-  <rect x="0" y="0" width="1080" height="620" fill="#EEEDE4"/>
-  <text x="540" y="30" text-anchor="middle" font-size="17" font-weight="700" fill="#30302D">KB-Bench · 数据同步与服务架构（已上线）</text>
-  <text x="540" y="50" text-anchor="middle" font-size="12" fill="#6B6B62">全链路实线 = 现状：kb-bench 提交 → pending 待核实 → 管理员放行 → 服务端重算 → ETag 条件轮询在线刷新</text>
+  <g>
+    <path class="arrow" d="M242 187H266"/>
+    <path class="arrow" d="M486 187H510"/>
+    <path class="arrow" d="M730 187H754"/>
+    <path class="aux" d="M134 282V397"/>
+    <path class="aux" d="M622 282V397"/>
+  </g>
 
-  <rect x="24" y="68" width="236" height="474" rx="10" fill="#F9F8F3" stroke="#C9C8BC"/>
-  <text x="40" y="92" font-size="13" font-weight="600" fill="#6B6B62">评测执行（线下）</text>
-  <rect x="288" y="68" width="236" height="474" rx="10" fill="#F9F8F3" stroke="#C9C8BC"/>
-  <text x="304" y="92" font-size="13" font-weight="600" fill="#6B6B62">提交与核实</text>
-  <rect x="552" y="68" width="236" height="474" rx="10" fill="#F9F8F3" stroke="#C9C8BC"/>
-  <text x="568" y="92" font-size="13" font-weight="600" fill="#6B6B62">数据服务（FastAPI）</text>
-  <rect x="816" y="68" width="240" height="474" rx="10" fill="#F9F8F3" stroke="#C9C8BC"/>
-  <text x="832" y="92" font-size="13" font-weight="600" fill="#6B6B62">前端 · 在线刷新</text>
+  <g transform="translate(24 91)">
+    <rect class="card" width="218" height="191" rx="10"/>
+    <text class="role" x="20" y="37">CLI / EXECUTION WORKER</text>
+    <text class="title" x="20" y="89">冻结并执行</text>
+    <text class="detail" x="20" y="128">固定数据与运行配置<tspan x="20" dy="27">本地运行或平台受控执行</tspan></text>
+  </g>
+  <g transform="translate(268 91)">
+    <rect class="card" width="218" height="191" rx="10"/>
+    <text class="role" x="20" y="37">EVIDENCE BUNDLE</text>
+    <text class="title" x="20" y="89">封存答卷</text>
+    <text class="detail" x="20" y="128">校验文件摘要与评测计划<tspan x="20" dy="27">保留逐题答卷与证据</tspan></text>
+  </g>
+  <g transform="translate(512 91)">
+    <rect width="218" height="191" rx="10" fill="#F9E5D2" stroke="#A6522B"/>
+    <text class="role" x="20" y="37">VERIFIER</text>
+    <text class="title" x="20" y="89">独立评分</text>
+    <text class="detail" x="20" y="128">按冻结规则核验答案<tspan x="20" dy="27">保存独立评分版本</tspan></text>
+  </g>
+  <g transform="translate(756 91)">
+    <rect width="220" height="191" rx="10" fill="#EEEFDF" stroke="#5A7248"/>
+    <text x="20" y="37" class="role" style="fill:#5A7248">LEADERBOARD</text>
+    <text class="title" x="20" y="89">审核与上榜</text>
+    <text class="detail" x="20" y="128">标注明细的审核状态<tspan x="20" dy="27">满足发布条件后上正式榜</tspan></text>
+  </g>
 
-  <rect x="40" y="108" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="142" y="129" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">Model × Harness × KB</text>
-  <text x="142" y="147" text-anchor="middle" font-size="11" fill="#6B6B62">被测组合（任意框架接入）</text>
-  <rect x="40" y="188" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="142" y="209" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">kb-bench run</text>
-  <text x="142" y="227" text-anchor="middle" font-size="11" fill="#6B6B62">三轴 CLI：Agent × KB × Model</text>
-  <rect x="40" y="268" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="142" y="289" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">results.jsonl</text>
-  <text x="142" y="307" text-anchor="middle" font-size="11" fill="#6B6B62">job 目录：config + 逐题结果 + 报告</text>
-  <rect x="40" y="348" width="204" height="52" rx="8" fill="#EEEFDF" stroke="#99998F"/>
-  <text x="142" y="369" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">MLflow Trace</text>
-  <text x="142" y="387" text-anchor="middle" font-size="11" fill="#6B6B62">全链路观测留痕</text>
-  <line x1="142" y1="160" x2="142" y2="184" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="142" y1="240" x2="142" y2="264" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="142" y1="320" x2="142" y2="344" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-
-  <rect x="304" y="108" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="406" y="129" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">kb-bench validate</text>
-  <text x="406" y="147" text-anchor="middle" font-size="11" fill="#6B6B62">提交格式校验 · id 对照评测集</text>
-  <rect x="304" y="188" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="406" y="209" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">kb-bench submit</text>
-  <text x="406" y="227" text-anchor="middle" font-size="11" fill="#6B6B62">POST /api/v1/submissions · X-Api-Token</text>
-  <rect x="304" y="268" width="204" height="52" rx="8" fill="#F3E8CF" stroke="#B98A2F"/>
-  <text x="406" y="289" text-anchor="middle" font-size="13" font-weight="600" fill="#8A6A2A">⏳ pending 待核实</text>
-  <text x="406" y="307" text-anchor="middle" font-size="11" fill="#8A6A2A">榜单可见 · 带「未核实」徽标</text>
-  <rect x="304" y="348" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="406" y="369" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">kb-bench admin review</text>
-  <text x="406" y="387" text-anchor="middle" font-size="11" fill="#6B6B62">verify 放行 / reject 拒绝</text>
-  <line x1="406" y1="160" x2="406" y2="184" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="406" y1="240" x2="406" y2="264" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="406" y1="320" x2="406" y2="344" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <path d="M406,400 L406,416 L304,416 L304,440" fill="none" stroke="#8A6A2A" stroke-width="1.2"/>
-  <text x="352" y="432" font-size="10.5" fill="#8A6A2A">reject：记录保留 · 不外显</text>
-
-  <path d="M244,294 L288,294" fill="none" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <text x="266" y="286" text-anchor="middle" font-size="11" fill="#6B6B62">提交</text>
-
-  <rect x="568" y="108" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="670" y="129" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">SQLite 榜单库</text>
-  <text x="670" y="147" text-anchor="middle" font-size="11" fill="#6B6B62">status：pending / verified / rejected</text>
-  <rect x="568" y="188" width="204" height="52" rx="8" fill="#F9E5D2" stroke="#B98A2F"/>
-  <text x="670" y="209" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">服务端重算聚合</text>
-  <text x="670" y="227" text-anchor="middle" font-size="11" fill="#6B6B62">overall / 分维度（不信任客户端合计）</text>
-  <rect x="568" y="268" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="670" y="289" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">REST API /api/v1/*</text>
-  <text x="670" y="307" text-anchor="middle" font-size="11" fill="#6B6B62">ETag / 304 条件响应</text>
-  <rect x="568" y="348" width="204" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="670" y="369" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">写入令牌</text>
-  <text x="670" y="387" text-anchor="middle" font-size="11" fill="#6B6B62">KB_API_TOKEN · 管理员分发</text>
-  <line x1="670" y1="160" x2="670" y2="184" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="670" y1="240" x2="670" y2="264" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <path d="M508,381 L540,381 L540,400 L568,400" fill="none" stroke="#A6522B" stroke-width="1.2" marker-end="url(#ar)"/>
-  <text x="536" y="373" text-anchor="middle" font-size="10.5" fill="#6B6B62">verify 入库</text>
-
-  <rect x="832" y="108" width="208" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="936" y="129" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">KB-Bench 网站</text>
-  <text x="936" y="147" text-anchor="middle" font-size="11" fill="#6B6B62">React SPA + FastAPI 单进程托管</text>
-  <rect x="832" y="188" width="208" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="936" y="209" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">榜单页</text>
-  <text x="936" y="227" text-anchor="middle" font-size="11" fill="#6B6B62">已校验 / ⏳ 未核实徽标 并列展示</text>
-  <rect x="832" y="268" width="208" height="52" rx="8" fill="#F9E5D2" stroke="#B98A2F"/>
-  <text x="936" y="289" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">在线刷新</text>
-  <text x="936" y="307" text-anchor="middle" font-size="11" fill="#6B6B62">30s ETag 轮询（304 零负载）+ focus</text>
-  <rect x="832" y="348" width="208" height="52" rx="8" fill="#EDEDE4" stroke="#99998F"/>
-  <text x="936" y="369" text-anchor="middle" font-size="13" font-weight="600" fill="#30302D">体验场 / 数据集 / 更新日志</text>
-  <text x="936" y="387" text-anchor="middle" font-size="11" fill="#6B6B62">同源 /api/v1 数据通道</text>
-  <line x1="936" y1="160" x2="936" y2="184" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <line x1="936" y1="240" x2="936" y2="264" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <path d="M772,294 L828,294" fill="none" stroke="#A6522B" stroke-width="1.3" marker-end="url(#ar)"/>
-  <text x="800" y="286" text-anchor="middle" font-size="11" fill="#6B6B62">fetch /api/v1</text>
-  <path d="M772,374 L800,374 L800,160 L828,160" fill="none" stroke="#6B6B62" stroke-width="1.1"/>
-  <text x="806" y="152" text-anchor="middle" font-size="10.5" fill="#6B6B62">同源</text>
-
-  <line x1="24" y1="572" x2="84" y2="572" stroke="#A6522B" stroke-width="1.3"/>
-  <text x="92" y="576" font-size="12" fill="#6B6B62">已上线链路（2026-12 全通）</text>
-  <rect x="300" y="563" width="16" height="16" rx="3" fill="#F3E8CF" stroke="#B98A2F"/>
-  <text x="324" y="576" font-size="12" fill="#6B6B62">⏳ pending：上榜展示 · 未核实徽标</text>
-  <rect x="540" y="563" width="16" height="16" rx="3" fill="#EEEFDF" stroke="#99998F"/>
-  <text x="564" y="576" font-size="12" fill="#6B6B62">verified：核实转正 · rejected：不外显</text>
-  <rect x="800" y="563" width="16" height="16" rx="3" fill="#F9E5D2" stroke="#B98A2F"/>
-  <text x="824" y="576" font-size="12" fill="#6B6B62">琥珀底 = 服务端职责（防刷分）</text>
+  <g transform="translate(24 399)">
+    <rect class="card" width="440" height="126" rx="10"/>
+    <text class="title" x="20" y="51">MLflow 追踪</text>
+    <text class="detail" x="20" y="86">异步导出每次尝试的脱敏执行记录</text>
+  </g>
+  <g transform="translate(512 399)">
+    <rect class="card" width="464" height="126" rx="10"/>
+    <text class="title" x="20" y="51">PostgreSQL 评测记录</text>
+    <text class="detail" x="20" y="86">保存评测计划、评分版本与审核记录，供榜单查询</text>
+  </g>
 </svg>

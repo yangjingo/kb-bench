@@ -92,31 +92,6 @@ export interface Evalsets {
   examples: ExampleItem[];
 }
 
-export interface MlflowRun {
-  run_id: string;
-  name: string;
-  model: string;
-  harness: string;
-  evalset_version: string;
-  status: string;
-  overall: number | null;
-  n_pass: number | null;
-  n_items: number;
-  start_time: number;
-  ui_url: string;
-}
-
-export interface MlflowInfo {
-  ui_url: string;
-  tracking_uri: string;
-  experiment: string;
-}
-
-export interface MlflowRuns extends MlflowInfo {
-  runs: MlflowRun[];
-}
-
-
 export interface BankItem {
   id: string;
   level: string;

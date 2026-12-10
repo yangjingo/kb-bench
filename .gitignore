@@ -13,6 +13,8 @@ knowledge/raw/
 
 # Agent 临时脚本防呆（一次性脚本不入库）
 _*.py
+!src/harness/__init__.py
+!src/kb_core/__init__.py
 _*.js
 _*.txt
 _*.json
@@ -20,11 +22,13 @@ _*.json
 # website（React + FastAPI 站点）产物
 website/frontend/node_modules/
 website/frontend/dist/
+website/frontend/public/downloads/
 website/frontend/test-results/
 website/frontend/playwright-report/
 website/backend/.venv/
 website/backend/kb.db
 website/backend/kb.db-*
+website/backend/.kb-artifacts/
 website/backend/.pytest_cache/
 
 # harness stub wrappers（运行时生成）
@@ -46,3 +50,4 @@ outputs/
 
 # editable install 产物
 *.egg-info/
+/build/

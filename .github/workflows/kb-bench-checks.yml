@@ -1,0 +1,98 @@
+name: KB-Bench checks
+
+on: [push, pull_request]
+
+jobs:
+  cli:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: python -m pip install -e . pytest
+      - run: python -m pytest tests -q
+      - run: uv build --wheel --out-dir dist
+      - name: Run the wheel through uvx
+        shell: bash
+        run: |
+          wheels=(dist/kb_bench-*-py3-none-any.whl)
+          test "${#wheels[@]}" -eq 1
+          uvx --python 3.12 --from "${wheels[0]}" python -m bench_cli.cli --help
+          uvx --python 3.12 --from "${wheels[0]}" python -c "from importlib.metadata import distribution; assert not any(entry.group == 'console_scripts' for entry in distribution('kb-bench').entry_points)"
+
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: kb_ci
+          POSTGRES_PASSWORD: kb_ci_test
+          POSTGRES_DB: kb_bench_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U kb_ci -d kb_bench_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "25"
+      - name: Verify the server and its OpenAPI contract
+        working-directory: website/backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
+        run: |
+          uv sync --locked --dev --python 3.12
+          uv run --no-sync python -m pytest tests -q
+          uv run --no-sync python -m app.export_openapi ../frontend/src/api/evaluation.openapi.json --check
+      - name: Verify concurrent admissions and scoring on PostgreSQL
+        working-directory: website/backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          KB_TEST_DATABASE_URL: postgresql+pg8000://kb_ci:kb_ci_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/kb_bench_test
+        run: uv run --no-sync python -m pytest tests/test_evaluation_api.py -q
+      - name: Check compatibility against the base contract
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          contract=website/frontend/src/api/evaluation.openapi.json
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            echo 'No base commit for this ref. The generated contract was checked.'
+            exit 0
+          fi
+          if ! git cat-file -e "$BASE_SHA^{commit}"; then
+            git fetch --no-tags origin "$BASE_SHA"
+          fi
+          if ! git cat-file -e "$BASE_SHA:$contract"; then
+            echo 'The base commit predates the evaluation API contract.'
+            exit 0
+          fi
+          baseline="$RUNNER_TEMP/kb-bench-openapi-base.json"
+          git show "$BASE_SHA:$contract" > "$baseline"
+          (cd website/backend && uv run --no-sync python -m app.export_openapi ../frontend/src/api/evaluation.openapi.json --check --baseline "$baseline")
+          cd "$RUNNER_TEMP"
+          archive=oasdiff_1.42.0_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location "https://github.com/oasdiff/oasdiff/releases/download/v1.42.0/$archive" -o "$archive"
+          printf '%s  %s\n' '38e86350eac8a1cb6e0dfe2e87b0fee04ebb44f552e2db693ce7284cbaed9462' "$archive" | sha256sum --check -
+          tar -xzf "$archive" oasdiff
+          ./oasdiff breaking --fail-on WARN --allow-external-refs=false "$baseline" "$GITHUB_WORKSPACE/$contract"
+      - name: Verify the generated client
+        working-directory: website/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run sdk:check
+          npm run build

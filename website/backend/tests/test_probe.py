@@ -55,8 +55,30 @@ def test_cli_stream_guard():
     assert evs and evs[0]["type"] == "error"
 
 
-def test_chat_route_fallback_note():
-    # PI 全局 CLI 真实调用，note 先行
+def test_chat_passes_gateway_model_id_and_generated_config_to_pi(tmp_path, monkeypatch):
+    agent_dir = tmp_path / "pi-config"
+    monkeypatch.setattr(hc.provider_config, "PI_AGENT_DIR", str(agent_dir))
+    monkeypatch.setattr(hc.provider_config, "OPENCODE_JSON", str(tmp_path / "opencode.json"))
+    monkeypatch.setattr(hc, "harness_mode", lambda _: ("cli", "pi"))
+    monkeypatch.setattr(hc, "_expose_credentials", lambda: None)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "user-pi-config"))
+    monkeypatch.setenv("VERIFY_LM_BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VERIFY_LM_API_KEY", "fixture-key")
+    monkeypatch.setitem(hc.llm.GATEWAY, "base", "https://gateway.example/v1")
+    monkeypatch.setitem(hc.llm.GATEWAY, "key", "fixture-key")
+
+    def fake_stream(harness, question, **kwargs):
+        assert harness == "PI"
+        assert kwargs["model_id"] == "volcengine/deepseek-v4.1-flash"
+        assert kwargs["pi_agent_dir"] == str(agent_dir)
+        catalog = json.loads((agent_dir / "models.json").read_text(encoding="utf-8"))["providers"]["volc"]
+        assert catalog["apiKey"] == "VERIFY_LM_API_KEY"
+        assert kwargs["model_id"] in {model["id"] for model in catalog["models"]}
+        yield {"type": "note", "text": "经 PI CLI 真实调用"}
+        yield {"type": "content", "text": "pong"}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(hc, "cli_stream", fake_stream)
     r = client.post(
         "/api/v1/playground/chat",
         json={"question": "只回答：pong", "model": "dsv41", "harness": "PI"},
@@ -70,3 +92,12 @@ def test_chat_route_fallback_note():
     )
     assert first["type"] == "note"
     assert "CLI" in first["text"]
+
+
+def test_chat_reports_missing_pi_gateway_before_launch(monkeypatch):
+    monkeypatch.setattr(hc, "harness_mode", lambda _: ("cli", "pi"))
+    monkeypatch.setitem(hc.llm.GATEWAY, "base", "")
+    monkeypatch.setitem(hc.llm.GATEWAY, "key", "")
+    events = list(hc.stream_answer("dsv41", "PI", "ping", ""))
+    assert len(events) == 1 and events[0]["type"] == "error"
+    assert "VERIFY_LM_API_KEY" in events[0]["text"]

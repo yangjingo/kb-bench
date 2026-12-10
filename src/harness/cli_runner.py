@@ -21,7 +21,8 @@ from .paths import REPO_ROOT, child_env
 RUN_TIMEOUT = 180
 
 
-def cli_stream(harness: str, question: str, model_label: str = "", timeout: int = RUN_TIMEOUT, model_id: str = ""):
+def cli_stream(harness: str, question: str, model_label: str = "", timeout: int = RUN_TIMEOUT, model_id: str = "",
+               *, pi_agent_dir: str | None = None):
     """同步流式执行 CLI，产出 ChatEvent dict。"""
     mode, path = resolve_harness(harness)
     if mode != "cli" or not path:
@@ -43,6 +44,10 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
     if path.lower().endswith((".cmd", ".bat")):
         cmd = ["cmd", "/c", *cmd]
     parser = get_parser(PARSER_BY_HARNESS.get(harness, "text"))
+    env = child_env()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    if harness == "PI" and pi_agent_dir is not None:
+        env["PI_CODING_AGENT_DIR"] = pi_agent_dir
     try:
         proc = subprocess.Popen(
             cmd,
@@ -52,7 +57,7 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
             text=True,
             encoding="utf-8",
             errors="replace",
-            env=child_env(),
+            env=env,
         )
     except OSError as e:
         yield {"type": "error", "text": f"CLI 启动失败: {e}"}
@@ -60,6 +65,7 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
     assert proc.stdout is not None
     produced = 0
     saw_usage = False
+    saw_error = False
     try:
         for line in proc.stdout:
             line = line.rstrip("\n")
@@ -71,11 +77,15 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
                     # PI 每次 message_update 携带累计 usage：持续透传，前端覆盖显示
                 if ev.get("type") == "content":
                     produced += len(ev.get("text", ""))
+                if ev.get("type") == "error":
+                    saw_error = True
                 yield ev
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         yield {"type": "error", "text": f"{harness} CLI 执行超时（{timeout}s）"}
+        return
+    if saw_error:
         return
     if code != 0:
         err = (proc.stderr.read() if proc.stderr else "").strip()[:300]

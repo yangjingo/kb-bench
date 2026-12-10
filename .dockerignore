@@ -1,4 +1,7 @@
 .git
+.env
+**/.env
+pyrt/
 **/__pycache__/
 **/.venv/
 **/node_modules/

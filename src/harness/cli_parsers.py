@@ -27,6 +27,10 @@ def parse_pi(line: str) -> list[dict]:
         o = json.loads(line)
     except (json.JSONDecodeError, ValueError):
         return []
+    if o.get("type") == "message_end":
+        message = o.get("message") or {}
+        if message.get("role") == "assistant" and message.get("stopReason") == "error":
+            return [{"type": "error", "text": str(message.get("errorMessage") or "Pi 请求失败")[:200]}]
     if o.get("type") != "message_update":
         return []
     out: list[dict] = []

@@ -3,16 +3,46 @@
 运行：cd web/backend && .venv/Scripts/python -m pytest tests -q
 """
 
+import os
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
+from app.auth import set_admin_password
+from app.db import get_db
 from app.main import app
 
 client = TestClient(app)
 
 
-import pytest  # noqa: E402
+@pytest.fixture(scope="module", autouse=True)
+def _isolated_site(tmp_path_factory):
+    database = tmp_path_factory.mktemp("site") / "seeded.db"
+    url = f"sqlite:///{database.as_posix()}"
+    backend = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-m", "seed"], cwd=backend, check=True,
+                   env={**os.environ, "KB_DATABASE_URL": url}, capture_output=True)
+    engine = create_engine(url)
+    sessions = sessionmaker(bind=engine)
+    with sessions() as db:
+        set_admin_password(db, "admin", "local", "isolated-admin-password")
+
+    def test_db():
+        with sessions() as db:
+            yield db
+
+    with pytest.MonkeyPatch.context() as isolated:
+        isolated.setitem(app.dependency_overrides, get_db, test_db)
+        isolated.setattr("app.api._cache", {})
+        isolated.setenv("KB_API_TOKEN", "dev-token")
+        yield
+    engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -138,6 +168,30 @@ def test_submission_requires_token():
     assert r.status_code == 401
 
 
+def test_legacy_submissions_also_respect_the_token_limit(monkeypatch):
+    monkeypatch.setenv("KB_API_TOKEN", "legacy-quota-fixture")
+    headers = {"X-Api-Token": "legacy-quota-fixture"}
+    payload = {**_submit_payload("legacy-quota", 2), "model": "Legacy Quota Fixture"}
+    for _ in range(10):
+        assert client.post("/api/v1/submissions", json=payload, headers=headers).status_code == 201
+    denied = client.post("/api/v1/submissions", json=payload, headers=headers)
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "SUBMISSION_TOKEN_LIMIT_REACHED"
+
+
+def test_default_development_token_is_loopback_only(monkeypatch):
+    monkeypatch.delenv("KB_API_TOKEN", raising=False)
+    monkeypatch.delenv("KB_EVAL_TOKENS", raising=False)
+    remote = TestClient(app, client=("192.0.2.8", 4000))
+    response = remote.post("/api/v1/submissions", json=_submit_payload("remote-unauthorized", 1), headers=TOKEN)
+    assert response.status_code == 401
+    response = remote.post("/api/v2/evaluations", json={"plan_id": "not-a-real-plan"}, headers=TOKEN)
+    assert response.status_code == 401
+    local = TestClient(app, client=("127.0.0.1", 4000))
+    response = local.post("/api/v2/evaluations", json={"plan_id": "not-a-real-plan"}, headers=TOKEN)
+    assert response.status_code == 404
+
+
 def test_submission_aggregation_and_overwrite():
     tag = uuid.uuid4().hex[:8]
 
@@ -152,10 +206,15 @@ def test_submission_aggregation_and_overwrite():
 
     sid = out["id"]
     lb = client.get("/api/v1/leaderboard").json()
-    entry = next(e for e in lb["entries"] if e["id"] == sid)
-    # 产品语义：新提交 pending（⏳ 未核实）→ 管理员核实后转正
-    assert entry["type"] == "real" and entry["verified"] is False
-    rv = client.post(f"/api/v1/admin/submissions/{sid}/verify", headers=TOKEN)
+    assert not any(e["id"] == sid for e in lb["entries"])
+    assert client.post(f"/api/v1/admin/submissions/{sid}/verify", headers=TOKEN).status_code == 401
+    assert client.post("/api/v1/submissions", json={**_submit_payload(tag, 3), "verified": True}, headers=TOKEN).status_code == 403
+    admin = TestClient(app, base_url="http://127.0.0.1")
+    origin = {"Origin": "http://127.0.0.1"}
+    assert admin.post("/api/auth/login", json={"username": "admin", "password": "isolated-admin-password"},
+                      headers=origin).status_code == 200
+    assert any(e["id"] == sid for e in admin.get("/api/v1/admin/submissions").json()["items"])
+    rv = admin.post(f"/api/v1/admin/submissions/{sid}/verify", headers=origin)
     assert rv.status_code == 200
     lb = client.get("/api/v1/leaderboard").json()
     entry = next(e for e in lb["entries"] if e["id"] == sid)
@@ -166,15 +225,3 @@ def test_submission_aggregation_and_overwrite():
     r2 = client.post("/api/v1/submissions", json=_submit_payload(tag, 1), headers=TOKEN)
     assert r2.status_code == 201 and r2.json()["status"] == "updated"
     assert abs(r2.json()["overall"] - 0.25) < 1e-6
-
-    # 清理测试数据
-    from app.db import SessionLocal
-    from app.models import Submission, Vote
-
-    db = SessionLocal()
-    try:
-        db.query(Submission).filter(Submission.id == sid).delete()
-        db.query(Vote).filter(Vote.question_id.like("test-vote-%")).delete()
-        db.commit()
-    finally:
-        db.close()

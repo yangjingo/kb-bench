@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, fmtPct } from "../api/client";
-import SectionHead from "../components/SectionHead";
-import type { Leaderboard, LeaderboardEntry } from "../types/dto";
+import EvaluationReport from "../components/EvaluationReport";
+import PublicDataStatus from "../components/PublicDataStatus";
+import { usePublicData } from "../hooks/use-public-data";
+import type { LeaderboardEntry } from "../types/dto";
 
 type MetricKey = "overall" | "L1" | "L2" | "L3" | "retrieval_hit";
 type View = "detail" | "matrix";
@@ -19,13 +22,16 @@ const TYPES = [
   { key: "baseline", label: "官方基线" },
   { key: "real", label: "真实提交" },
 ];
+const DETAIL_METRICS = ["L1", "L2", "L3", "retrieval_hit"] as const;
 
 const metricLabel = (m: MetricKey) => METRICS.find((x) => x.key === m)?.label ?? "";
 
-function metricOf(e: LeaderboardEntry, m: MetricKey): number {
-  if (m === "overall" || m === "retrieval_hit") return e[m] ?? 0;
-  return e.by_difficulty[m] ?? 0;
+function metricOf(e: LeaderboardEntry, m: MetricKey): number | null {
+  if (m === "overall" || m === "retrieval_hit") return e[m] ?? null;
+  return e.by_difficulty[m] ?? null;
 }
+
+const displayScore = (value: number | null) => value === null ? "—" : fmtPct(value);
 
 function cellClass(v: number | null): string {
   if (v == null) return "mc-na";
@@ -58,73 +64,101 @@ function TypeBadge({ e }: { e: LeaderboardEntry }) {
 }
 
 export default function Leaderboard() {
-  const [lb, setLb] = useState<Leaderboard | null>(null);
-  const [view, setView] = useState<View>("detail");
-  const [metric, setMetric] = useState<MetricKey>("overall");
-  const [type, setType] = useState("all");
+  const { data: lb, failed, refresh } = usePublicData(api.leaderboard);
+  const [search] = useSearchParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const view: View = search.get("view") === "matrix" ? "matrix" : "detail";
+  const metric = METRICS.find(({ key }) => key === search.get("metric"))?.key ?? "overall";
+  const type = TYPES.find(({ key }) => key === search.get("type"))?.key ?? "all";
+  const query = search.get("q") ?? "";
+  const evaluation = search.get("evaluation");
+  const extraMetrics = DETAIL_METRICS.filter((key) => key !== metric);
 
-  const reload = () => api.leaderboard().then(setLb).catch(console.error);
+  function updateFilter(name: string, value?: string) {
+    const next = new URLSearchParams(search);
+    if (value) next.set(name, value);
+    else next.delete(name);
+    navigate({ search: next.toString(), hash }, { replace: true });
+  }
 
   useEffect(() => {
-    reload();
-    // 在线刷新：30s 条件轮询（ETag/304 零负载）+ 页面聚焦时立即刷新
-    const t = setInterval(reload, 30000);
-    const onFocus = () => reload();
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-    return () => {
-      clearInterval(t);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
+    const checkVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
     };
-  }, []);
+    const timer = window.setInterval(checkVisible, 30_000);
+    window.addEventListener("focus", checkVisible);
+    document.addEventListener("visibilitychange", checkVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", checkVisible);
+      document.removeEventListener("visibilitychange", checkVisible);
+    };
+  }, [refresh]);
 
   const entries = useMemo(() => {
     if (!lb) return [];
-    return lb.entries
-      .filter((e) => type === "all" || e.type === type)
-      .sort((a, b) => metricOf(b, metric) - metricOf(a, metric));
-  }, [lb, metric, type]);
+    const terms = query.trim().toLowerCase().split(/\s+/);
+    let rank = 0;
+    let previous: number | null = null;
+    return [...lb.entries]
+      .sort((a, b) => (metricOf(b, metric) ?? -1) - (metricOf(a, metric) ?? -1))
+      .map((entry, index) => {
+        const score = metricOf(entry, metric);
+        if (score !== previous) rank = index + 1;
+        previous = score;
+        return { entry, score, rank: score === null ? null : rank };
+      })
+      .filter(({ entry }) => {
+        if (type !== "all" && entry.type !== type) return false;
+        const text = `${entry.model} ${entry.harness} ${entry.id} ${entry.config}`.toLowerCase();
+        return terms.every((term) => text.includes(term));
+      });
+  }, [lb, metric, type, query]);
 
   const matrix = useMemo(() => {
-    if (!lb) return null;
-    const harnesses = [...new Set(lb.entries.map((e) => e.harness))];
-    const models = [...new Set(lb.entries.map((e) => e.model))];
-    const map = new Map(lb.entries.map((e) => [`${e.model}||${e.harness}`, e]));
+    if (view !== "matrix" || !entries.length) return null;
+    const harnesses = [...new Set(entries.map(({ entry }) => entry.harness))];
+    const models = [...new Set(entries.map(({ entry }) => entry.model))];
+    const map = new Map(entries.map(({ entry }) => [`${entry.model}||${entry.harness}`, entry]));
     return { harnesses, models, map };
-  }, [lb]);
+  }, [entries, view]);
 
   return (
     <>
-      <header className="hero" style={{ padding: "64px 0 40px" }}>
+      <header className="hero leaderboard-hero">
         <div className="wrap">
           <div className="hero-badges">
             <span className="badge hl">评测集 {lb?.evalset_version ?? "…"}</span>
-            <span className="badge">
-              更新于 {lb?.updated_at ?? "…"} · {lb?.source === "db" ? "API 实时数据" : "静态数据"}
-            </span>
+            {lb?.updated_at && <span className="badge">数据更新于{" "}
+              <time dateTime={lb.updated_at} title={lb.updated_at}>{lb.updated_at.slice(0, 10)}</time></span>}
           </div>
-          <h1 style={{ fontSize: 40 }}>
-            Model × Harness × KB <span className="grad">排行榜</span>
+          <h1>
+            <span className="grad">排行榜</span><span className="leaderboard-dimensions">Model × Harness × KB</span>
           </h1>
-          <p className="sub">
-            同一托管数据集（demo950 · 30 题选择题）下比较各「被测模型 × 检索框架」组合。橄榄绿 =
-            官方基线 / 真实提交（经校验入榜），无任何演示占位数据。
-          </p>
+          <p className="sub">查看 Demo950 全量 30 题评测中已公开的成绩。</p>
+          <div className="lb-links">
+            <Link className="chip" to="/evalsets">查看题型与示例</Link>
+          </div>
         </div>
       </header>
 
       <section className="section" style={{ paddingTop: 20 }}>
         <div className="wrap">
           <div className="lb-toolbar">
+            <div className="lb-search">
+              <label>查找组合<input type="search" value={query} maxLength={120} placeholder="输入模型或 Harness"
+                onChange={(event) => updateFilter("q", event.target.value)} /></label>
+              {query && <button type="button" className="chip" onClick={() => updateFilter("q")}>清除搜索</button>}
+            </div>
             <div className="filter-groups">
               <div className="filter-group">
                 <span className="filter-label">视图</span>
                 <div className="filter-row">
-                  <button className={`chip${view === "detail" ? " on" : ""}`} onClick={() => setView("detail")}>
+                  <button className={`chip${view === "detail" ? " on" : ""}`} aria-pressed={view === "detail"} onClick={() => updateFilter("view")}>
                     组合明细
                   </button>
-                  <button className={`chip${view === "matrix" ? " on" : ""}`} onClick={() => setView("matrix")}>
+                  <button className={`chip${view === "matrix" ? " on" : ""}`} aria-pressed={view === "matrix"} onClick={() => updateFilter("view", "matrix")}>
                     矩阵总览
                   </button>
                 </div>
@@ -136,7 +170,8 @@ export default function Leaderboard() {
                     <button
                       key={m.key}
                       className={`chip${metric === m.key ? " on" : ""}`}
-                      onClick={() => setMetric(m.key)}
+                      aria-pressed={metric === m.key}
+                      onClick={() => updateFilter("metric", m.key === "overall" ? undefined : m.key)}
                     >
                       {m.label}
                     </button>
@@ -150,7 +185,8 @@ export default function Leaderboard() {
                     <button
                       key={t.key}
                       className={`chip${type === t.key ? " on" : ""}`}
-                      onClick={() => setType(t.key)}
+                      aria-pressed={type === t.key}
+                      onClick={() => updateFilter("type", t.key === "all" ? undefined : t.key)}
                     >
                       {t.label}
                     </button>
@@ -160,88 +196,92 @@ export default function Leaderboard() {
             </div>
           </div>
 
-          {view === "detail" ? (
-            <div className="table-wrap" data-testid="lb-detail">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th><th>Model × Harness</th><th>类型</th>
-                    <th>{metricLabel(metric)}</th><th>L1</th><th>L2</th><th>L3</th>
-                    <th>检索命中</th><th>日期</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {entries.map((e, i) => {
-                    const rk = i + 1;
-                    const v = metricOf(e, metric);
-                    return (
-                      <tr key={e.id}>
-                        <td className={`rank-no r${rk}`}>#{rk}</td>
-                        <td>
-                          <div className="sys-name">
-                            {e.model} <span className="sys-sub">×</span> {e.harness}
-                          </div>
-                          <div className="sys-sub">{e.id} · {e.config}</div>
-                        </td>
-                        <td><TypeBadge e={e} /></td>
-                        <td className="num-cell">
-                          {fmtPct(v)}
-                          <div className="score-bar"><i style={{ width: `${v * 100}%` }} /></div>
-                        </td>
-                        <td className="num-cell">{fmtPct(e.by_difficulty.L1)}</td>
-                        <td className="num-cell">{fmtPct(e.by_difficulty.L2)}</td>
-                        <td className="num-cell">{fmtPct(e.by_difficulty.L3)}</td>
-                        <td className="num-cell">{fmtPct(e.retrieval_hit)}</td>
-                        <td className="num-cell">{e.date}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            matrix && (
-              <>
-                <div className="table-wrap" data-testid="lb-matrix">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Harness ＼ Model</th>
-                        {matrix.models.map((m) => (
-                          <th key={m} style={{ textAlign: "center" }}>{m}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {matrix.harnesses.map((h) => (
-                        <tr key={h}>
-                          <td><b>{h}</b></td>
-                          {matrix.models.map((m) => {
-                            const e = matrix.map.get(`${m}||${h}`);
-                            if (!e) return <td key={m} className="matrix-cell mc-na">—</td>;
-                            const v = metricOf(e, metric);
-                            return (
-                              <td key={m} className={`matrix-cell ${cellClass(v)}`}>{fmtPct(v)}</td>
-                            );
-                          })}
-                        </tr>
+          <div className="lb-results">
+            {(!lb || failed) && <PublicDataStatus label="榜单" failed={failed} retry={refresh} />}
+            {lb && <p className="lb-count" role="status">{entries.length} / {lb.entries.length} 个组合 · 按{metricLabel(metric)}排序</p>}
+            {lb && !entries.length && <p className="lb-empty">没有匹配的组合。可清除搜索或切换提交类型。</p>}
+            {lb && view === "detail" && (
+              <div className="table-wrap lb-detail-table" data-testid="lb-detail">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">排名</th><th scope="col">Model × Harness</th><th scope="col" className="lb-extra">类型</th>
+                      <th scope="col" aria-sort="descending">{metricLabel(metric)}</th>
+                      {extraMetrics.map((key) => (
+                        <th scope="col" className="lb-extra" key={key}>{key === "retrieval_hit" ? "检索命中" : key}</th>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="lb-note">单元格 = {metricLabel(metric)}；— = 组合未提交</p>
-              </>
-            )
-          )}
+                      <th scope="col" className="lb-extra">日期</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {entries.map(({ entry: e, rank, score }) => {
+                      return (
+                        <tr key={e.id}>
+                          <td className="rank-no">{rank ?? "—"}</td>
+                          <td>
+                            <div className="sys-name">
+                              {e.model} <span className="sys-sub">×</span> {e.harness}
+                            </div>
+                            <div className="sys-sub lb-extra">{e.config || e.id}</div>
+                            {e.type === "baseline" && <small className="lb-mobile-label">官方基线</small>}
+                          </td>
+                          <td className="lb-extra"><TypeBadge e={e} /></td>
+                          <td className="num-cell">
+                            {displayScore(score)}
+                            {score !== null && <div className="score-bar" aria-hidden="true"><i style={{ width: `${score * 100}%` }} /></div>}
+                          </td>
+                          {extraMetrics.map((key) => (
+                            <td className="num-cell lb-extra" key={key}>{displayScore(metricOf(e, key))}</td>
+                          ))}
+                          <td className="num-cell lb-extra">{e.date}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {matrix && (
+                <>
+                  <div className="table-wrap" data-testid="lb-matrix" role="region" aria-label="组合矩阵" tabIndex={0}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Harness ＼ Model</th>
+                          {matrix.models.map((m) => (
+                            <th key={m} style={{ textAlign: "center" }}>{m}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matrix.harnesses.map((h) => (
+                          <tr key={h}>
+                            <td><b>{h}</b></td>
+                            {matrix.models.map((m) => {
+                              const e = matrix.map.get(`${m}||${h}`);
+                              if (!e) return <td key={m} className="matrix-cell mc-na">—</td>;
+                              const v = metricOf(e, metric);
+                              return (
+                                <td key={m} className={`matrix-cell ${cellClass(v)}`}>{displayScore(v)}</td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="lb-note">单元格显示{metricLabel(metric)}。— 表示该组合或指标暂无数据。</p>
+                </>
+            )}
+          </div>
 
-          <p className="lb-note">
-            评分口径：pass = 数值全覆盖或关键值命中（确定性判定）；retrieval_hit =
-            证据块被检索命中；注入率 = 关键值越界比例。所有结果绑定评测集版本，跨版本不可比。
-          </p>
-          <p className="lb-note">
-            在线刷新：本页每 30s 轮询 /api/v1/leaderboard；真实提交经 POST /api/v1/submissions
-            校验入库后，无需重新部署即可上榜。
-          </p>
+          <details className="lb-method">
+            <summary>评分口径与刷新频率</summary>
+            <p>通过率按确定性规则计算，检索命中表示检索到了证据块。— 表示指标暂无数据。审核结果按冻结数据集版本查看。</p>
+            <p>榜单在页面可见时每 30 秒检查更新。</p>
+          </details>
+
+          {evaluation && <EvaluationReport key={evaluation} initialEvaluation={evaluation} />}
 
           <div className="section-head" style={{ marginTop: 48 }}>
             <span className="kicker">Planned Roster</span>
