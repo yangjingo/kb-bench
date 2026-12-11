@@ -14,7 +14,7 @@ load_dotenv(ENV_PATH)
 
 TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///" + os.path.join(REPO_ROOT, "mlflow.db"))
 EXPERIMENT = os.getenv("MLFLOW_EXPERIMENT_WEB", "kb-bench-web")
-UI_URL = os.getenv("MLFLOW_UI_URL", "http://127.0.0.1:8500")
+UI_URL = os.getenv("MLFLOW_UI_URL") or os.environ.get("KB_EVAL_MLFLOW_UI_URL", "http://127.0.0.1:8501").split("#", 1)[0].rstrip("/")
 
 
 def _absolutize(uri: str) -> str:

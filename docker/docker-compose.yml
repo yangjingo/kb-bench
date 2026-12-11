@@ -13,11 +13,13 @@ services:
     image: kb-bench:latest
     init: true
     restart: unless-stopped
+    stop_grace_period: 30s
     env_file: .env
     environment:
       KB_DB: /app/data/kb.db
       KB_ARTIFACT_ROOT: /app/data/artifacts
-      KB_EVAL_MLFLOW_TRACKING_URI: http://127.0.0.1:8501
+      KB_DEPLOYMENT_MODE: single
+      KB_EVAL_MLFLOW_TRACKING_URI: http://127.0.0.1:8502
       KB_EVAL_MLFLOW_UI_URL: "${KB_EVAL_MLFLOW_UI_URL:-http://127.0.0.1:${MLFLOW_PORT:-8501}/#/experiments}"
     ports:
       - "${PORT:-8000}:8000"
@@ -27,7 +29,7 @@ services:
       - pi-agent:/app/.pi-agent
       - xdg:/app/.xdg
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import ProxyHandler, build_opener; http = build_opener(ProxyHandler({})); http.open('http://127.0.0.1:8000/healthz', timeout=3).close(); http.open('http://127.0.0.1:8501/health', timeout=3).close()"]
+      test: ["CMD", "python", "/app/supervise.py", "--check"]
       interval: 15s
       timeout: 8s
       retries: 5
