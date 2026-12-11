@@ -28,7 +28,7 @@ done
 "${compose[@]}" exec -T web python /app/supervise.py --check
 curl --fail --silent http://127.0.0.1:18000/healthz >/dev/null
 pid="$(python -c 'import json,sys; print(json.load(sys.stdin)["mlflow"]["pid"])' <<<"$before")"
-"${compose[@]}" exec -T web kill -TERM "$pid"
+"${compose[@]}" exec -T web python -c 'import os, signal, sys; os.kill(int(sys.argv[1]), signal.SIGTERM)' "$pid"
 for _ in $(seq 1 90); do
     if after="$(status)" && python -c 'import json,sys; old,new=map(json.loads,sys.argv[1:]); assert new["mlflow"]["pid"] and new["mlflow"]["pid"] != old["mlflow"]["pid"]; assert all(new[k]["pid"] == old[k]["pid"] for k in ("api","execute","score","export"))' "$before" "$after" 2>/dev/null &&
        "${compose[@]}" exec -T web python /app/supervise.py --check; then
