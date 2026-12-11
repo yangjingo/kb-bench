@@ -13,6 +13,7 @@ dependencies = [
   "jsonschema>=4.18",
   "pg8000>=1.31",
   "python-dotenv>=1.0",
+  "dspy>=2.6,<4",
 ]
 
 [dependency-groups]
