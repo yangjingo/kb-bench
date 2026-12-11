@@ -45,6 +45,8 @@ CLI 从冻结评测集和 AgentConfig 创建计划，再执行评测或提交证
 
 ## 5. 架构与部署
 
+Compose 使用一个应用容器，由 FastAPI 同源托管 React 和 CLI wheel。执行、评分、导出和内置 MLflow 保留独立进程，队列、权威评分和证据引用由评测数据库管理。认证执行沿用独立的隔离环境。
+
 ```mermaid
 %%{init: {"theme":"base","look":"classic","themeCSS":".node, .cluster { filter: none !important; } .node rect, .cluster rect { filter: none !important; }","themeVariables":{"background":"#FAFAF7","primaryColor":"#FAFAF7","primaryTextColor":"#4A4338","primaryBorderColor":"#4A4338","lineColor":"#4A4338","clusterBkg":"#FAFAF7","clusterBorder":"#4A4338"}}}%%
 flowchart TB
@@ -250,6 +252,6 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 ## 13. 输入与参考
 
-- [KB-Bench CLI 技能](skill/kb-bench-cli/SKILL.md)
+- [Agent 评测指引](../website/frontend/public/AGENTS.md)
 - Job/Trial 概念、隔离验证和轨迹适配的外部参考。[Harbor Core Concepts](https://docs.harborframework.com/core-concepts) · [Separate Verifier](https://docs.harborframework.com/tasks/separate-verifier) · [Loading Trajectories](https://docs.harborframework.com/jobs/loading-trajectories)
 - 客观 Scorer、追踪和客户端生成的接口参考。[Inspect AI Scorers](https://inspect.aisi.org.uk/scorers.html) · [MLflow Tracing](https://mlflow.org/docs/latest/genai/tracing/) · [FastAPI Generating SDKs](https://fastapi.tiangolo.com/advanced/generate-clients/) · [uv Using Tools](https://docs.astral.sh/uv/guides/tools/)

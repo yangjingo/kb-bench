@@ -9,8 +9,17 @@ import socket
 import sys
 import uuid
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+if __package__.startswith('src.'):
+    from src.kb_core.bundle import json_bytes
+    from src.kb_core.endpoints import checked_url
+    from src.kb_core.errors import BenchmarkError as CliError
+else:
+    from kb_core.bundle import json_bytes
+    from kb_core.endpoints import checked_url
+    from kb_core.errors import BenchmarkError as CliError
 
 ERROR_HINTS = {
     "AUTH_REQUIRED": "向评测服务管理员申请令牌，并设置 KB_API_TOKEN。",
@@ -42,24 +51,9 @@ ERROR_HINTS = {
 }
 
 
-class CliError(Exception):
-    def __init__(self, exit_code, code, message, *, retryable=False, details=None, model_observation=None, trace_steps=None):
-        super().__init__(message)
-        self.exit_code = exit_code
-        self.code = code
-        self.retryable = retryable
-        self.details = details
-        self.model_observation = model_observation
-        self.trace_steps = trace_steps
-
-
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise CliError(2, "INVALID_ARGUMENT", message)
-
-
-def json_bytes(data):
-    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
 def segment(value):
@@ -167,18 +161,6 @@ def _http_error(error):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-def checked_url(url):
-    try:
-        parts = urlsplit(url)
-        port = parts.port
-    except ValueError:
-        raise CliError(2, "INVALID_URL", "请输入有效的 HTTP(S) URL") from None
-    if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
-            or parts.password is not None or parts.fragment or port == 0):
-        raise CliError(2, "INVALID_URL", "请输入有效的 HTTP(S) URL，凭据通过独立选项传入")
-    return parts
 
 
 def open_http(url, method="GET", *, data=None, headers=None, timeout=30):

@@ -3,13 +3,16 @@
 import sys
 import time
 from contextvars import ContextVar
+from functools import partial
 
-try:
-    from kb_core.model_observation import redact_model_observation
-    from kb_core.trace_protocol import CLIENT_TRACE_PATH, TRACE_SCHEMA, validate_trace
-except ModuleNotFoundError:
+if __package__.startswith('src.'):
+    from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
     from src.kb_core.model_observation import redact_model_observation
     from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, TRACE_SCHEMA, validate_trace
+else:
+    from harness.evaluation import enforce_token_budget, open_session, runner_error_status
+    from kb_core.model_observation import redact_model_observation
+    from kb_core.trace_protocol import CLIENT_TRACE_PATH, TRACE_SCHEMA, validate_trace
 
 from .artifacts import SHA256, trace_secrets, write_bundle_manifest
 from .transport import CliError, json_bytes
@@ -17,25 +20,6 @@ from .transport import CliError, json_bytes
 
 show_progress = ContextVar("show_progress", default=True)
 trace_redaction_secrets = ContextVar("trace_redaction_secrets", default=None)
-
-
-def runner_error_status(code):
-    return {
-        "PI_TIMEOUT": "timeout", "RUNNER_TIMEOUT": "timeout",
-        "PI_USED_TOOL": "invalid_output", "RUNNER_INVALID_OUTPUT": "invalid_output",
-    }.get(code, "infra_error")
-
-
-def enforce_token_budget(row, limit):
-    if limit is None or row["status"] != "completed":
-        return row
-    metrics = row.get("metrics", {})
-    counts = (metrics.get("input_tokens"), metrics.get("output_tokens"))
-    if any(type(value) is not int or value < 0 for value in counts):
-        return {**row, "status": "infra_error", "output": {}}
-    if sum(counts) > limit:
-        return {**row, "status": "budget_exceeded", "output": {}}
-    return row
 
 
 def run_bundle(plan, bundle_dir, session):
@@ -100,3 +84,7 @@ def run_bundle(plan, bundle_dir, session):
     if trace_path.is_file():
         files.append(CLIENT_TRACE_PATH)
     write_bundle_manifest(bundle_dir, plan["plan_id"], digest, files, plan=plan)
+
+
+def run(plan, bundle_dir):
+    run_bundle(plan, bundle_dir, partial(open_session, capture_trace=True))

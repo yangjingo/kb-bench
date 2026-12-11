@@ -17,3 +17,4 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8.0", "httpx>=0.27"]
+server = ["mlflow>=3.18,<4"]

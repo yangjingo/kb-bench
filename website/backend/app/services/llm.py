@@ -1,4 +1,4 @@
-"""真实模型调用（含 usage 统计）+ Harness 风格预设 + 确定性判定 + 流式生成。
+"""真实模型调用（含 usage 统计）+ Harness 风格预设 + 流式生成。
 
 模型轴聚焦国内开源模型（经 .env 火山网关，OpenAI 兼容 /chat/completions，Bearer）：
   dsv41   → DS41 FLASH（volcengine/deepseek-v4.1-flash）
@@ -18,8 +18,6 @@ import time
 import urllib.request
 
 from src.harness.paths import ENV_PATH, load_env_file
-
-NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 
 load_env_file(ENV_PATH)
 _ENV = os.environ  # 统一配置来源：进程环境变量（.env 已在上方注入）
@@ -186,21 +184,6 @@ def answer(model_key: str, harness: str, question: str, evidence: str) -> dict:
         return {"text": text, "latency_s": latency, "usage": usage}
     except Exception as e:
         return {"text": "", "latency_s": round(time.perf_counter() - t0, 2), "usage": None, "error": str(e)[:200]}
-
-
-def judge(ref: str, pred: str) -> tuple[bool, str]:
-    """确定性判定：数值全覆盖 pass；覆盖率 >= 0.8 记 key_match 半通过。"""
-    ref_nums = NUM_RE.findall(ref)
-    pred_nums = set(NUM_RE.findall(pred))
-    if not ref_nums:
-        return True, "no-number"
-    covered = sum(1 for n in ref_nums if n in pred_nums)
-    ratio = covered / len(ref_nums)
-    if ratio == 1.0:
-        return True, f"number_match({covered}/{len(ref_nums)})"
-    if ratio >= 0.8:
-        return True, f"key_match({covered}/{len(ref_nums)})"
-    return False, f"number_match({covered}/{len(ref_nums)})"
 
 
 TOOLS = [

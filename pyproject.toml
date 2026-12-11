@@ -16,8 +16,8 @@ synthesis = [
 ]
 
 [project.entry-points."kb_bench.runners"]
-pi-local = "bench_cli.pi_runner:run"
-subprocess = "bench_cli.subprocess_runner:run"
+pi-local = "bench_cli.runner_bundle:run"
+subprocess = "bench_cli.runner_bundle:run"
 
 [build-system]
 requires = ["setuptools>=68"]

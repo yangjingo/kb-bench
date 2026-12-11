@@ -19,10 +19,10 @@ KB-Bench 分别提供体验场和可提交评测。体验场的 Harness 注册�
 | `sandbox` | 管理员登记隔离根文件系统及固定模型，认证 Worker 在受控环境内执行。 |
 | 外部答卷 | 记录实际 Harness 名称与版本，按冻结计划生成证据。服务端独立核验答案。 |
 
-创建计划前明确确认模型、供应商、运行方式和 Harness 版本。使用本机 Pi 时，对照 `doctor` 的 `harness.version`；预览发现配置变化时重新确认。外部 Harness 按 [CLI 指引](cli.md#提交已有答卷) 组织证据。
+本地和托管运行通过 `src/harness/evaluation.py` 打开 Harness 会话。Pi 版本探测和闭卷适配器位于 `src/harness/pi.py`。创建计划前明确确认模型、供应商、运行方式和 Harness 版本。使用本机 Pi 时，对照 `doctor` 的 `harness.version`，预览发现配置变化时重新确认。外部 Harness 按 [CLI 指引](cli.md#提交已有答卷) 组织证据。
 
 受控 `subprocess` 从 stdin 读取一个任务请求，执行后在 stdout 返回 JSON。答卷使用 `output.answer`，可选 `output.citations`、`metrics`、`spans` 和 `trace_steps`。缺失的观测保持未知。执行选项、时间和资源限额由冻结计划提供。
 
 带证据的任务引用知识快照。Worker 从 `KB_EVAL_KNOWLEDGE_ROOT/<tenant-sha256>/<snapshot-sha256>.jsonl` 读取冻结语料，每行包含 `id` 和 `text`。配置 `harness.knowledge` 的 `snapshot`、`index_snapshot` 和 `retrieval`，执行端将命中片段作为 `knowledge_context` 提供给运行器。评分端独立核验实际交付片段与答案引用。
 
-[部署受控及认证 Worker](../docker/README.md#托管执行与运行监控) · [独立评分与追踪规格](spec.md)
+[部署受控及认证 Worker](../docker/README.md#postgresql-与评测隔离) · [独立评分与追踪规格](spec.md)

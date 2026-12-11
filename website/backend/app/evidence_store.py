@@ -12,8 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from src.bench_cli.artifacts import manifest_digest
-from src.bench_cli.transport import json_bytes
+from src.kb_core.bundle import json_bytes, manifest_digest
 
 
 _SHA256 = re.compile(r"[a-f0-9]{64}")

@@ -2,20 +2,20 @@
 
 import io
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 from zipfile import ZipFile
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from src.bench_cli.artifacts import manifest_digest
+from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records, trace_timestamp_ns
 from src.kb_core.tracing import SPAN_KINDS
 
 from .db import SessionLocal
-from .evaluation_api import BundleReference, _bundle_rows, load_artifact
+from .evaluation_service import BundleReference, _bundle_rows, load_artifact
 from .evaluation_tracing import lock_review
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact

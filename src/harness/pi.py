@@ -10,20 +10,22 @@ import shutil
 import subprocess
 import time
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-try:
-    from harness.registry import resolve_harness
-    from kb_core.model_observation import finish_model_observation, start_model_observation
-except ModuleNotFoundError:
-    from src.harness.registry import resolve_harness
+if __package__.startswith('src.'):
+    from src.kb_core.bundle import json_bytes
+    from src.kb_core.endpoints import checked_url
+    from src.kb_core.errors import BenchmarkError
     from src.kb_core.model_observation import finish_model_observation, start_model_observation
+else:
+    from kb_core.bundle import json_bytes
+    from kb_core.endpoints import checked_url
+    from kb_core.errors import BenchmarkError
+    from kb_core.model_observation import finish_model_observation, start_model_observation
 
-from .choice import choice_prompt
-from .runner_bundle import run_bundle
-from .transport import CliError, checked_url, json_bytes
+from .choice_prompt import choice_prompt
+from .registry import resolve_harness
 
 
 PI_GATEWAY_PROTOCOL = "openai-completions"
@@ -33,7 +35,7 @@ def gateway_endpoint(base):
     url = base.strip().rstrip("/")
     parts = checked_url(url)
     if parts.query:
-        raise CliError(2, "INVALID_URL", "Pi 网关地址需要不含查询参数的 API 根地址")
+        raise BenchmarkError(2, "INVALID_URL", "Pi 网关地址需要不含查询参数的 API 根地址")
     return url, parts.hostname
 
 
@@ -44,7 +46,7 @@ def endpoint_digest(url):
 def _command():
     _, binary = resolve_harness("PI")
     if not binary:
-        raise CliError(5, "PI_NOT_FOUND", "没有找到本机 Pi CLI")
+        raise BenchmarkError(5, "PI_NOT_FOUND", "没有找到本机 Pi CLI")
     path = Path(binary)
     if path.suffix.lower() not in {".bat", ".cmd"}:
         return [str(path)]
@@ -53,7 +55,7 @@ def _command():
     target = re.search(r'"%dp0%\\?((?:node_modules|\.\.)[\\/][^"\r\n]+\.m?js)"', shim, flags=re.I)
     node = shutil.which("node")
     if not target or not node:
-        raise CliError(5, "PI_NOT_FOUND", "无法解析 Pi 的 Windows 启动入口")
+        raise BenchmarkError(5, "PI_NOT_FOUND", "无法解析 Pi 的 Windows 启动入口")
     entry = (path.parent / target.group(1)).resolve(strict=True)
     return [node, str(entry)]
 
@@ -64,13 +66,13 @@ def pi_version(command=None):
                                  check=True, encoding="utf-8", timeout=25)
     except OSError as error:
         if getattr(error, "winerror", None) == 4551:
-            raise CliError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了 Pi 或 Node.js") from None
-        raise CliError(5, "PI_VERSION_FAILED", "无法启动 Pi 读取版本") from None
+            raise BenchmarkError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了 Pi 或 Node.js") from None
+        raise BenchmarkError(5, "PI_VERSION_FAILED", "无法启动 Pi 读取版本") from None
     except (subprocess.SubprocessError, UnicodeError):
-        raise CliError(5, "PI_VERSION_FAILED", "无法读取 Pi 版本") from None
+        raise BenchmarkError(5, "PI_VERSION_FAILED", "无法读取 Pi 版本") from None
     lines = (version.stdout.strip() or version.stderr.strip()).splitlines()
     if not lines:
-        raise CliError(5, "PI_VERSION_FAILED", "Pi 没有返回版本")
+        raise BenchmarkError(5, "PI_VERSION_FAILED", "Pi 没有返回版本")
     return lines[0]
 
 
@@ -143,15 +145,15 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
             "outputs": {"messages": [{"role": "assistant", "content": visible_text}]} if visible_text else None,
         }]
     if timed_out:
-        raise CliError(8, "PI_TIMEOUT", "Pi 作答超时", retryable=True,
+        raise BenchmarkError(8, "PI_TIMEOUT", "Pi 作答超时", retryable=True,
                        model_observation=observation, trace_steps=trace_steps)
     if failed:
         failure = (message or {}).get("errorMessage") or stderr.strip() or "无可用的助手消息"
-        raise CliError(8, "PI_FAILED", f"Pi 作答失败：{task['id']}",
+        raise BenchmarkError(8, "PI_FAILED", f"Pi 作答失败：{task['id']}",
                        details={"reason": failure.replace(env["VERIFY_LM_API_KEY"], "[redacted]")[:240]},
                        model_observation=observation, trace_steps=trace_steps)
     if used_tool:
-        raise CliError(8, "PI_USED_TOOL", f"Pi 在闭卷评测中调用了工具：{task['id']}",
+        raise BenchmarkError(8, "PI_USED_TOOL", f"Pi 在闭卷评测中调用了工具：{task['id']}",
                        model_observation=observation, trace_steps=trace_steps)
     text = visible_text.strip().replace(env["VERIFY_LM_API_KEY"], "[redacted]")
     output = {"answer": text}
@@ -184,14 +186,14 @@ def pi_session(plan, *, capture_trace=False):
     base = os.environ.get("VERIFY_LM_BASE_URL", "").strip()
     key = os.environ.get("VERIFY_LM_API_KEY", "")
     if not base or not key or key.startswith("<"):
-        raise CliError(3, "MODEL_GATEWAY_REQUIRED", "请设置 VERIFY_LM_BASE_URL 和 VERIFY_LM_API_KEY")
+        raise BenchmarkError(3, "MODEL_GATEWAY_REQUIRED", "请设置 VERIFY_LM_BASE_URL 和 VERIFY_LM_API_KEY")
     base, _ = gateway_endpoint(base)
     expected_gateway = config["harness"].get("pi_gateway_digest")
     if expected_gateway is not None and expected_gateway != endpoint_digest(base):
-        raise CliError(5, "MODEL_GATEWAY_MISMATCH", "运行环境的网关与 AgentConfig 中确认的地址不一致")
+        raise BenchmarkError(5, "MODEL_GATEWAY_MISMATCH", "运行环境的网关与 AgentConfig 中确认的地址不一致")
     command = _command()
     if pi_version(command) != config["harness"]["revision"]:
-        raise CliError(5, "PI_REVISION_MISMATCH", "本地 Pi 版本与 AgentConfig 的 revision 不符，请重新运行 init-agent")
+        raise BenchmarkError(5, "PI_REVISION_MISMATCH", "本地 Pi 版本与 AgentConfig 的 revision 不符，请重新运行 init-agent")
     with TemporaryDirectory(prefix="kb-bench-pi-") as directory:
         work = Path(directory)
         agent = work / "agent"
@@ -206,7 +208,3 @@ def pi_session(plan, *, capture_trace=False):
         env.update(PI_CODING_AGENT_DIR=str(agent), HOME=str(work), USERPROFILE=str(work), VERIFY_LM_API_KEY=key)
         yield lambda task, repeat, heartbeat=None: _answer(command, task, model, env, work, timeout, repeat,
                                                             heartbeat=heartbeat, capture_trace=capture_trace)
-
-
-def run(plan, bundle_dir):
-    run_bundle(plan, bundle_dir, partial(pi_session, capture_trace=True))

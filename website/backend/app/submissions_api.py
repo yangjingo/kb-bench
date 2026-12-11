@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from src.bench_cli.artifacts import manifest_digest
+from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
 from src.kb_core.verifier import RULE_VERSION
 
@@ -17,8 +17,9 @@ from .api import _invalidate
 from .datasets_api import audit, dataset_record, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
-from .evaluation_api import (
-    MAX_MANAGED_BUNDLE, BundleReference, _bundle_rows, _frozen_bank, _identifier, comparison_conditions, load_artifact,
+from .evaluation_service import (
+    MAX_MANAGED_BUNDLE, BundleReference, _bundle_rows, _frozen_bank, _identifier, comparison_conditions,
+    attempt_observations, latest_assessment, load_artifact, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import SCORING_JOBS, enqueue, scoring_job_for, submission_scoring_status
@@ -28,7 +29,6 @@ from .models import (
     Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, Submission, SubmissionArtifact,
     SubmissionReview,
 )
-from .runs_api import attempt_observations, summarize_resources
 
 
 router = APIRouter(prefix="/api/v2", generate_unique_id_function=operation_id)
@@ -112,11 +112,6 @@ class BoardEntries(BaseModel):
     currencies: list[str]
 
 
-def _latest(db, submission_id):
-    return db.scalar(select(AssessmentSet).where(AssessmentSet.submission_id == submission_id)
-                     .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1))
-
-
 def _submission(db, submission_id, principal):
     row = db.get(EvaluationSubmission, submission_id)
     if not row or not owns(principal, {"tenant": row.tenant, "actor": row.actor}):
@@ -127,7 +122,7 @@ def _submission(db, submission_id, principal):
 
 
 def _view(db, row):
-    latest = _latest(db, row.id)
+    latest = latest_assessment(db, row)
     return {
         "submission_id": row.id, "plan_id": row.plan_id, "evaluation_id": row.evaluation_id,
         "status": row.scoring_status, "score_source": row.trust_level, "source": row.source,
@@ -334,7 +329,7 @@ def _board_candidates(db, dataset, profile, principal):
                        or row.tenant != principal.tenant or not principal.has("dataset:read")
                        or snapshot.get("profile") != "certified"):
             continue
-        assessment = db.get(AssessmentSet, row.reviewed_set_id) if row.reviewed_set_id else _latest(db, row.id)
+        assessment = db.get(AssessmentSet, row.reviewed_set_id) if row.reviewed_set_id else latest_assessment(db, row)
         if not assessment or hidden and (not assessment.summary["complete"]
                                          or assessment.rules_digest != snapshot.get("scoring_rules_digest")
                                          or assessment.verifier_digest != snapshot.get("verifier_digest")):

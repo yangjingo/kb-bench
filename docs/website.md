@@ -45,18 +45,18 @@ uv run --no-sync python -m app.evaluation_worker export
 
 ## MLflow 评分与追踪
 
-先部署 MLflow 跟踪服务。配置 `KB_EVAL_MLFLOW_UI_URL` 供管理员打开界面，配置 `KB_EVAL_MLFLOW_TRACKING_URI` 供后台写入。评测站点的入口受管理员会话保护。部署方还需要在 MLflow 服务本身控制直接访问。
+Compose 内置 MLflow。裸机运行时，配置 `KB_EVAL_MLFLOW_UI_URL` 供管理员打开界面，配置 `KB_EVAL_MLFLOW_TRACKING_URI` 供后台写入。评测站点的入口受管理员会话保护。部署方还需要在 MLflow 服务本身控制直接访问。
 
-从 `website/backend` 启动评分同步。Compose 部署同样需要单独配置此进程。
+导出 Worker 同步评分和已审核的客户端 Trace。可从 `website/backend` 执行一次独立补同步。
 
 ```sh
-uv run --no-sync python -m app.mlflow_score_runs --watch
+uv run --no-sync python -m app.mlflow_score_runs
 ```
 
 - **定位评分。** 在 `kb-bench-scores-…` 实验的 Runs 里筛选 `params.submission_id = 'SUBMISSION_ID'`。Run 名称以完整提交 ID 开头，重评分使用 `assessment_set_id` 区分。后台提交记录上的「MLflow 评分」可直达对应 Run。
 - **比较。** 选中同口径的评分 Run，使用 MLflow 原生 Compare。先核对数据集摘要、任务清单、Profile、执行协议和评分规则，再比较正确率、覆盖率、耗时与可观测用量。
 - **检查 Trace。** 同步程序为公开评分生成 Run，并在审核通过后导入已随证据提交的客户端 Trace。通过 Traces 查看任务、轮次和 attempt 的可见输入输出。只有执行时实际采集且成功导入的数据会出现在聚合面板。托管 Trace 的评分反馈由导出 Worker 同步。
-- **缺记录时排查。** 先核对 MLflow 实验及跟踪地址，再核对评分同步进程、审核状态和证据里的 Trace。权威评分、审核和原件均可从评测服务查询。
+- **缺记录时排查。** 先核对 MLflow 实验及跟踪地址，再核对导出 Worker、审核状态和证据里的 Trace。权威评分、审核和原件均可从评测服务查询。
 
 ## 开发校验
 

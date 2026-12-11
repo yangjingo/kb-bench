@@ -9,10 +9,13 @@ import random
 import secrets
 
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+
+from src.kb_core.playground_judge import judge
 
 from . import models, schemas
 from .auth import require_admin, require_local_admin, secret_digest
@@ -157,7 +160,7 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
             if r.get("error"):
                 entry_answers[mk] = {"text": f"调用失败：{r['error']}", "pass": False, "judge": "error", "latency_s": r["latency_s"], "error": True}
                 continue
-            passed, how = llm.judge(q["ref"], r["text"])
+            passed, how = judge(q["ref"], r["text"])
             per_model_pass[mk] += 1 if passed else 0
             usage = r.get("usage") or {}
             per_model_tokens[mk] += usage.get("total_tokens", 0)
@@ -201,7 +204,7 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
     if r.get("error"):
         passed, how = False, "error"
     else:
-        passed, how = llm.judge(q["ref"], r["text"])
+        passed, how = judge(q["ref"], r["text"])
     return {
         "question": {
             "id": q["id"], "level": q["level"], "type": q["type"],
@@ -283,7 +286,7 @@ def playground_arena(db: Session = Depends(get_db)):
         _, r = next(x for x in res if x[0] == model_key)
         if r.get("error"):
             return {"combo": model_key, "text": f"调用失败：{r['error']}", "latency_s": r["latency_s"], "pass": False, "judge": "error", "usage": None, "error": True}
-        passed, how = llm.judge(q["ref"], r["text"])
+        passed, how = judge(q["ref"], r["text"])
         return {"combo": model_key, "text": r["text"], "latency_s": r["latency_s"], "pass": passed, "judge": how, "usage": r.get("usage")}
 
     return {
@@ -367,41 +370,13 @@ def submit(
     if body.verified:
         raise HTTPException(status_code=403, detail="请使用管理员审核流程")
     agg = aggregate_results(body, verified=False)
-    sub_id = f"{body.model}__{body.harness}".lower().replace(" ", "-").replace("/", "-")
+    sub_id = f"direct_{uuid4().hex}"
     consume_submission_slot(db, token_digest)
 
-    def _mlflow_log(status: str) -> dict | None:
-        """每次提交 = 一次 MLflow run（<Q, ANS> + 裁决留档）；MLflow 故障不阻断提交。"""
-        try:
-            bank_row = db.get(models.Content, "question_bank")
-            return mf.log_submission(
-                sub_id=sub_id, model=body.model, harness=body.harness,
-                evalset_version=body.evalset_version, config=body.config,
-                note=body.note, status=status,
-                overall=agg["summary"]["overall"],
-                retrieval_hit=agg["summary"]["retrieval_hit"],
-                results=body.results,
-                bank=(bank_row.data if bank_row else []) or [],
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"[mlflow] run 记录失败: {exc}")
-            return None
-
-    existing = db.get(models.Submission, sub_id)
-    if existing:  # 同组合 24h 内可覆盖重提：直接覆盖
-        for k, v in agg["fields"].items():
-            setattr(existing, k, v)
-        db.commit()
-        _invalidate()
-        run = _mlflow_log(existing.status)
-        return {"id": sub_id, "mlflow_run_id": run["run_id"] if run else None,
-                **agg["summary"], "status": "updated",
-                "submission_status": existing.status, "verified": existing.verified}
     db.add(models.Submission(id=sub_id, **agg["fields"]))
     db.commit()
     _invalidate()
-    run = _mlflow_log(agg["fields"]["status"])
-    return {"id": sub_id, "mlflow_run_id": run["run_id"] if run else None,
+    return {"id": sub_id, "mlflow_run_id": None,
             **agg["summary"], "status": "created",
             "submission_status": agg["fields"]["status"], "verified": agg["fields"]["verified"]}
 
@@ -522,11 +497,6 @@ def delete_submission(
     db: Session = Depends(get_db),
     _admin: models.AdminAccount = Depends(require_local_admin),
 ):
-    """管理接口：下架测试 / 违规条目。"""
-    row = db.get(models.Submission, submission_id)
-    if not row or db.get(models.EvaluationSubmission, submission_id):
-        raise HTTPException(status_code=404, detail="submission not found")
-    db.delete(row)
-    db.commit()
-    _invalidate()
+    """从榜单下架直报成绩并保留审核历史。"""
+    admin_reject_submission(submission_id, db, _admin)
     return {"ok": True, "id": submission_id}

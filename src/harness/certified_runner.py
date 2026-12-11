@@ -12,16 +12,18 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory, TemporaryFile
 
-try:
-    from kb_core.certification import PROTOCOL, execution_proof
-    from kb_core.identity import agent_identity, digest
-except ModuleNotFoundError:
+if __package__.startswith('src.'):
+    from src.kb_core.bundle import SHA256
+    from src.kb_core.errors import BenchmarkError
     from src.kb_core.certification import PROTOCOL, execution_proof
     from src.kb_core.identity import agent_identity, digest
+else:
+    from kb_core.bundle import SHA256
+    from kb_core.errors import BenchmarkError
+    from kb_core.certification import PROTOCOL, execution_proof
+    from kb_core.identity import agent_identity, digest
 
-from .artifacts import SHA256
 from .subprocess_runner import _run_one
-from .transport import CliError
 
 
 _MAX_ARCHIVE_SIZE = 512 * 1024 * 1024
@@ -35,7 +37,7 @@ def certified_binding(config, tenant):
     """Match a tenant's request to a deployment-approved offline artifact."""
     registry = os.environ.get("KB_CERTIFIED_RUNNERS")
     if not registry or config["harness"]["adapter"] != "sandbox":
-        raise CliError(5, "CERTIFIED_RUNNER_UNAVAILABLE", "当前部署没有匹配的认证隔离运行器")
+        raise BenchmarkError(5, "CERTIFIED_RUNNER_UNAVAILABLE", "当前部署没有匹配的认证隔离运行器")
     required = {"agent_config_id", "model_snapshot", "environment", "rootfs", "rootfs_sha256", "entrypoint", "tenants"}
     try:
         with Path(registry).open(encoding="utf-8") as source:
@@ -52,10 +54,10 @@ def certified_binding(config, tenant):
                 or not all(isinstance(item, str) and item for item in record["tenants"])):
             raise ValueError
     except (OSError, KeyError, TypeError, ValueError):
-        raise CliError(5, "CERTIFIED_RUNNER_UNAVAILABLE", "未找到可用的认证运行器部署记录") from None
+        raise BenchmarkError(5, "CERTIFIED_RUNNER_UNAVAILABLE", "未找到可用的认证运行器部署记录") from None
     if (tenant not in record["tenants"] or record["agent_config_id"] != agent_identity(config)
             or record["model_snapshot"] != config["model"]["snapshot"]):
-        raise CliError(5, "CERTIFIED_CONFIG_NOT_APPROVED", "租户、配置或固定模型与认证审批记录不符")
+        raise BenchmarkError(5, "CERTIFIED_CONFIG_NOT_APPROVED", "租户、配置或固定模型与认证审批记录不符")
     manifest = {key: record[key] for key in required - {"rootfs", "tenants"}}
     binding = {
         "protocol": PROTOCOL, "digest": digest(manifest), "environment": record["environment"],
@@ -103,7 +105,7 @@ def _extract_verified_rootfs(record, work, heartbeat):
         if not entry.is_relative_to(rootfs) or not entry.is_file() or not os.access(entry, os.X_OK):
             raise ValueError("unusable_entrypoint")
     except (OSError, ValueError, tarfile.TarError) as error:
-        raise CliError(5, "CERTIFIED_RUNTIME_INVALID", "隔离运行镜像不可用或与锁定摘要不符") from error
+        raise BenchmarkError(5, "CERTIFIED_RUNTIME_INVALID", "隔离运行镜像不可用或与锁定摘要不符") from error
     return rootfs
 
 
@@ -121,12 +123,12 @@ def _sandbox_command(rootfs, entrypoint, timeout, info_fd):
 @contextmanager
 def certified_session(snapshot, heartbeat):
     if sys.platform != "linux" or not hasattr(os, "geteuid") or os.geteuid() == 0:
-        raise CliError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "认证运行器需要独立的非 root Linux 执行身份")
+        raise BenchmarkError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "认证运行器需要独立的非 root Linux 执行身份")
     if not all(Path(tool).is_file() and os.access(tool, os.X_OK) for tool in (_BWRAP, _PRLIMIT)):
-        raise CliError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "Linux 执行环境缺少认证隔离工具")
+        raise BenchmarkError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "Linux 执行环境缺少认证隔离工具")
     record, binding = certified_binding(snapshot["agent_config"], snapshot["tenant"])
     if binding != snapshot.get("certified_binding"):
-        raise CliError(5, "CERTIFIED_RUNTIME_CHANGED", "认证运行环境与冻结计划不符")
+        raise BenchmarkError(5, "CERTIFIED_RUNTIME_CHANGED", "认证运行环境与冻结计划不符")
     proof = execution_proof(snapshot)
     with TemporaryDirectory(prefix="kb-certified-") as directory:
         work = Path(directory)
@@ -146,12 +148,12 @@ def certified_session(snapshot, heartbeat):
                 try:
                     row = _run_one(argv, {}, work, payload, timeout=snapshot["timeout_s"], heartbeat=beat,
                                    pass_fds=(fd,))
-                except CliError as error:
+                except BenchmarkError as error:
                     if error.code in {"RUNNER_TIMEOUT", "RUNNER_INVALID_OUTPUT"} and _namespace_started(info):
                         error.execution_proof = proof
                     raise
                 if not _namespace_started(info):
-                    raise CliError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "无法确认当前 Trial 的 Linux 隔离环境")
+                    raise BenchmarkError(5, "CERTIFIED_RUNTIME_UNAVAILABLE", "无法确认当前 Trial 的 Linux 隔离环境")
                 return {**row, "execution_proof": proof}
 
         yield answer

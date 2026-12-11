@@ -45,12 +45,6 @@ def _isolated_site(tmp_path_factory):
     engine.dispose()
 
 
-@pytest.fixture(autouse=True)
-def _no_mlflow(monkeypatch):
-    """API 测试不写真实 mlflow.db（提交链路的 MLflow 行为在 test_mlflow.py 单测）。"""
-    from app.services import mlflow_service as mf
-
-    monkeypatch.setattr(mf, "log_submission", lambda **kw: None)
 TOKEN = {"X-Api-Token": "dev-token"}
 
 
@@ -192,15 +186,14 @@ def test_default_development_token_is_loopback_only(monkeypatch):
     assert response.status_code == 404
 
 
-def test_submission_aggregation_and_overwrite():
+def test_direct_submissions_preserve_history():
     tag = uuid.uuid4().hex[:8]
 
     # 首次提交：4 题过 3 → overall 0.75；奇数题检索命中 → retrieval_hit 0.5
     r = client.post("/api/v1/submissions", json=_submit_payload(tag, 3), headers=TOKEN)
     assert r.status_code == 201
     out = r.json()
-    # 同组合 24h 覆盖重提：跨次运行状态可为 created 或 updated，聚合数值不变
-    assert out["status"] in ("created", "updated") and out["total"] == 4 and out["passed"] == 3
+    assert out["status"] == "created" and out["total"] == 4 and out["passed"] == 3
     assert abs(out["overall"] - 0.75) < 1e-6
     assert abs(out["retrieval_hit"] - 0.5) < 1e-6
 
@@ -221,7 +214,16 @@ def test_submission_aggregation_and_overwrite():
     assert entry["type"] == "real" and entry["verified"] is True
     assert entry["by_difficulty"]["L1"] == 1.0 and entry["by_difficulty"]["L2"] == 0.5
 
-    # 覆盖重提：同组合再次提交 → updated，分数重算
+    # 同一组合产生独立提交，已审核成绩继续可查。
     r2 = client.post("/api/v1/submissions", json=_submit_payload(tag, 1), headers=TOKEN)
-    assert r2.status_code == 201 and r2.json()["status"] == "updated"
-    assert abs(r2.json()["overall"] - 0.25) < 1e-6
+    assert r2.status_code == 201
+    second = r2.json()
+    assert second["status"] == "created" and second["id"] != sid
+    assert abs(second["overall"] - 0.25) < 1e-6
+    public_entries = {row["id"]: row for row in client.get("/api/v1/leaderboard").json()["entries"]}
+    assert public_entries[sid]["overall"] == 0.75 and second["id"] not in public_entries
+
+    assert admin.delete(f"/api/v1/submissions/{sid}", headers=origin).status_code == 200
+    assert all(row["id"] != sid for row in client.get("/api/v1/leaderboard").json()["entries"])
+    history = {row["id"]: row for row in admin.get("/api/v1/admin/submissions?status=all").json()["items"]}
+    assert history[sid]["status"] == "rejected" and history[sid]["overall"] == 0.75

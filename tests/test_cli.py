@@ -19,7 +19,8 @@ from zipfile import ZipFile
 
 from bench_cli.cli import main
 from bench_cli.artifacts import answer_content_digest
-from bench_cli.pi_runner import _answer, endpoint_digest, pi_session
+from harness.evaluation import open_session
+from harness.pi import _answer, endpoint_digest
 from bench_cli.runner_bundle import run_bundle
 from bench_cli.transport import CliError, _http_error
 from bench_cli.commands import _wait
@@ -196,7 +197,7 @@ class CliContract(unittest.TestCase):
         self.respond("GET", "/api/v2/datasets?status=frozen&limit=5",
                      {"items": [{"dataset_id": "knowledge@v1", "dataset_digest": DIGEST}]})
         self.respond("POST", "/api/v2/evaluations/plan", {"expected_trials": 30, "profile": "full"})
-        with patch.dict(os.environ, gateway), patch("bench_cli.pi_runner.pi_version", return_value="0.73.0"):
+        with patch.dict(os.environ, gateway), patch("harness.pi.pi_version", return_value="0.73.0"):
             status, missing = self.run_cli("init-agent", "--out", str(destination))
             self.assertEqual((status, missing["error"]["code"]), (2, "MODEL_ID_REQUIRED"))
             self.assertFalse(destination.exists())
@@ -229,7 +230,7 @@ class CliContract(unittest.TestCase):
         self.assertTrue(json.loads(self.server.calls[-1][3])["dry_run"])
         self.assertNotIn("https://test.invalid", json.dumps(diagnostics))
         with patch.dict(os.environ, {**gateway, "VERIFY_LM_BASE_URL": "https://other.invalid"}), patch(
-            "bench_cli.pi_runner.pi_version", return_value="0.73.0"
+            "harness.pi.pi_version", return_value="0.73.0"
         ):
             status, blocked = self.run_cli("doctor", "-c", str(destination), "--profile", "full")
             self.assertEqual(status, 0)
@@ -264,8 +265,8 @@ class CliContract(unittest.TestCase):
     def test_pi_version_reports_windows_policy_block(self):
         error = OSError("private path")
         error.winerror = 4551
-        with patch("bench_cli.pi_runner._command", return_value=["fixture-pi"]), \
-                patch("bench_cli.pi_runner.subprocess.run", side_effect=error):
+        with patch("harness.pi._command", return_value=["fixture-pi"]), \
+                patch("harness.pi.subprocess.run", side_effect=error):
             status, output = self.run_cli("init-agent", "--harness", "pi", "--model", "provider/test")
         self.assertEqual((status, output["error"]["code"]), (5, "WINDOWS_EXECUTION_BLOCKED"))
         self.assertIn("Pi 或 Node.js", output["error"]["hint"])
@@ -273,12 +274,12 @@ class CliContract(unittest.TestCase):
     def test_pi_session_checks_frozen_gateway_before_launching(self):
         config = {
             "model": {"snapshot": "expected-model"},
-            "harness": {"pi_gateway_digest": endpoint_digest("https://approved.invalid/v1")},
+            "harness": {"adapter": "pi-local", "pi_gateway_digest": endpoint_digest("https://approved.invalid/v1")},
         }
         plan = {"agent_config": config, "timeout_s": 10}
         environment = {"VERIFY_LM_BASE_URL": "https://other.invalid/v1", "VERIFY_LM_API_KEY": "fixture-key"}
-        with patch.dict(os.environ, environment), patch("bench_cli.pi_runner._command") as launch:
-            with self.assertRaises(CliError) as error, pi_session(plan):
+        with patch.dict(os.environ, environment), patch("harness.pi._command") as launch:
+            with self.assertRaises(CliError) as error, open_session(plan):
                 self.fail("mismatched gateway may not start a runner")
         self.assertEqual(error.exception.code, "MODEL_GATEWAY_MISMATCH")
         launch.assert_not_called()
@@ -448,7 +449,7 @@ class CliContract(unittest.TestCase):
                                                         {"type": "text", "text": '  {"answer":4}  '}],
                    "stopReason": "stop"}
 
-        with patch("bench_cli.pi_runner.subprocess.Popen") as launch:
+        with patch("harness.pi.subprocess.Popen") as launch:
             process = launch.return_value.__enter__.return_value
             process.returncode = 0
 

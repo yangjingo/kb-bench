@@ -1,6 +1,6 @@
 """确定性判定单元测试（不依赖网络）。"""
 
-from app.services.llm import judge
+from src.kb_core.playground_judge import judge
 
 
 def test_number_match_full_coverage():

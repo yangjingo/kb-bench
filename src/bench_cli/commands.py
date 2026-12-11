@@ -23,6 +23,11 @@ from .evalsets import _ver_key
 from .runner_bundle import show_progress, trace_redaction_secrets
 from .transport import Api, CliError, emit, json_bytes, query, segment
 
+if __package__.startswith('src.'):
+    from src.harness import pi
+else:
+    from harness import pi
+
 PROFILES = ("smoke", "capability", "regression", "full", "certified")
 DEFAULT_API = "http://127.0.0.1:8000"
 PLAN_CONTEXT_FIELDS = ("dataset", "dataset_digest", "profile", "agent_config_id", "expected_trials",
@@ -381,19 +386,18 @@ def _agent_config(path):
 
 
 def _gateway_status(expected_endpoint=None):
-    from .pi_runner import PI_GATEWAY_PROTOCOL, endpoint_digest, gateway_endpoint
 
     base = os.environ.get("VERIFY_LM_BASE_URL", "").strip()
     key = os.environ.get("VERIFY_LM_API_KEY", "").strip()
     gateway = {"base_url_configured": bool(base and not base.startswith("<")),
                "api_key_configured": bool(key and not key.startswith("<")),
-               "protocol": PI_GATEWAY_PROTOCOL, "verification": "configuration_only"}
+               "protocol": pi.PI_GATEWAY_PROTOCOL, "verification": "configuration_only"}
     actual = None
     if gateway["base_url_configured"]:
         try:
-            url, host = gateway_endpoint(base)
+            url, host = pi.gateway_endpoint(base)
             gateway["host"] = host
-            actual = endpoint_digest(url)
+            actual = pi.endpoint_digest(url)
         except CliError as error:
             gateway["error_code"] = error.code
     if expected_endpoint is not None:
@@ -411,7 +415,6 @@ def _local_pi_target(config):
 def command_init_agent(args):
     import yaml
 
-    from .pi_runner import endpoint_digest, gateway_endpoint, pi_version
 
     model = (args.model or "").strip()
     if not model:
@@ -419,15 +422,15 @@ def command_init_agent(args):
     provider = (args.provider or (model.split("/", 1)[0] if "/" in model else "")).strip()
     if not provider:
         raise CliError(2, "MODEL_PROVIDER_REQUIRED", "模型 ID 无供应商前缀时请用 --provider 指定模型供应商")
-    gateway = gateway_endpoint(args.gateway_url) if args.gateway_url else None
-    revision = pi_version()
+    gateway = pi.gateway_endpoint(args.gateway_url) if args.gateway_url else None
+    revision = pi.pi_version()
     config = {
         "schema_version": "agent_config/v2",
         "model": {"name": (args.model_name or "").strip() or model, "provider": provider, "snapshot": model},
         "harness": {"name": "Pi", "revision": revision, "adapter": "pi-local"},
     }
     if gateway:
-        config["harness"]["pi_gateway_digest"] = endpoint_digest(gateway[0])
+        config["harness"]["pi_gateway_digest"] = pi.endpoint_digest(gateway[0])
     yaml_content = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
     try:
         with args.out.open("x", encoding="utf-8") as output:
@@ -539,7 +542,7 @@ def command_eval(args):
         return {**data, **_submit(cli_api(args), args.bundle, report["plan_id"], args)}
 
     args.config = args.config or Path("agent.yaml")
-    args.execution_mode = "managed" if args.remote else "local"
+    mode = "managed" if args.remote else "local"
     if args.out_dir and (not args.execute or args.remote):
         raise CliError(2, "INVALID_ARGUMENT", "--out-dir 用于实际本地执行")
     if args.plan_file:
@@ -554,20 +557,17 @@ def command_eval(args):
             target.write(json_bytes(plan) + b"\n")
         return {**_plan_context(plan), "plan_id": plan.get("plan_id"), "plan_file": str(args.plan_file)}
     if not args.execute:
-        return _create_plan(cli_api(args), args, args.execution_mode, dry_run=True)
+        return _create_plan(cli_api(args), args, mode, dry_run=True)
 
-    args.plan = None
-    args.dry_run = False
-    args.submit = not args.remote
+    api = cli_api(args)
     if not args.remote:
-        return command_run(args)
-    args.wait = False
-    created = command_run(args)
+        return _run_local(api, args, submit=True)
+    context, created = _start_managed_run(api, args)
     evaluation_id = created.get("evaluation_id")
     if not isinstance(evaluation_id, str) or not evaluation_id:
         raise CliError(7, "INVALID_RESPONSE", "服务未返回 evaluation_id")
-    return {**created, **_wait_for_evaluation_score(cli_api(args), evaluation_id, args.timeout,
-                                                  progress=args.progress is True)}
+    return {**context, **created, **_wait_for_evaluation_score(api, evaluation_id, args.timeout,
+                                                             progress=args.progress is True)}
 
 
 def _plan_context(plan):
@@ -592,31 +592,12 @@ def command_run(args):
     if mode == "local":
         if args.wait and not args.submit:
             raise CliError(2, "INVALID_ARGUMENT", "本地执行的 --wait 需要 --submit")
-        report = _run_local(api, args)
-        if not args.submit:
-            return report
-        try:
-            submitted = _submit(api, Path(report["bundle"]), report["plan_id"], args)
-        except CliError as error:
-            details = {"plan_id": report["plan_id"], "bundle": report["bundle"]}
-            if isinstance(error.details, dict):
-                details.update(error.details)
-            elif error.details is not None:
-                details["response"] = error.details
-            error.details = details
-            raise
-        return {**report, **submitted}
+        if args.plan:
+            raise CliError(2, "INVALID_LOCAL_RUN", "本地运行需要 -c AgentConfig 和公开 Profile")
+        return _run_local(api, args, submit=args.submit)
     if args.out_dir:
         raise CliError(2, "INVALID_ARGUMENT", "--out-dir 用于本地执行")
-    plan_id = args.plan
-    context = {}
-    if not plan_id:
-        plan = _create_plan(api, args, mode, dry_run=False)
-        context = _plan_context(plan)
-        plan_id = plan.get("plan_id")
-        if not isinstance(plan_id, str) or not plan_id:
-            raise CliError(7, "INVALID_RESPONSE", "服务未返回 plan_id")
-    created = api.post("/evaluations", {"plan_id": plan_id}, key=args.idempotency_key)
+    context, created = _start_managed_run(api, args, args.plan)
     if not args.wait:
         return {**context, **created}
     evaluation = created.get("evaluation_id")
@@ -625,8 +606,20 @@ def command_run(args):
     return {**context, **_wait(api, evaluation, created, args.timeout, progress=args.progress is True)}
 
 
-def _run_local(api, args):
-    if args.plan or args.profile == "certified":
+def _start_managed_run(api, args, plan_id=None):
+    context = {}
+    if not plan_id:
+        plan = _create_plan(api, args, "managed", dry_run=False)
+        context = _plan_context(plan)
+        plan_id = plan.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            raise CliError(7, "INVALID_RESPONSE", "服务未返回 plan_id")
+    created = api.post("/evaluations", {"plan_id": plan_id}, key=args.idempotency_key)
+    return context, created
+
+
+def _run_local(api, args, *, submit):
+    if args.profile == "certified":
         raise CliError(2, "INVALID_LOCAL_RUN", "本地运行需要 -c AgentConfig 和公开 Profile")
     config = _agent_config(args.config)
     adapter = config["harness"].get("adapter")
@@ -689,7 +682,20 @@ def _run_local(api, args):
             write_bundle_manifest(bundle, plan_id, digest, [item["path"] for item in manifest["files"]], plan=plan)
             _, _, report = validate_bundle(bundle, plan_id)
         bundle.rename(destination)
-    return {**report, **_plan_context(plan), "bundle": str(destination), "duration_ms": duration_ms}
+    result = {**report, **_plan_context(plan), "bundle": str(destination), "duration_ms": duration_ms}
+    if not submit:
+        return result
+    try:
+        submitted = _submit(api, destination, plan_id, args)
+    except CliError as error:
+        details = {"plan_id": plan_id, "bundle": str(destination)}
+        if isinstance(error.details, dict):
+            details.update(error.details)
+        elif error.details is not None:
+            details["response"] = error.details
+        error.details = details
+        raise
+    return {**result, **submitted}
 
 
 def _wait(api, evaluation, result, timeout, *, progress=False):
@@ -870,10 +876,10 @@ def command_bundle(args):
     if args.trace_template is not None:
         if args.results or args.bundle_dir or args.plan or args.out_dir or args.traces:
             raise CliError(2, "INVALID_ARGUMENT", "--trace-template FILE 单独使用")
-        try:
-            from kb_core.trace_protocol import trace_template
-        except ModuleNotFoundError:
+        if __package__.startswith('src.'):
             from src.kb_core.trace_protocol import trace_template
+        else:
+            from kb_core.trace_protocol import trace_template
         try:
             with args.trace_template.open("xb") as target:
                 target.write(json_bytes(trace_template()) + b"\n")
@@ -1056,7 +1062,6 @@ def command_review(args):
 
 
 def command_doctor(args):
-    from .pi_runner import pi_version
 
     api = cli_api(args)
     config = None
@@ -1082,7 +1087,7 @@ def command_doctor(args):
         gateway["model_id"] = target["model_id"]
     harness = {"name": args.harness, "available": False, "version": None}
     try:
-        harness.update(available=True, version=pi_version())
+        harness.update(available=True, version=pi.pi_version())
     except CliError as error:
         harness["error_code"] = error.code
     diagnostics = {"api": api.base, "token_configured": bool(api.token), "token_source": args.token_source,

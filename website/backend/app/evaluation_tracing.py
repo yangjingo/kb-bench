@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 from src.kb_core.identity import digest
 from src.kb_core.tracing import SPAN_KINDS, redact_spans
 
-from .evaluation_api import _identifier
+from .evaluation_service import _identifier
 from .evaluation_queue import enqueue, fenced, finish
 from .models import (
     Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission,

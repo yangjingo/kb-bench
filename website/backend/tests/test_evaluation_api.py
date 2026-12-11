@@ -353,7 +353,7 @@ def test_submission_quota_is_per_token_atomic_and_idempotent(evaluation_store, m
         raise EvidenceUnavailable()
 
     with monkeypatch.context() as failure:
-        failure.setattr("app.evaluation_api.seal_object", unavailable)
+        failure.setattr("app.evaluation_service.seal_object", unavailable)
         assert submit(0).status_code == 503
     assert usage(issued)["submissions_used"] == 0
 
@@ -887,8 +887,16 @@ def test_public_score_revisions_are_native_mlflow_runs(evaluation_store, tmp_pat
     assert runs[0].data.params["environment_protocol"] == "external"
     assert "answer-" not in repr(runs[0].data) and not tracking.list_artifacts(runs[0].info.run_id)
     tracking.delete_experiment(experiment_id)
-    assert publish_scores(tracking, session_factory=sessions) == 0
+    published = set()
+    assert publish_scores(tracking, published, session_factory=sessions) == 0
     assert tracking.get_experiment(experiment_id).lifecycle_stage == "deleted"
+    assert not published
+
+    tracking.restore_experiment(experiment_id)
+    assert publish_scores(tracking, published, session_factory=sessions) == 1
+    assert published == {runs[0].data.params["assessment_set_id"]}
+    assert publish_scores(tracking, published, session_factory=sessions) == 0
+    assert len(tracking.search_runs([experiment_id])) == 1
 
 
 @pytest.mark.parametrize("with_steps", [False, True])

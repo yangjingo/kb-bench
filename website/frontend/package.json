@@ -11,15 +11,12 @@
     "sdk:check": "openapi-typescript ./src/api/evaluation.openapi.json -o ./src/api/evaluation.generated.ts --check"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "^2.1.337",
     "@base-ui/react": "^1.9.0",
-    "@mariozechner/pi": "^0.70.6",
     "@radix-ui/react-slot": "^1.5.2",
     "@tailwindcss/vite": "^4.3.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.88.0",
-    "opencode-ai": "^1.19.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0",

@@ -5,23 +5,21 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from .transport import CliError, json_bytes, open_http
 
-try:
-    from kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
-except ModuleNotFoundError:
+if __package__.startswith('src.'):
+    from src.kb_core import bundle as bundle_protocol
+    from src.kb_core.bundle import BUNDLE_CONTEXT_FIELDS, QUERY_FIELDS, SHA256, answer_content_digest, sha256_file as sha256
     from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
-
-SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)", re.IGNORECASE)
-QUERY_FIELDS = frozenset({"id", "question", "format", "options", "difficulty", "question_type", "output_schema"})
-BUNDLE_CONTEXT_FIELDS = ("dataset", "profile", "agent_config_id")
+else:
+    from kb_core import bundle as bundle_protocol
+    from kb_core.bundle import BUNDLE_CONTEXT_FIELDS, QUERY_FIELDS, SHA256, answer_content_digest, sha256_file as sha256
+    from kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
 
 
 def read_object(path):
@@ -36,27 +34,6 @@ def read_object(path):
     if not isinstance(value, dict):
         raise CliError(2, "INVALID_FORMAT", f"{path.name} 应为 JSON 对象")
     return value
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def answer_content_digest(rows):
-    content = []
-    for row in rows:
-        output = row.get("output")
-        answer = output.get("answer") if isinstance(output, dict) else None
-        if isinstance(answer, str):
-            answer = answer.strip()
-        content.append([row["task_id"], row["repeat_index"], row["status"], answer])
-    content.sort(key=lambda item: (item[0], item[1]))
-    encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def write_bundle_manifest(root, plan_id, dataset_digest, files, *, plan=None):
@@ -132,38 +109,17 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
 
 
 def manifest_digest(manifest):
-    content = {name: value for name, value in manifest.items() if name != "manifest_digest"}
-    # Manifest identity uses the fixed JSON manifest schema (strings, integers and arrays).
-    encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    if manifest.get("manifest_digest", digest) != digest:
-        raise CliError(5, "MANIFEST_DIGEST_MISMATCH", "manifest 摘要校验失败")
-    return digest
+    try:
+        return bundle_protocol.manifest_digest(manifest)
+    except bundle_protocol.ManifestError as error:
+        raise CliError(5, error.code, str(error)) from None
 
 
 def manifest_files(manifest):
-    files = manifest.get("files")
-    if not isinstance(files, list) or not files:
-        raise CliError(2, "INVALID_MANIFEST", "manifest 必须列出文件")
-    paths = set()
-    for entry in files:
-        if not isinstance(entry, dict):
-            raise CliError(2, "INVALID_MANIFEST", "文件清单项必须为对象")
-        name = entry.get("path")
-        size = entry.get("size")
-        digest = entry.get("sha256")
-        if not isinstance(name, str) or not isinstance(digest, str) or not SHA256.fullmatch(digest):
-            raise CliError(2, "INVALID_MANIFEST", "文件清单需要 path、size 与 SHA-256")
-        parts = name.split("/")
-        if (name.casefold() == "manifest.json" or "\\" in name or ":" in name
-                or any(part in {"", ".", ".."} or part.endswith((".", " ")) or WINDOWS_DEVICE.match(part)
-                       or any(ord(char) < 32 or char in '<>"|?*' for char in part) for part in parts)
-                or type(size) is not int or size < 0 or name.casefold() in paths):
-            raise CliError(2, "INVALID_MANIFEST", "文件清单包含非法路径、重复项或无效大小")
-        paths.add(name.casefold())
-    if any(str(parent).casefold() in paths for name in paths for parent in PurePosixPath(name).parents):
-        raise CliError(2, "INVALID_MANIFEST", "文件清单存在路径层级冲突")
-    return files
+    try:
+        return bundle_protocol.manifest_files(manifest)
+    except bundle_protocol.ManifestError as error:
+        raise CliError(2, error.code, str(error)) from None
 
 
 def validate_bundle(path, plan_id=None):

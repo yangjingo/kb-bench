@@ -15,9 +15,8 @@ from sqlalchemy import select, text
 from src.kb_core.identity import digest
 
 from .db import SessionLocal
-from .evaluation_api import comparison_conditions
+from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
 from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission
-from .runs_api import attempt_observations, summarize_resources
 
 
 log = logging.getLogger(__name__)
@@ -152,15 +151,27 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
             score = db.get(AssessmentSet, identifier)
             submission = db.get(EvaluationSubmission, score.submission_id)
             snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-            if _publish(db, client, score, submission, snapshot, experiments):
-                synchronized += 1
-        published.add(identifier)
+            synchronized_score = _publish(db, client, score, submission, snapshot, experiments)
+        if synchronized_score:
+            published.add(identifier)
+            synchronized += 1
     return synchronized
+
+
+def synchronize_scores(client, published, published_traces):
+    from .submission_tracing import publish_approved_client_traces
+
+    count = publish_scores(client, published)
+    if count:
+        log.info("Synchronized %d public assessment revisions to MLflow", count)
+    trace_count = publish_approved_client_traces(client, published_traces)
+    if trace_count:
+        log.info("Imported %d approved client traces to MLflow", trace_count)
 
 
 def main():
     from mlflow import MlflowClient
-    from .submission_tracing import publish_approved_client_traces, publish_submission_traces
+    from .submission_tracing import publish_submission_traces
 
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -186,12 +197,7 @@ def main():
     published_traces = set()
     while True:
         try:
-            count = publish_scores(client, published)
-            if count:
-                log.info("Synchronized %d public assessment revisions to MLflow", count)
-            trace_count = publish_approved_client_traces(client, published_traces)
-            if trace_count:
-                log.info("Imported %d approved client traces to MLflow", trace_count)
+            synchronize_scores(client, published, published_traces)
         except Exception as error:
             log.warning("Score synchronization unavailable (%s)", type(error).__name__)
             if not args.watch:

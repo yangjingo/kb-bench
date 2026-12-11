@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from .db import SessionLocal, get_db
 from .models import (
-    AdminAccount, AdminSession, AssessmentSet, EvaluationPlan, EvaluationSubmission, ManagedEvaluationToken,
+    AdminAccount, AdminSession, EvaluationPlan, EvaluationSubmission, ManagedEvaluationToken,
     SubmissionTokenUsage,
 )
 from .submission_quota import SUBMISSION_LIMIT
@@ -293,6 +293,7 @@ def revoke_token(token_id: str, admin: AdminAccount = Depends(require_admin), db
 @router.get("/mlflow", include_in_schema=False)
 def admin_mlflow(submission_id: Identifier | None = None, admin: AdminAccount = Depends(require_admin),
                  db: Session = Depends(get_db)):
+    from .evaluation_service import latest_assessment
     from .services.mlflow_service import info
 
     ui_url = info()["evaluation_ui_url"]
@@ -303,8 +304,7 @@ def admin_mlflow(submission_id: Identifier | None = None, admin: AdminAccount = 
     if submission is None or submission.tenant != admin.tenant:
         auth_error(404, "SUBMISSION_NOT_FOUND", "找不到该提交")
     plan = db.get(EvaluationPlan, submission.plan_id)
-    score = db.scalar(select(AssessmentSet).where(AssessmentSet.submission_id == submission.id)
-                      .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1))
+    score = latest_assessment(db, submission)
     if plan.snapshot.get("visibility") != "public" or score is None:
         auth_error(404, "MLFLOW_SCORE_NOT_FOUND", "该提交暂无可查看的 MLflow 评分")
 

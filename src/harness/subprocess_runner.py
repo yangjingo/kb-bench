@@ -8,20 +8,20 @@ import os
 import subprocess
 import time
 from contextlib import contextmanager
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-try:
-    from kb_core.model_observation import finish_model_observation, start_model_observation
-    from kb_core.tracing import redact_spans
-except ModuleNotFoundError:
+if __package__.startswith('src.'):
+    from src.kb_core.bundle import SHA256, json_bytes, sha256_file
+    from src.kb_core.errors import BenchmarkError
     from src.kb_core.model_observation import finish_model_observation, start_model_observation
     from src.kb_core.tracing import redact_spans
+else:
+    from kb_core.bundle import SHA256, json_bytes, sha256_file
+    from kb_core.errors import BenchmarkError
+    from kb_core.model_observation import finish_model_observation, start_model_observation
+    from kb_core.tracing import redact_spans
 
-from .artifacts import SHA256, sha256
-from .runner_bundle import run_bundle
-from .transport import CliError, json_bytes
 
 
 PROTOCOL = "registered-subprocess/1"
@@ -35,7 +35,7 @@ def binding_for(config):
     name = config["harness"]["name"]
     registry = os.environ.get("KB_REGISTERED_RUNNERS")
     if not registry:
-        raise CliError(5, "RUNNER_NOT_REGISTERED", "当前部署没有注册 subprocess 运行器")
+        raise BenchmarkError(5, "RUNNER_NOT_REGISTERED", "当前部署没有注册 subprocess 运行器")
     try:
         with Path(registry).open(encoding="utf-8") as source:
             record = json.load(source)[name]
@@ -54,9 +54,9 @@ def binding_for(config):
             if not Path(path).is_absolute() or not SHA256.fullmatch(digest):
                 raise ValueError
     except (OSError, KeyError, ValueError, TypeError):
-        raise CliError(5, "RUNNER_NOT_REGISTERED", "未找到有效的 subprocess 运行器记录") from None
+        raise BenchmarkError(5, "RUNNER_NOT_REGISTERED", "未找到有效的 subprocess 运行器记录") from None
     if record["revision"] != config["harness"]["revision"]:
-        raise CliError(5, "RUNNER_REVISION_MISMATCH", "注册运行器版本与 AgentConfig 不符")
+        raise BenchmarkError(5, "RUNNER_REVISION_MISMATCH", "注册运行器版本与 AgentConfig 不符")
     record = {**record, "credential_env": sorted(set(credentials))}
     identity = hashlib.sha256(json_bytes(record)).hexdigest()
     return record, {"digest": identity, "environment": record["environment"], "protocol": PROTOCOL}
@@ -66,7 +66,7 @@ def _read_reply(stdout, task, repeat, elapsed, *, model_request=None, secrets=()
     stdout.seek(0)
     data = stdout.read(_OUTPUT_LIMIT + 1)
     if len(data) > _OUTPUT_LIMIT:
-        raise CliError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
+        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
     try:
         reply = json.loads(data)
         output = reply["output"]
@@ -96,7 +96,7 @@ def _read_reply(stdout, task, repeat, elapsed, *, model_request=None, secrets=()
         # Reject non-JSON values accepted by Python's decoder, such as NaN.
         json.dumps(row, allow_nan=False)
     except (ValueError, KeyError, TypeError, RecursionError):
-        raise CliError(8, "RUNNER_INVALID_OUTPUT", "运行器未返回有效的答卷 JSON") from None
+        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器未返回有效的答卷 JSON") from None
     row["metrics"]["latency_ms"] = round(elapsed * 1000)
     return row
 
@@ -114,9 +114,9 @@ def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model
                 while True:
                     now = time.monotonic()
                     if now >= deadline:
-                        raise CliError(8, "RUNNER_TIMEOUT", "运行器超过当前 Trial 的时间预算")
+                        raise BenchmarkError(8, "RUNNER_TIMEOUT", "运行器超过当前 Trial 的时间预算")
                     if os.fstat(stdout.fileno()).st_size > _OUTPUT_LIMIT:
-                        raise CliError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
+                        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
                     if heartbeat is not None and now >= heartbeat_at:
                         heartbeat()
                         heartbeat_at = now + 2
@@ -125,7 +125,7 @@ def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model
                     except subprocess.TimeoutExpired:
                         continue
                     if status:
-                        raise CliError(8, "RUNNER_EXECUTION_ERROR", "注册运行器未完成作答")
+                        raise BenchmarkError(8, "RUNNER_EXECUTION_ERROR", "注册运行器未完成作答")
                     break
             finally:
                 if proc.poll() is None:
@@ -140,13 +140,13 @@ def subprocess_session(plan, *, capture_trace=False):
     config = plan["agent_config"]
     record, binding = binding_for(config)
     if plan.get("runner_binding") != binding:
-        raise CliError(5, "RUNNER_CONFIGURATION_CHANGED", "当前运行器与冻结计划的注册摘要不符")
+        raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "当前运行器与冻结计划的注册摘要不符")
     try:
         for path, digest in record["files"].items():
-            if sha256(Path(path)) != digest:
-                raise CliError(5, "RUNNER_CONFIGURATION_CHANGED", "运行器文件与注册摘要不符")
+            if sha256_file(Path(path)) != digest:
+                raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "运行器文件与注册摘要不符")
     except OSError:
-        raise CliError(5, "RUNNER_CONFIGURATION_CHANGED", "无法读取已注册的运行器文件") from None
+        raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "无法读取已注册的运行器文件") from None
     env = {key: value for key, value in os.environ.items()
            if key.lower() in _SYSTEM_ENV or key in record["credential_env"]}
     seeds = plan.get("repeat_seeds", [])
@@ -168,12 +168,8 @@ def subprocess_session(plan, *, capture_trace=False):
                 try:
                     return _run_one(record["argv"], env, work, payload, timeout=plan["timeout_s"],
                                     heartbeat=heartbeat, model_request=attempt, capture_trace=capture_trace)
-                except (CliError, OSError) as error:
+                except (BenchmarkError, OSError) as error:
                     error.model_observation = finish_model_observation(attempt)
                     raise
 
         yield answer
-
-
-def run(plan, bundle_dir):
-    run_bundle(plan, bundle_dir, partial(subprocess_session, capture_trace=True))

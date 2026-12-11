@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from .db import SessionLocal
-from .evaluation_api import BundleReference, _bundle_rows, archive_submission
+from .evaluation_service import BundleReference, _bundle_rows, archive_submission
 from .evaluation_worker import archive_managed_run
 from .models import EvaluationPlan, EvaluationSubmission, EvidenceUpload, SubmissionArtifact
 

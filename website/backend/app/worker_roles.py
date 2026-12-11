@@ -38,7 +38,8 @@ _GRANTS = {
     ),
     "export": (
         "GRANT SELECT ON TABLE public.evaluations, public.evaluation_plans, public.evaluation_trials, "
-        "public.trial_attempts, public.evaluation_submissions, public.assessment_sets, public.assessments TO {role}",
+        "public.trial_attempts, public.evaluation_submissions, public.assessment_sets, public.assessments, "
+        "public.submission_artifacts TO {role}",
         "GRANT SELECT, UPDATE ON TABLE public.evaluation_trace_refs TO {role}",
     ),
 }

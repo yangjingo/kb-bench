@@ -1,3 +1,4 @@
 /docker/deploy.sh text eol=lf
+/docker/start.sh text eol=lf
 # Preserve the published Demo950 artifact digest across platforms.
 /website/backend/seed_data/evalset_demo950.jsonl -text

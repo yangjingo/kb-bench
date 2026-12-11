@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 
-from src.bench_cli.transport import CliError
+from src.kb_core.errors import BenchmarkError
 from src.kb.local_index import index_chunks, search_chunks
 
 
@@ -24,7 +24,7 @@ _TOP_K_LIMIT = 20
 def load_corpus(tenant, snapshot):
     root = os.environ.get("KB_EVAL_KNOWLEDGE_ROOT")
     if not root or not isinstance(snapshot, str) or not re.fullmatch(SHA256_PATTERN, snapshot):
-        raise CliError(7, "KNOWLEDGE_SNAPSHOT_UNAVAILABLE", "当前租户没有配置该知识库快照")
+        raise BenchmarkError(7, "KNOWLEDGE_SNAPSHOT_UNAVAILABLE", "当前租户没有配置该知识库快照")
     namespace = Path(root) / hashlib.sha256(tenant.encode()).hexdigest()
     try:
         filename = (namespace / (snapshot + ".jsonl")).resolve(strict=True)
@@ -33,9 +33,9 @@ def load_corpus(tenant, snapshot):
         with filename.open("rb") as source:
             raw = source.read(_CORPUS_LIMIT + 1)
     except OSError:
-        raise CliError(7, "KNOWLEDGE_SNAPSHOT_UNAVAILABLE", "当前租户没有可读取的冻结知识库快照") from None
+        raise BenchmarkError(7, "KNOWLEDGE_SNAPSHOT_UNAVAILABLE", "当前租户没有可读取的冻结知识库快照") from None
     if len(raw) > _CORPUS_LIMIT or hashlib.sha256(raw).hexdigest() != snapshot:
-        raise CliError(7, "KNOWLEDGE_DIGEST_MISMATCH", "知识库文件超出限制或与冻结摘要不符")
+        raise BenchmarkError(7, "KNOWLEDGE_DIGEST_MISMATCH", "知识库文件超出限制或与冻结摘要不符")
     corpus = {}
     try:
         for line in raw.decode("utf-8").split("\n"):
@@ -53,26 +53,26 @@ def load_corpus(tenant, snapshot):
         if not corpus:
             raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError):
-        raise CliError(7, "INVALID_KNOWLEDGE_SNAPSHOT", "知识库快照中的片段无法解析或存在重复 ID") from None
+        raise BenchmarkError(7, "INVALID_KNOWLEDGE_SNAPSHOT", "知识库快照中的片段无法解析或存在重复 ID") from None
     return corpus
 
 
 def retrieval_binding(config, corpus_snapshot, execution_mode):
     knowledge = config["harness"].get("knowledge", [])
     if not isinstance(knowledge, list) or not all(isinstance(item, dict) for item in knowledge):
-        raise CliError(2, "INVALID_KNOWLEDGE_CONFIG", "知识库配置必须是对象列表")
+        raise BenchmarkError(2, "INVALID_KNOWLEDGE_CONFIG", "知识库配置必须是对象列表")
     selected = [item for item in knowledge if isinstance(item.get("retrieval"), dict)
                 and item["retrieval"].get("backend") == BACKEND]
     if not selected:
         return None
     if execution_mode != "managed" or config["harness"]["adapter"] not in {"subprocess", "sandbox"}:
-        raise CliError(2, "KNOWLEDGE_RUNNER_NOT_SUPPORTED", "受控检索需要支持知识库输入的受控运行器")
+        raise BenchmarkError(2, "KNOWLEDGE_RUNNER_NOT_SUPPORTED", "受控检索需要支持知识库输入的受控运行器")
     item = selected[0]
     top_k = item["retrieval"].get("top_k")
     if (len(selected) != 1 or not corpus_snapshot or item.get("snapshot") != corpus_snapshot
             or item.get("index_snapshot") != INDEX_VERSION or type(top_k) is not int or not 1 <= top_k <= _TOP_K_LIMIT
             or set(item["retrieval"]) != {"backend", "top_k"}):
-        raise CliError(2, "INVALID_KNOWLEDGE_CONFIG", "受控检索配置需要当前题库的冻结快照、索引版本和有效 top_k")
+        raise BenchmarkError(2, "INVALID_KNOWLEDGE_CONFIG", "受控检索配置需要当前题库的冻结快照、索引版本和有效 top_k")
     return {"corpus_snapshot": corpus_snapshot, "index_version": INDEX_VERSION, "top_k": top_k}
 
 
@@ -81,7 +81,7 @@ def managed_retriever(snapshot):
     if binding is None:
         return None
     if binding["index_version"] != INDEX_VERSION:
-        raise CliError(7, "INVALID_KNOWLEDGE_SNAPSHOT", "执行环境不支持冻结索引版本")
+        raise BenchmarkError(7, "INVALID_KNOWLEDGE_SNAPSHOT", "执行环境不支持冻结索引版本")
     chunks = load_corpus(snapshot["tenant"], binding["corpus_snapshot"])
     index = index_chunks(chunks.values())
 

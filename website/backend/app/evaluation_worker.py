@@ -11,18 +11,15 @@ from contextlib import suppress
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.bench_cli.certified_runner import certified_session
-from src.bench_cli.pi_runner import pi_session
-from src.bench_cli.runner_bundle import enforce_token_budget, runner_error_status
-from src.bench_cli.subprocess_runner import subprocess_session
-from src.bench_cli.transport import CliError
+from src.kb_core.errors import BenchmarkError
+from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
 from src.harness.paths import load_env_file
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.tracing import redact_spans
 
 from .datasets_api import accepted_task, public_tasks
 from .db import SessionLocal, engine
-from .evaluation_api import MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission
+from .evaluation_service import MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission
 from .evaluation_knowledge import managed_retriever
 from .evaluation_queue import (
     CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, SCORING_JOBS, claim, enqueue, fenced, finish, scoring_job_for,
@@ -155,7 +152,7 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
         reason = "RESPONSE_RECEIVED"
         if row is not reply:
             reason = "TRIAL_TOKEN_LIMIT" if status == "budget_exceeded" else "TOKEN_USAGE_UNOBSERVED"
-    except (CliError, OSError) as failure:
+    except (BenchmarkError, OSError) as failure:
         code = getattr(failure, "code", "")
         status = runner_error_status(code)
         reason = code or "RUNNER_IO_ERROR"
@@ -228,10 +225,9 @@ def _execute(session_factory, job, runner):
         def heartbeat():
             _renew_run(session_factory, job)
 
-        session = certified_session(snapshot, heartbeat)
+        session = open_session(snapshot, heartbeat=heartbeat)
     else:
-        adapter = snapshot["agent_config"]["harness"]["adapter"]
-        session = (runner or (subprocess_session if adapter == "subprocess" else pi_session))(snapshot)
+        session = (runner or open_session)(snapshot)
     retrieve = managed_retriever(snapshot)
     failed = False
     with session as answer:
@@ -240,7 +236,7 @@ def _execute(session_factory, job, runner):
                 with session_factory() as db:
                     task = accepted_task(db, snapshot["dataset"], task_id)
                     if task is None:
-                        raise CliError(5, "FROZEN_TASK_UNAVAILABLE", "无法读取计划中的冻结题目")
+                        raise BenchmarkError(5, "FROZEN_TASK_UNAVAILABLE", "无法读取计划中的冻结题目")
             else:
                 task = tasks[task_id]
             status = _run_trial(session_factory, job, trial, task, repeat, answer, snapshot["budget"], retrieve)
@@ -288,7 +284,7 @@ def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=delive
                 status = _execute(session_factory, job, runner)
             except CancellationRequested:
                 status = "cancelled"
-            except (CliError, OSError) as exc:
+            except (BenchmarkError, OSError) as exc:
                 log.warning("evaluation %s runner setup failed (%s)", job.resource_id, type(exc).__name__)
                 status = "failed"
             _finish_exec(session_factory, job, status)
@@ -325,6 +321,16 @@ def main():
     if args.check:
         engine.dispose()
         return
+    tracking_uri = os.environ.get("KB_EVAL_MLFLOW_TRACKING_URI")
+    tracking_client = None
+    if args.kind == "export" and tracking_uri:
+        from mlflow import MlflowClient
+
+        from .mlflow_score_runs import synchronize_scores
+
+        tracking_client = MlflowClient(tracking_uri=tracking_uri)
+    published, published_traces = set(), set()
+    next_sync = 0.0
     with suppress(KeyboardInterrupt):
         while True:
             try:
@@ -334,6 +340,14 @@ def main():
                 if args.once:
                     raise SystemExit(1) from None
                 active = False
+            if tracking_client is not None and time.monotonic() >= next_sync:
+                try:
+                    synchronize_scores(tracking_client, published, published_traces)
+                except Exception as exc:
+                    log.warning("Score synchronization deferred (%s)", type(exc).__name__)
+                    if args.once:
+                        raise SystemExit(1) from None
+                next_sync = time.monotonic() + 30
             if args.once:
                 return
             if not active:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from math import ceil
 import re
 from typing import Literal
 
@@ -12,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from src.bench_cli.certified_runner import certified_binding
-from src.bench_cli.transport import CliError
+from src.harness.certified_runner import certified_binding
+from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.tracing import redact_spans
@@ -21,16 +20,16 @@ from src.kb_core.tracing import redact_spans
 from .datasets_api import audit, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
-from .evaluation_api import (
-    _identifier, _owned_plan, comparison_differences, expected_trials, latest_assessment, run_submission,
+from .evaluation_service import (
+    _identifier, _owned_plan, attempt_observations, comparison_differences, expected_trials, latest_assessment,
+    run_submission, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
-from .evaluation_pricing import attempt_costs
 from .evaluation_queue import (
     CERTIFIED_JOBS, EXECUTION_JOBS, enqueue, execution_job_for, record_job_finished, submission_scoring_status,
 )
 from .models import (
-    Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
+    Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationTrial,
     RegisteredAgentConfig, TraceRef, TrialAttempt,
 )
 
@@ -257,7 +256,7 @@ def create_evaluation(body: RunRequest, request: Request, response: Response, db
         if hidden:
             try:
                 _, binding = certified_binding(snapshot["agent_config"], principal.tenant)
-            except CliError as error:
+            except BenchmarkError as error:
                 fail(503, error.code, str(error))
             if binding != snapshot.get("certified_binding"):
                 fail(409, "CERTIFIED_RUNTIME_CHANGED", "当前认证运行环境与冻结计划不符")
@@ -289,31 +288,6 @@ def _assessment_rows(db, assessment):
     rows = db.scalars(select(Assessment).where(Assessment.assessment_set_id == assessment.id)
                       .order_by(Assessment.task_id, Assessment.repeat_index))
     return {(row.task_id, row.repeat_index): row.outcome for row in rows}
-
-
-def attempt_observations(db, evaluation_ids):
-    observations = {identifier: [] for identifier in evaluation_ids}
-    if observations:
-        statement = (select(EvaluationTrial.evaluation_id, TrialAttempt.detail).join(EvaluationTrial)
-                     .where(EvaluationTrial.evaluation_id.in_(observations)))
-        for identifier, detail in db.execute(statement):
-            observations[identifier].append(detail.get("metrics", {}))
-    return observations
-
-
-def summarize_resources(observations, snapshot, passed):
-    latency = sorted(row["latency_ms"] for row in observations if "latency_ms" in row)
-    inputs = [row["input_tokens"] for row in observations if "input_tokens" in row]
-    outputs = [row["output_tokens"] for row in observations if "output_tokens" in row]
-    return {
-        "latency_ms": {"p50": latency[ceil(len(latency) * 0.50) - 1] if latency else None,
-                       "p95": latency[ceil(len(latency) * 0.95) - 1] if latency else None,
-                       "observed": len(latency)},
-        "tokens": {"input": sum(inputs) if inputs else None, "output": sum(outputs) if outputs else None,
-                   "input_observations": len(inputs), "output_observations": len(outputs)},
-        "cost": attempt_costs(snapshot.get("pricing"), observations, passed),
-        "attempts": len(observations),
-    }
 
 
 def _resources(db, evaluation_id, snapshot, passed):

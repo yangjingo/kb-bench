@@ -18,8 +18,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer
 from sqlalchemy.orm.exc import StaleDataError
 
-from src.bench_cli.artifacts import QUERY_FIELDS, manifest_digest
-from src.bench_cli.transport import CliError
+from src.kb_core.bundle import QUERY_FIELDS, manifest_digest
+from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import canonical_json, digest
 from src.kb_core.verifier import RULE_NAMES, verify
 
@@ -442,7 +442,7 @@ def publish_dataset(dataset_id: str, db=Depends(get_db), principal=Depends(authe
     if knowledge_snapshot:
         try:
             chunks = load_corpus(dataset.tenant, knowledge_snapshot)
-        except CliError as error:
+        except BenchmarkError as error:
             fail(503, error.code, str(error))
         for task, golden, _ in bank.values():
             citations = golden.get("citations", [])
