@@ -5,19 +5,7 @@ import PublicDataStatus from "../components/PublicDataStatus";
 import SectionHead from "../components/SectionHead";
 import { usePublicData } from "../hooks/use-public-data";
 
-const STATUS_PILL: Record<string, string> = {
-  frozen: "frozen",
-  importing: "importing",
-  reserved: "reserved",
-};
-const STATUS_LABEL: Record<string, string> = {
-  frozen: "已冻结",
-  importing: "导入中",
-  reserved: "预留",
-};
-
 export default function Home() {
-  const { data: es, failed: datasetFailed, refresh: refreshDatasets } = usePublicData(api.evalsets);
   const { data: lb, failed: boardFailed, refresh: refreshBoard } = usePublicData(api.leaderboard);
 
   const baseline = lb?.entries.find((e) => e.type === "baseline");
@@ -102,86 +90,6 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
-        <div className="wrap">
-          <SectionHead
-            kicker="Knowledge Domains"
-            title="知识域总览"
-            desc="不局限于单一领域：评测集按知识域组织，每个域独立冻结版本，均可被任意 Model × Harness 组合评测。"
-          />
-          {!es && <PublicDataStatus label="知识域" failed={datasetFailed} retry={refreshDatasets} />}
-          {es && <div className="table-wrap" role="region" aria-label="知识域总览" tabIndex={0}>
-            <table>
-              <thead>
-                <tr><th>知识域</th><th>状态</th><th>题量</th><th>知识原子</th><th>说明</th></tr>
-              </thead>
-              <tbody>
-                {(es?.knowledge_domains ?? []).map((d) => (
-                  <tr key={d.id}>
-                    <td>
-                      <b>{d.name}</b>
-                      <div className="sys-sub">{d.version}</div>
-                    </td>
-                    <td>
-                      <span className={`pill ${STATUS_PILL[d.status] ?? "reserved"}`}>
-                        {STATUS_LABEL[d.status] ?? d.status}
-                      </span>
-                    </td>
-                    <td className="num-cell">{d.questions || "—"}</td>
-                    <td className="num-cell">{d.atoms || "—"}</td>
-                    <td style={{ color: "var(--muted)", fontSize: 13 }}>{d.note}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>}
-          <p className="lb-note">难度、题型分布与示例题见 <Link to="/evalsets">评测集与示例页</Link></p>
-        </div>
-      </section>
-
-      <section className="section" style={{ paddingTop: 0 }}>
-        <div className="wrap">
-          <SectionHead kicker="Get Started" title="三步开始评测" />
-          <div className="grid-3">
-            <div className="card">
-              <h3>选择评测集版本</h3>
-                  <p>从站点 Demo 开始（demo950 · 30 题选择题 · sha256 校验），题目 schema、证据与阈值完全公开。</p>
-              <p style={{ marginTop: 10 }}><Link to="/evalsets">查看评测集 →</Link></p>
-            </div>
-            <div className="card">
-              <h3>配置 Model × Harness</h3>
-              <p>内置 AgenticRAG / Naive RAG / WeKnora，或实现 BaseKB 协议接入自定义框架；模型端点走 .env 配置。</p>
-              <p style={{ marginTop: 10 }}><Link to="/submit">接入方式 →</Link></p>
-            </div>
-            <div className="card">
-              <h3>运行并上榜</h3>
-              <p>Harness 自动跑完 5 题型 × 3 难度 × 5 子域，输出矩阵化报告；结果校验后进入排行榜。</p>
-              <p style={{ marginTop: 10 }}><Link to="/leaderboard">查看榜单 →</Link></p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="section home-architecture" id="service-architecture">
-        <div className="wrap">
-          <SectionHead
-            kicker="Architecture"
-            title="数据同步与服务架构"
-            desc="从冻结计划到榜单发布，答卷、评分版本和审核记录可追溯。"
-          />
-          <picture className="home-architecture-figure">
-            <source media="(max-width: 760px)" srcSet="/arch-sync-mobile.svg" width={360} height={631} />
-            <img
-              src="/arch-sync.svg?v=3"
-              alt="KB-Bench 数据同步与服务架构图。冻结并执行、封存答卷、独立评分、审核与上榜依次衔接。执行追踪异步导出至 MLflow，评分与审核记录保存至 PostgreSQL。"
-              width={1000}
-              height={563}
-              loading="lazy"
-            />
-          </picture>
-          <p className="lb-note">总榜每 30 秒通过 ETag 检查更新。<Link to="/leaderboard">查看榜单</Link> · <Link to="/submit">提交评测</Link></p>
-        </div>
-      </section>
     </>
   );
 }
