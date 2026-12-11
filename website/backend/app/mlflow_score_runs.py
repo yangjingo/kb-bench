@@ -165,8 +165,10 @@ def recover_publication_jobs(*, session_factory=SessionLocal):
     """One startup backfill for pre-outbox data; completed jobs remain completed."""
     with session_factory.begin() as db:
         public = EvaluationPlan.snapshot["visibility"].as_string() == "public"
-        scores = db.execute(select(AssessmentSet.id, EvaluationSubmission.id)
-                            .join(EvaluationSubmission).join(EvaluationPlan).where(public)).all()
+        scores = db.execute(select(AssessmentSet.id, EvaluationSubmission.id).select_from(AssessmentSet)
+                            .join(EvaluationSubmission, AssessmentSet.submission_id == EvaluationSubmission.id)
+                            .join(EvaluationPlan, EvaluationSubmission.plan_id == EvaluationPlan.id)
+                            .where(public)).all()
         for assessment_id, submission_id in scores:
             enqueue_publication(db, "score_export", submission_id, assessment_id)
         approved = db.execute(

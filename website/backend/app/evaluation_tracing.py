@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 from sqlalchemy import select, text
 
 from src.kb_core.identity import digest
-from src.kb_core.tracing import SPAN_KINDS, redact_spans
+from src.kb_core.tracing import SPAN_KINDS, redact_spans, valid_window
+from src.kb_core.model_observation import redact_model_observation
+from src.kb_core.trace_protocol import trace_timestamp_ns
 
 from .evaluation_service import _identifier
 from .evaluation_queue import enqueue, fenced, finish
@@ -73,23 +76,39 @@ def deliver(data):
     run = runs[0] if runs else client.create_run(exp_id, run_name=evaluation, tags={"kb_evaluation_id": evaluation})
     run_id = run.info.run_id
     traces = client.search_traces(experiment_ids=[exp_id], run_id=run_id, include_spans=False,
-                                  filter_string=f"tags.kb_export_id = '{export_id}'", max_results=1)
+                                  filter_string=f"tags.kb_export_id = '{export_id}'", max_results=2)
     if traces:
+        if len(traces) != 1:
+            raise RuntimeError("Duplicate MLflow traces for one attempt")
         trace_id = traces[0].info.trace_id
         client.get_trace(trace_id, display=False)
         return run_id, trace_id
-    root = client.start_trace("Trial attempt", experiment_id=exp_id, run_id=run_id,
-                              attributes=data["attributes"], tags={"kb_export_id": export_id})
+    window = data.get("observed_window", [])
+    timed = len(window) == 2 and valid_window(*window)
+    attributes = {**data["attributes"], "timing_source": "observed" if timed else "export_only"}
     if data["metrics"]:
-        span = client.start_span("Runner metrics", root.trace_id, root.span_id, span_type="CHAIN",
-                                 attributes=data["metrics"])
-        client.end_span(root.trace_id, span.span_id)
+        attributes["runner_metrics"] = json.dumps(data["metrics"], sort_keys=True)
+    observed, unobserved = [], []
     for entry in data.get("spans", []):
+        start, end = entry.get("started_at_ns"), entry.get("ended_at_ns")
+        if timed and valid_window(start, end) and window[0] <= start <= end <= window[1]:
+            observed.append(entry)
+        else:
+            unobserved.append({key: entry[key] for key in ("kind", "status", "duration_ms") if key in entry})
+    if unobserved:
+        attributes["unobserved_spans"] = json.dumps(unobserved, sort_keys=True)
+    root = client.start_trace("Trial attempt", experiment_id=exp_id, run_id=run_id,
+                              attributes=attributes, tags={"kb_export_id": export_id},
+                              **({"start_time_ns": window[0]} if timed else {}))
+    for entry in observed:
         name, kind = SPAN_KINDS[entry["kind"]]
-        attributes = {key: entry[key] for key in ("duration_ms", "status") if key in entry}
-        span = client.start_span(name, root.trace_id, root.span_id, span_type=kind, attributes=attributes)
-        client.end_span(root.trace_id, span.span_id)
-    client.end_trace(root.trace_id, status="OK" if data["status"] == "completed" else "ERROR")
+        detail = {key: entry[key] for key in ("duration_ms", "status") if key in entry}
+        span = client.start_span(name, root.trace_id, root.span_id, span_type=kind, attributes=detail,
+                                 start_time_ns=entry["started_at_ns"])
+        status = {"status": "OK" if entry["status"] == "ok" else "ERROR"} if "status" in entry else {}
+        client.end_span(root.trace_id, span.span_id, end_time_ns=entry["ended_at_ns"], **status)
+    client.end_trace(root.trace_id, status="OK" if data["status"] == "completed" else "ERROR",
+                     **({"end_time_ns": window[1]} if timed else {}))
     flush_trace_async_logging()
     client.get_trace(root.trace_id, display=False)
     return run_id, root.trace_id
@@ -108,12 +127,23 @@ def export_trace(session_factory, job, exporter=deliver):
                       "execution_attempt": str(attempt.attempt), "terminal_status": attempt.status}
         if snapshot["visibility"] == "public":
             attributes["task_id"] = trial.task_id
+        spans = redact_spans(attempt.detail.get("spans"))
+        observation = redact_model_observation(attempt.detail.get("model_observation"))
+        model_spans = [span for span in spans if span["kind"] == "model_request"]
+        if observation and len(model_spans) == 1 and "started_at_ns" not in model_spans[0]:
+            start = trace_timestamp_ns(observation["started_at"])
+            end = trace_timestamp_ns(observation["ended_at"])
+            if valid_window(start, end):
+                model_spans[0].update(started_at_ns=start, ended_at_ns=end)
         data = {
             "export_id": ref.id, "evaluation_id": run.id, "status": attempt.status,
             "experiment": f"kb-bench-{digest(run.tenant)[:10]}-{snapshot['dataset'].partition('@')[0]}",
             "attributes": attributes, "metrics": attempt.detail.get("metrics", {}),
-            "spans": redact_spans(attempt.detail.get("spans")),
+            "spans": spans,
         }
+        window = attempt.detail.get("observed_window")
+        if isinstance(window, list) and len(window) == 2 and valid_window(*window):
+            data["observed_window"] = window
         db.commit()
     try:
         run_id, trace_id = exporter(data)

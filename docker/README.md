@@ -43,3 +43,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.yml exec web pyth
 ### MLflow 导出可靠性
 
 评分和已批准的外部 Trace 在业务事务内写入现有 `evaluation_jobs`（`score_export` / `client_trace`）。导出 Worker 启动时补齐历史任务，正常运行时只领取队列任务；失败采用持久化退避，重启后继续，按 Assessment 与审核版本去重。旧的 `mlflow_score_runs` 命令仅用于停掉导出 Worker 后的人工修复，不应与其并行执行。升级 PostgreSQL 部署前需要重授 `score` / `export` 角色的队列写权限。
+
+### 运行时验收
+
+`docker/smoke-runtime.sh` 仅用于无 `docker/.env` 的一次性 CI 工作区：检查 Compose 单服务、MLflow 未认证请求 401、认证健康检查、MLflow 进程独立重启（其余进程 PID 保持不变）及容器重启。真实模型与受控内网代理仍需部署验收。托管 Trace 优先使用实际记录的时间窗；缺少时间戳的步骤仅保留元数据，旧记录明确标记 `export_only`，不会将导出时刻伪装成执行时刻。
