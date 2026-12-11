@@ -39,3 +39,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.yml exec web pyth
 - PostgreSQL 用 `pg_dump -Fc` 备份，连同同一恢复点的证据目录一起恢复。运行 `python -m app.verify_evidence_objects` 核验原件。
 - 证据卷使用 `python -m app.evidence_cleanup` 清理过期暂存槽。旧记录回补使用 `app.seal_existing_evidence`。
 - 本地开发可直接运行 [README 中的裸机启动方式](../README.md#本地预览)。
+
+### MLflow 导出可靠性
+
+评分和已批准的外部 Trace 在业务事务内写入现有 `evaluation_jobs`（`score_export` / `client_trace`）。导出 Worker 启动时补齐历史任务，正常运行时只领取队列任务；失败采用持久化退避，重启后继续，按 Assessment 与审核版本去重。旧的 `mlflow_score_runs` 命令仅用于停掉导出 Worker 后的人工修复，不应与其并行执行。升级 PostgreSQL 部署前需要重授 `score` / `export` 角色的队列写权限。

@@ -326,11 +326,10 @@ def main():
     if args.kind == "export" and tracking_uri:
         from mlflow import MlflowClient
 
-        from .mlflow_score_runs import synchronize_scores
+        from .mlflow_score_runs import recover_publication_jobs, run_publication_once
 
         tracking_client = MlflowClient(tracking_uri=tracking_uri)
-    published, published_traces = set(), set()
-    next_sync = 0.0
+    recovered = False
     with suppress(KeyboardInterrupt):
         while True:
             try:
@@ -340,14 +339,16 @@ def main():
                 if args.once:
                     raise SystemExit(1) from None
                 active = False
-            if tracking_client is not None and time.monotonic() >= next_sync:
+            if tracking_client is not None:
                 try:
-                    synchronize_scores(tracking_client, published, published_traces)
+                    if not recovered:
+                        recover_publication_jobs()
+                        recovered = True
+                    active = run_publication_once(tracking_client) or active
                 except Exception as exc:
-                    log.warning("Score synchronization deferred (%s)", type(exc).__name__)
+                    log.warning("Publication queue operation deferred (%s)", type(exc).__name__)
                     if args.once:
                         raise SystemExit(1) from None
-                next_sync = time.monotonic() + 30
             if args.once:
                 return
             if not active:

@@ -22,7 +22,7 @@ from .evaluation_service import (
     attempt_observations, latest_assessment, load_artifact, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
-from .evaluation_queue import SCORING_JOBS, enqueue, scoring_job_for, submission_scoring_status
+from .evaluation_queue import SCORING_JOBS, enqueue, enqueue_publication, scoring_job_for, submission_scoring_status
 from .evaluation_tracing import lock_review, schedule_review_feedback
 from .evidence_store import EvidenceUnavailable, archived_bundle_duration_ms, complete_duration_ms
 from .models import (
@@ -272,6 +272,9 @@ def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
                              actor=principal.actor, decision=body.decision, reason=body.reason, request_key=request_key)
     db.add(event)
     schedule_review_feedback(db, row, assessment, next_revision, body.decision)
+    if (body.decision == "verify" and row.evaluation_id is None and row.trust_level == "server_verified"
+            and db.get(EvaluationPlan, row.plan_id).snapshot["visibility"] == "public"):
+        enqueue_publication(db, "client_trace", row.id, assessment.id, revision=next_revision)
     projected = db.get(Submission, row.id)
     if projected:
         projected.status, projected.verified = status, status == "verified"

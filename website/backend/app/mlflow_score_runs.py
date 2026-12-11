@@ -16,7 +16,8 @@ from src.kb_core.identity import digest
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
-from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission
+from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
 
 
 log = logging.getLogger(__name__)
@@ -92,7 +93,9 @@ def _publish(db, client, score, submission, snapshot, experiments):
     experiment = experiments[experiment_name]
     if experiment is None:
         return False
-    matches = client.search_runs([experiment], filter_string=f"tags.kb_score_key = '{key}'", max_results=1)
+    matches = client.search_runs([experiment], filter_string=f"tags.kb_score_key = '{key}'", max_results=2)
+    if len(matches) > 1:
+        raise RuntimeError("Duplicate MLflow runs for one assessment")
     model, harness = snapshot["agent_config"]["model"], snapshot["agent_config"]["harness"]
     previous_name = f'{harness["name"]} × {model["name"]}'
     run_name = f'{submission.id} · {previous_name}'
@@ -114,7 +117,7 @@ def _publish(db, client, score, submission, snapshot, experiments):
             missing = [Param(name, str(value)) for name, value in params.items() if value and name not in run.data.params]
             if missing:
                 client.log_batch(run.info.run_id, params=missing)
-            return True
+            return run.info.run_id
     else:
         run = client.create_run(
             experiment, run_name=run_name,
@@ -133,7 +136,7 @@ def _publish(db, client, score, submission, snapshot, experiments):
         params=[Param(name, str(value)) for name, value in params.items() if value],
     )
     client.set_terminated(run_id, status="FINISHED")
-    return True
+    return run_id
 
 
 def publish_scores(client, published=None, *, session_factory=SessionLocal):
@@ -156,6 +159,71 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
             published.add(identifier)
             synchronized += 1
     return synchronized
+
+
+def recover_publication_jobs(*, session_factory=SessionLocal):
+    """One startup backfill for pre-outbox data; completed jobs remain completed."""
+    with session_factory.begin() as db:
+        public = EvaluationPlan.snapshot["visibility"].as_string() == "public"
+        scores = db.execute(select(AssessmentSet.id, EvaluationSubmission.id)
+                            .join(EvaluationSubmission).join(EvaluationPlan).where(public)).all()
+        for assessment_id, submission_id in scores:
+            enqueue_publication(db, "score_export", submission_id, assessment_id)
+        approved = db.execute(
+            select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id,
+                   EvaluationSubmission.review_revision)
+            .join(EvaluationPlan)
+            .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
+            .where(public, EvaluationSubmission.evaluation_id.is_(None),
+                   EvaluationSubmission.review_status == "verified",
+                   EvaluationSubmission.trust_level == "server_verified",
+                   EvaluationSubmission.reviewed_set_id.is_not(None))
+        ).all()
+        for submission_id, assessment_id, revision in approved:
+            enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
+
+
+def run_publication_once(client, *, session_factory=SessionLocal):
+    """Claim one durable publication; recheck permission before exporting evidence."""
+    from .submission_tracing import publish_submission_traces
+
+    with session_factory() as db:
+        job = claim(db, PUBLICATION_JOBS, lease_seconds=300)
+    if job is None:
+        return False
+    try:
+        result = {"export_status": "skipped"}
+        with session_factory.begin() as db:
+            submission = db.get(EvaluationSubmission, job.resource_id)
+            score = db.get(AssessmentSet, job.payload["assessment_set_id"])
+            if submission is None or score is None or score.submission_id != submission.id:
+                raise ValueError("publication references unavailable evidence")
+            snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
+            public = snapshot["visibility"] == "public"
+            if public and job.kind == "score_export":
+                target = _publish(db, client, score, submission, snapshot, {})
+                if not target:
+                    raise RuntimeError("MLflow score experiment unavailable")
+                result = {"export_status": "exported", "mlflow_run_id": target}
+        if public and job.kind == "client_trace":
+            published = publish_submission_traces(
+                client, job.resource_id, session_factory=session_factory,
+                expected_assessment_id=job.payload["assessment_set_id"],
+                expected_revision=job.payload["review_revision"],
+            )
+            if published is not None:
+                result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
+                          "observed_trials": published["client_trace_observed_trials"]}
+        with session_factory.begin() as db:
+            if finish(db, job):
+                row = db.get(EvaluationJob, job.id)
+                row.payload = {key: value for key, value in {**job.payload, **result}.items()
+                               if key != "last_error"}
+    except Exception as error:
+        log.warning("Publication %s deferred (%s)", job.id, type(error).__name__)
+        with session_factory.begin() as db:
+            defer_publication(db, job, type(error).__name__)
+    return True
 
 
 def synchronize_scores(client, published, published_traces):

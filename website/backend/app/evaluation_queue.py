@@ -16,6 +16,7 @@ EXECUTION_JOBS = ("execute_bound", "execute", RETRIEVAL_EXECUTION_JOB)
 CERTIFIED_JOBS = (CERTIFIED_EXECUTION_JOB, CERTIFIED_RETRIEVAL_JOB)
 SCORING_JOBS = ("score_artifact", "score", RETRIEVAL_SCORE_JOB)
 EXPORT_JOBS = ("export", "feedback")
+PUBLICATION_JOBS = ("score_export", "client_trace")
 
 
 def execution_job_for(snapshot):
@@ -45,12 +46,47 @@ def enqueue(db, kind, resource, *, key=None, payload=None):
     return job
 
 
+def enqueue_publication(db, kind, submission_id, assessment_id, *, revision=None):
+    """Persist a publication in the authoritative transaction; tolerate startup backfill races."""
+    from src.kb_core.identity import digest
+
+    if kind not in PUBLICATION_JOBS:
+        raise ValueError("unknown publication kind")
+    key = assessment_id if kind == "score_export" else digest([submission_id, assessment_id, revision])[:32]
+    identifier = f"{kind}_{key}"
+    payload = {"assessment_set_id": assessment_id}
+    if revision is not None:
+        payload["review_revision"] = revision
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    db.execute(insert(EvaluationJob).values(
+        id=identifier, kind=kind, resource_id=submission_id, payload=payload,
+        status="queued", fence=0, try_limit=3, created_at=datetime.now(timezone.utc),
+    ).on_conflict_do_nothing(index_elements=["id"]))
+    return identifier
+
+
+def defer_publication(db, job, reason, *, now=None):
+    """Retain a failed delivery for capped-backoff retry, without losing the score."""
+    now = now or datetime.now(timezone.utc)
+    if not fenced(db, job, now=now):
+        return False
+    delay = min(300, 2 ** min(job.fence, 8))
+    db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(
+        lease_until=now + timedelta(seconds=delay),
+        payload={**job.payload, "export_status": "publication_failed", "last_error": reason},
+    ).execution_options(synchronize_session=False))
+    return True
+
+
 def _claimable(now):
     return or_(EvaluationJob.status == "queued",
                and_(EvaluationJob.status == "running", EvaluationJob.lease_until <= now))
 
 
-def claim(db, kinds, *, now=None):
+def claim(db, kinds, *, now=None, lease_seconds=LEASE_SECONDS):
     now = now or datetime.now(timezone.utc)
     statement = (
         select(EvaluationJob.id).where(EvaluationJob.kind.in_(kinds), _claimable(now))
@@ -63,7 +99,7 @@ def claim(db, kinds, *, now=None):
         return None
     row = db.execute(
         update(EvaluationJob).where(EvaluationJob.id == identifier, _claimable(now))
-        .values(status="running", fence=EvaluationJob.fence + 1, lease_until=now + timedelta(seconds=LEASE_SECONDS))
+        .values(status="running", fence=EvaluationJob.fence + 1, lease_until=now + timedelta(seconds=lease_seconds))
         .execution_options(synchronize_session=False)
         .returning(EvaluationJob.id, EvaluationJob.kind, EvaluationJob.resource_id, EvaluationJob.fence,
                    EvaluationJob.try_limit, EvaluationJob.payload)

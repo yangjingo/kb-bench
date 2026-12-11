@@ -23,6 +23,7 @@ from .datasets_api import DEMO, audit, bytes_digest as _digest, dataset_record, 
 from .evaluation_auth import Principal, fail as _fail, owns
 from .evaluation_knowledge import observed_retrieval
 from .evaluation_pricing import attempt_costs
+from .evaluation_queue import enqueue_publication
 from .evidence_store import EvidenceUnavailable, bundle_duration_ms, read_object, seal_object
 from .models import Assessment, AssessmentSet, Content, Evaluation, EvaluationPlan, EvaluationSubmission, EvaluationTrial
 from .models import EvidenceUpload, Submission, SubmissionArtifact, TrialAttempt
@@ -332,6 +333,8 @@ def score_submission(db, submission, *, identity=None):
             submission.trust_level = "certified"
     set_id = store_assessments(db, submission.id, outcomes, summary,
                                snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"], identity=identity)
+    if snapshot["visibility"] == "public":
+        enqueue_publication(db, "score_export", submission.id, set_id)
     assessment = {"submission_id": submission.id, "assessment_set_id": set_id, "plan_id": submission.plan_id,
                   "status": "scored", "review_status": submission.review_status,
                   "score_source": submission.trust_level, **summary}
