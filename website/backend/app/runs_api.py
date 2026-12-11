@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
+import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -252,6 +253,8 @@ def create_evaluation(body: RunRequest, request: Request, response: Response, db
     hidden = snapshot["visibility"] == "hidden"
     if hidden:
         require(principal, "certified:run")
+        if run is None and os.environ.get("KB_DEPLOYMENT_MODE") == "single":
+            fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器不接受认证作业")
     if run is None:
         if hidden:
             try:

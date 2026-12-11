@@ -87,10 +87,12 @@ def managed_retriever(snapshot):
 
     def retrieve(question):
         started = time.monotonic()
+        started_at_ns = time.time_ns()
         matches = search_chunks(index, question, binding["top_k"])
         context = [{"id": chunk["id"], "text": chunk["text"]} for chunk in matches]
         observation = {"binding": binding, "chunk_ids": [chunk["id"] for chunk in context]}
-        span = {"kind": "retrieval", "duration_ms": round((time.monotonic() - started) * 1000), "status": "ok"}
+        span = {"kind": "retrieval", "duration_ms": round((time.monotonic() - started) * 1000), "status": "ok",
+                "started_at_ns": started_at_ns, "ended_at_ns": time.time_ns()}
         return context, observation, span
 
     return retrieve

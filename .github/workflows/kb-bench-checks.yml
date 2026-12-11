@@ -46,7 +46,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-node@v4
         with:
-          node-version: "25"
+          node-version: "24"
       - name: Verify the server and its OpenAPI contract
         working-directory: website/backend
         env:
@@ -96,3 +96,11 @@ jobs:
           npm ci --no-audit --no-fund
           npm run sdk:check
           npm run build
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check single container, MLflow auth and independent recovery
+        run: bash docker/smoke-runtime.sh

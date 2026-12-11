@@ -219,7 +219,7 @@ def _upload(client, auth, plan, rows, *, traces=()):
     return {**identity, "upload_id": result["upload_id"]}
 
 
-def test_registry_immutability_and_hidden_isolation(evaluation_store):
+def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatch):
     client, auth, sessions = evaluation_store
     public = _publish(client, auth, "knowledge-test", [_task(1), _task(2)])
     assert {entry["profile"] for entry in client.get(public).json()["profiles"]} == {"smoke", "capability", "full"}
@@ -251,6 +251,13 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store):
     assert client.post(overlap + "/tasks/bulk", headers=auth, json={"tasks": [_task(1)]}).status_code == 200
     rejected = client.post(overlap + "/publish", headers=auth)
     assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "DATASET_OVERLAP"
+    with monkeypatch.context() as deployment:
+        deployment.setenv("KB_DEPLOYMENT_MODE", "single")
+        denied = client.post("/api/v2/evaluations/plan", headers=auth, json={
+            "dataset": "private-test@fixture", "profile": "certified", "execution_mode": "managed",
+            "agent_config": _pi_config(),
+        })
+        assert denied.status_code == 503 and denied.json()["error"]["code"] == "CERTIFIED_ISOLATION_REQUIRED"
     preview = _plan(client, auth, "private-test@fixture", "managed", "certified", dry_run=True)
     assert "tasks" not in preview and "task_coverage" not in preview
     assert preview["admission"] == {"ready": False, "reason_code": "CERTIFIED_RUNNER_UNAVAILABLE"}
@@ -813,8 +820,10 @@ def test_approved_managed_score_exports_to_mlflow_and_can_be_revoked(evaluation_
     trace_id = trace["mlflow_trace_id"]
     exported_trace = tracking_client.get_trace(trace_id, display=False)
     assert not exported_trace.info.assessments
-    span, = [span for span in exported_trace.data.spans if span.name == "Retrieval"]
-    assert span.attributes["duration_ms"] == 5 and "query" not in span.attributes and "answer" not in span.attributes
+    root, = exported_trace.data.spans
+    assert root.attributes["timing_source"] == "observed"
+    assert json.loads(root.attributes["unobserved_spans"]) == [{"kind": "retrieval", "status": "ok", "duration_ms": 5}]
+    assert "query" not in repr(root.attributes) and "answer-1" not in repr(root.attributes)
     assert "confidential unregistered tool" not in [span.name for span in exported_trace.data.spans]
     submission = client.get("/api/v2/submissions", headers=auth).json()["items"][0]
     assert submission["score_source"] == "managed"
@@ -1534,3 +1543,47 @@ def test_config_identity_and_objective_rule_boundaries():
     assert verify({}, {"answer": {"ok": True}}, golden, structured)["evidence_status"] == "missing"
     wrong = verify({}, {"answer": {"ok": False}, "citations": ["source#1"]}, golden, structured)
     assert not wrong["pass"] and wrong["citation_hit"] and wrong["retrieval_hit"] is None
+
+
+
+def test_score_publication_survives_remote_success_and_local_failure(evaluation_store, tmp_path, monkeypatch):
+    from mlflow import MlflowClient
+    from app import mlflow_score_runs as publications
+
+    client, auth, sessions = evaluation_store
+    _publish(client, auth, "durable-publication", [_task(1)])
+    plan = _plan(client, auth, "durable-publication@fixture", "external")
+    row = {"task_id": "t-1", "repeat_index": 1, "status": "completed",
+           "output": {"answer": "answer-1"}}
+    response = client.post("/api/v2/submissions", headers=auth, json=_upload(client, auth, plan, [row]))
+    assert response.status_code == 202
+    assert run_once("score", session_factory=sessions)
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{(tmp_path / 'durable-mlflow.db').as_posix()}")
+    with sessions() as db:
+        job = db.query(EvaluationJob).filter_by(kind="score_export").one()
+        job_id = job.id
+        assert job.status == "queued"
+
+    def lost_ack(*args, **kwargs):
+        raise ConnectionError("simulated lost acknowledgement after MLflow commit")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(publications, "finish", lost_ack)
+        assert publications.run_publication_once(tracking, session_factory=sessions)
+    with sessions.begin() as db:
+        job = db.get(EvaluationJob, job_id)
+        assert job.status == "running" and job.payload["export_status"] == "publication_failed"
+        job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+    publications.recover_publication_jobs(session_factory=sessions)
+    assert publications.run_publication_once(tracking, session_factory=sessions)
+    with sessions() as db:
+        job = db.get(EvaluationJob, job_id)
+        assert job.status == "completed"
+        target = job.payload["mlflow_run_id"]
+        assert job.payload["export_status"] == "exported"
+    publications.recover_publication_jobs(session_factory=sessions)
+    assert not publications.run_publication_once(tracking, session_factory=sessions)
+    experiment_ids = [x.experiment_id for x in tracking.search_experiments()
+                      if x.name.startswith("kb-bench-scores-")]
+    assert [x.info.run_id for x in tracking.search_runs(experiment_ids)] == [target]
+    assert tracking.get_run(target).data.metrics["pass_rate_pct"] == 100

@@ -15,7 +15,7 @@ from src.kb_core.errors import BenchmarkError
 from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
 from src.harness.paths import load_env_file
 from src.kb_core.model_observation import redact_model_observation
-from src.kb_core.tracing import redact_spans
+from src.kb_core.tracing import redact_spans, valid_window
 
 from .datasets_api import accepted_task, public_tasks
 from .db import SessionLocal, engine
@@ -141,6 +141,7 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
         _renew_run(session_factory, job)
 
     observation = retrieval_span = None
+    started_at_ns = time.time_ns()
     try:
         if retrieve is None:
             reply = answer(task, repeat, heartbeat)
@@ -161,6 +162,7 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
             row["execution_proof"] = proof
         if attempt_observation := getattr(failure, "model_observation", None):
             row["model_observation"] = attempt_observation
+    ended_at_ns = time.time_ns()
     row["execution_attempt"] = index
     row.pop("retrieval_observation", None)
     if observation is not None:
@@ -170,7 +172,7 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
     if model_observation:
         row["model_observation"] = model_observation
     if retrieval_span:
-        spans.append(retrieval_span)
+        spans.extend(redact_spans([retrieval_span]))
     with session_factory() as db:
         _protect(db, job)
         if db.get(Evaluation, job.resource_id).status == "cancel_requested":
@@ -182,6 +184,8 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
             "metrics": {name: value for name, value in row.get("metrics", {}).items()
                         if name in {"latency_ms", "input_tokens", "output_tokens"} and type(value) is int and value >= 0},
         }
+        if valid_window(started_at_ns, ended_at_ns):
+            attempt.detail["observed_window"] = [started_at_ns, ended_at_ns]
         if spans:
             attempt.detail["spans"] = spans
         if model_observation:
@@ -326,11 +330,10 @@ def main():
     if args.kind == "export" and tracking_uri:
         from mlflow import MlflowClient
 
-        from .mlflow_score_runs import synchronize_scores
+        from .mlflow_score_runs import recover_publication_jobs, run_publication_once
 
         tracking_client = MlflowClient(tracking_uri=tracking_uri)
-    published, published_traces = set(), set()
-    next_sync = 0.0
+    recovered = False
     with suppress(KeyboardInterrupt):
         while True:
             try:
@@ -340,14 +343,16 @@ def main():
                 if args.once:
                     raise SystemExit(1) from None
                 active = False
-            if tracking_client is not None and time.monotonic() >= next_sync:
+            if tracking_client is not None:
                 try:
-                    synchronize_scores(tracking_client, published, published_traces)
+                    if not recovered:
+                        recover_publication_jobs()
+                        recovered = True
+                    active = run_publication_once(tracking_client) or active
                 except Exception as exc:
-                    log.warning("Score synchronization deferred (%s)", type(exc).__name__)
+                    log.warning("Publication queue operation deferred (%s)", type(exc).__name__)
                     if args.once:
                         raise SystemExit(1) from None
-                next_sync = time.monotonic() + 30
             if args.once:
                 return
             if not active:

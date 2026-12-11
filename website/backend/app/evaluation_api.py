@@ -170,6 +170,8 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         if previous.snapshot.get("visibility") == "hidden":
             require(principal, "dataset:read")
             require(principal, "certified:run")
+            if os.environ.get("KB_DEPLOYMENT_MODE") == "single":
+                _fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器不接受认证计划")
         if previous.request_digest != fingerprint:
             _fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定不同计划")
         response.status_code = 201
@@ -178,6 +180,9 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     if info["status"] != "frozen":
         _fail(409, "DATASET_NOT_FROZEN", "新计划需要可用的冻结版本")
     hidden = info["visibility"] == "hidden"
+    if hidden and os.environ.get("KB_DEPLOYMENT_MODE") == "single":
+        require(principal, "certified:run")
+        _fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器仅支持公开受信评测；认证执行需要隔离部署")
     if hidden != (body.profile == "certified") or hidden and body.execution_mode != "managed":
         _fail(422, "INVALID_CERTIFIED_PLAN", "certified 只适用于受控执行的隐藏集")
     if hidden and (body.repeat_count is not None or body.seed is not None):

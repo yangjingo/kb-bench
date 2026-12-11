@@ -80,7 +80,8 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
     return True
 
 
-def publish_submission_traces(client, submission_id, *, session_factory=SessionLocal):
+def publish_submission_traces(client, submission_id, *, session_factory=SessionLocal,
+                              expected_assessment_id=None, expected_revision=None):
     from mlflow import set_tracking_uri
     from mlflow.entities import Metric
 
@@ -90,6 +91,9 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
     with session_factory.begin() as db:
         lock_review(db, submission_id)
         submission = db.get(EvaluationSubmission, submission_id)
+        if expected_revision is not None and (submission is None or submission.review_revision != expected_revision
+                or submission.reviewed_set_id != expected_assessment_id or submission.review_status != "verified"):
+            return None  # superseded or revoked before delivery
         if (submission is None or submission.evaluation_id or submission.review_status != "verified"
                 or submission.trust_level != "server_verified" or not submission.reviewed_set_id):
             raise ValueError("Trace import requires an approved externally scored submission")

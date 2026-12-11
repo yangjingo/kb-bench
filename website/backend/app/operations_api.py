@@ -10,7 +10,7 @@ from sqlalchemy import and_, case, func, or_, select
 
 from .db import get_db
 from .evaluation_auth import authenticate, operation_id, require
-from .evaluation_queue import CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, SCORING_JOBS
+from .evaluation_queue import CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, PUBLICATION_JOBS, SCORING_JOBS
 from .models import Evaluation, EvaluationJob, EvaluationJobTiming, EvaluationSubmission, EvaluationTrial, TraceRef
 
 
@@ -21,6 +21,7 @@ _CHANNELS = {
     "scoring": SCORING_JOBS,
     "trace_export": ("export",),
     "review_export": ("feedback",),
+    "publication": PUBLICATION_JOBS,
 }
 _JOB_KINDS = tuple(kind for kinds in _CHANNELS.values() for kind in kinds)
 
@@ -60,7 +61,8 @@ def _tenant_jobs(tenant):
               .where(TraceRef.id == EvaluationJob.resource_id, Evaluation.tenant == tenant)
               .correlate(EvaluationJob).exists())
     return or_(and_(EvaluationJob.kind.in_((*EXECUTION_JOBS, *CERTIFIED_JOBS)), execution),
-               and_(EvaluationJob.kind.in_(SCORING_JOBS), scoring), and_(EvaluationJob.kind.in_(EXPORT_JOBS), export))
+               and_(EvaluationJob.kind.in_((*SCORING_JOBS, *PUBLICATION_JOBS)), scoring),
+               and_(EvaluationJob.kind.in_(EXPORT_JOBS), export))
 
 
 def _elapsed(start, end):
@@ -82,7 +84,9 @@ def queue_health(db, *, tenant, window_s, now):
     active = or_(queued, running)
     finished_in_window = timing.finished_at.between(since, now)
     failed_delivery = or_(and_(job.kind == "export", TraceRef.export_status == "trace_failed"),
-                          and_(job.kind == "feedback", job.payload["export_status"].as_string() == "feedback_failed"))
+                          and_(job.kind == "feedback", job.payload["export_status"].as_string() == "feedback_failed"),
+                          and_(job.kind.in_(PUBLICATION_JOBS),
+                               job.payload["export_status"].as_string() == "publication_failed"))
     statement = (select(
         channel,
         func.count().filter(queued).label("queued"),

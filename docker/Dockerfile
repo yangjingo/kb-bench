@@ -13,7 +13,7 @@ COPY pyproject.toml ./
 COPY src ./src
 RUN uv build --wheel --out-dir /wheel
 
-FROM node:25-bookworm-slim AS frontend
+FROM node:24-bookworm-slim AS frontend
 ARG HTTP_PROXY HTTPS_PROXY NO_PROXY NPM_REGISTRY
 WORKDIR /build
 COPY website/frontend/package.json website/frontend/package-lock.json ./
@@ -33,7 +33,7 @@ COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libatomic1 libstdc++6 \
+    && apt-get install -y --no-install-recommends libatomic1 libstdc++6 nginx-light openssl \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
@@ -51,6 +51,8 @@ COPY website/backend/migrations /app/website/backend/migrations
 COPY website/backend/seed.py /app/website/backend/seed.py
 COPY website/backend/seed_data /app/website/backend/seed_data
 COPY docker/start.sh /app/start.sh
+COPY docker/supervise.py /app/supervise.py
+COPY docker/mlflow-nginx.conf /app/mlflow-nginx.conf
 
 WORKDIR /app/website/backend
 EXPOSE 8000 8501
