@@ -18,7 +18,7 @@ from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.tracing import redact_spans
 
-from .datasets_api import audit, page
+from .dataset_service import audit, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (

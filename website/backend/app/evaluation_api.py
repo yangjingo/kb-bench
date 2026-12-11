@@ -18,7 +18,7 @@ from src.kb_core.identity import agent_identity, digest, public_config
 from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION
 from src.kb_core.errors import BenchmarkError
 
-from .datasets_api import (
+from .dataset_service import (
     accepted_task_ids, bytes_digest as _digest, dataset_record, public_tasks,
 )
 from .db import get_db

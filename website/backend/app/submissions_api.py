@@ -14,7 +14,7 @@ from src.kb_core.identity import digest
 from src.kb_core.verifier import RULE_VERSION
 
 from .api import _invalidate
-from .datasets_api import audit, dataset_record, page
+from .dataset_service import audit, dataset_record, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (

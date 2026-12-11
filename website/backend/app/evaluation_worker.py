@@ -17,7 +17,7 @@ from src.harness.paths import load_env_file
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.tracing import redact_spans, valid_window
 
-from .datasets_api import accepted_task, public_tasks
+from .dataset_service import accepted_task, public_tasks
 from .db import SessionLocal, engine
 from .evaluation_service import MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission
 from .evaluation_knowledge import managed_retriever

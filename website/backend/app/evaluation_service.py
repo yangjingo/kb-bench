@@ -19,7 +19,7 @@ from src.kb_core.certification import has_certified_proof
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
 from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION, verify
 
-from .datasets_api import DEMO, audit, bytes_digest as _digest, dataset_record, demo_bank, scoring_rules_digest, trusted_bank
+from .dataset_service import DEMO, audit, bytes_digest as _digest, dataset_record, demo_bank, scoring_rules_digest, trusted_bank
 from .evaluation_auth import Principal, fail as _fail, owns
 from .evaluation_knowledge import observed_retrieval
 from .evaluation_pricing import attempt_costs

@@ -1,13 +1,13 @@
 """KB-Bench commands for evaluation, evidence and results."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import math
 import os
 import sys
 import time
+
+import yaml
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -21,12 +21,9 @@ from .artifacts import (
 from .dataset import collect_info, validate_results
 from .evalsets import _ver_key
 from .runner_bundle import show_progress, trace_redaction_secrets
-from .transport import Api, CliError, emit, json_bytes, query, segment
+from .transport import Api, CliError, json_bytes, query, segment
 
-if __package__.startswith('src.'):
-    from src.harness import pi
-else:
-    from harness import pi
+from harness import pi
 
 PROFILES = ("smoke", "capability", "regression", "full", "certified")
 DEFAULT_API = "http://127.0.0.1:8000"
@@ -42,10 +39,14 @@ MIGRATIONS = {
 EXPERIMENTAL = {"compare", "admin", "request"}
 
 
+def reject(condition, message, *, code="INVALID_ARGUMENT", exit_code=2, details=None):
+    if condition:
+        raise CliError(exit_code, code, message, details=details)
+
+
 def positive_int(value):
     number = int(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("必须是正整数")
+    reject(number <= 0, "必须是正整数")
     return number
 
 
@@ -69,23 +70,41 @@ def paging(parser):
     parser.add_argument("--cursor", help="服务端返回的分页游标")
 
 
-def planning(parser, *, run=False):
-    parser.add_argument("-c", "--config", type=Path, help="AgentConfig YAML 或 JSON 文件")
-    parser.add_argument("--profile", choices=PROFILES, help="评测 Profile，默认 smoke")
-    parser.add_argument("--baseline", help="固定已有受控回归评测的评分版本")
+def config_flags(parser, *, default=None):
+    parser.add_argument("-c", "--config", type=Path, default=default, help="AgentConfig YAML 或 JSON 文件")
+    parser.add_argument("-d", "--dataset", default="", help="数据集及版本 track@version")
+    parser.add_argument("--profile", choices=PROFILES, help="评测 Profile")
+
+
+def plan_flags(parser):
+    config_flags(parser)
+    parser.add_argument("--baseline", help="托管 regression 的比较基线")
+    parser.add_argument("--filter", default="", help="capability 题目过滤条件")
+    parser.add_argument("--tasks", action="store_true", help="预览时显示题面")
+    parser.add_argument("--idempotency-key", help=argparse.SUPPRESS)
+
+
+def legacy_plan_flags(parser, *, run=False):
+    plan_flags(parser)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--local", dest="execution_mode", action="store_const", const="local")
-    modes.add_argument("--remote", dest="execution_mode", action="store_const", const="managed")
+    for flag, value in (("--local", "local"), ("--remote", "managed")):
+        modes.add_argument(flag, dest="execution_mode", action="store_const", const=value)
+    parser.add_argument("--dry-run", action="store_true", help="请求无副作用的计划预览")
     if run:
         parser.add_argument("--plan", help="已冻结的计划 ID")
-        parser.add_argument("--wait", action="store_true", help="等待远程评测或本地提交评分完成")
+        wait_flags(parser)
     else:
-        parser.add_argument("-d", "--dataset", default="")
-        parser.add_argument("--filter", default="", help="过滤条件 JSON 对象")
         modes.add_argument("--external", dest="execution_mode", action="store_const", const="external")
-        parser.add_argument("--dry-run", action="store_true", help="请求无副作用的计划预览")
-    parser.add_argument("--tasks", action="store_true", help="预览中显示冻结任务题面")
-    parser.add_argument("--idempotency-key", help="网络重试时复用同一个键")
+
+
+def wait_flags(parser, *, wait_help=None, timeout_help=None):
+    parser.add_argument("--wait", action="store_true", help=wait_help)
+    parser.add_argument("--timeout", type=positive_int, default=180, help=timeout_help)
+
+
+def trace_flags(parser, *, required=False):
+    parser.add_argument("--task", required=required, help="查看轨迹时指定题目 ID")
+    parser.add_argument("--repeat-index", type=positive_int, help="定位该题的轮次")
 
 
 def progress_flags(parser):
@@ -95,30 +114,28 @@ def progress_flags(parser):
     parser.set_defaults(progress=None)
 
 
-def register(commands):
-    def add(name, help_text, action):
-        parser = commands.add_parser(name, help=help_text)
-        common(parser)
-        parser.set_defaults(action=action)
-        return parser
+def add_command(commands, name, action=None, *, help=None):
+    parser = commands.add_parser(name, help=help) if help else commands.add_parser(name)
+    common(parser)
+    parser.set_defaults(action=action)
+    return parser
 
-    doctor = add("doctor", "检查服务、令牌、Pi 与网关配置", command_doctor)
+
+def register(commands):
+    doctor = add_command(commands, "doctor", command_doctor, help="检查服务、令牌、Pi 与网关配置")
     doctor.add_argument("--harness", choices=("pi",), default="pi", help=argparse.SUPPRESS)
-    doctor.add_argument("--profile", choices=PROFILES, help="通过服务端预览校验指定 Profile")
-    doctor.add_argument("-d", "--dataset", default="", help="校验 Profile 时指定冻结数据集")
-    doctor.add_argument("-c", "--config", type=Path, default=Path("agent.yaml"), help="校验 Profile 使用的 AgentConfig")
+    config_flags(doctor, default=Path("agent.yaml"))
+    doctor.set_defaults(filter="", baseline=None, tasks=False, idempotency_key=None)
     doctor.add_argument("--remote", action="store_true", help="校验托管执行条件")
-    listing = add("list", "列出冻结数据集及其可用 Profile", command_list)
+    listing = add_command(commands, "list", command_list, help="列出冻结数据集及其可用 Profile")
     paging(listing)
     listing.add_argument("--detail", metavar="DATASET", help="查看单个数据集的详情")
-    download = add("download", "下载并校验冻结快照", command_download)
+    download = add_command(commands, "download", command_download, help="下载并校验冻结快照")
     download.add_argument("-d", "--dataset", default="")
     download.add_argument("--dir", dest="target_dir")
     download.add_argument("--dry-run", action="store_true")
-    evaluate = add("eval", "预览评测，或执行、上传并等待评分", command_eval)
-    evaluate.add_argument("-c", "--config", type=Path, help="AgentConfig 文件，默认 agent.yaml")
-    evaluate.add_argument("-d", "--dataset", default="", help="数据集及版本 track@version")
-    evaluate.add_argument("--profile", choices=PROFILES, help="评测 Profile，默认 smoke")
+    evaluate = add_command(commands, "eval", command_eval, help="预览评测，或执行、上传并等待评分")
+    plan_flags(evaluate)
     evaluate.add_argument("--repeat", type=positive_int, help="同题重复运行次数，默认使用冻结配置")
     evaluate.add_argument("--seed", type=int, help="支持种子的运行器使用的起始种子")
     evaluate.add_argument("--execute", action="store_true", help="执行并等待评分。省略时只做预览或本地校验")
@@ -127,30 +144,24 @@ def register(commands):
     mode.add_argument("--bundle", type=Path, help="校验已有证据目录，搭配 --execute 提交")
     mode.add_argument("--plan-file", type=Path, help="冻结外部作答计划并保存到该文件")
     evaluate.add_argument("--out-dir", type=Path, help="本地执行的证据目录")
-    evaluate.add_argument("--tasks", action="store_true", help="预览时显示题面")
-    evaluate.add_argument("--filter", default="", help="capability 题目过滤条件")
-    evaluate.add_argument("--baseline", help="托管 regression 的比较基线")
     evaluate.add_argument("--timeout", type=positive_int, help="执行后的等待秒数，默认 180")
-    evaluate.add_argument("--idempotency-key", help=argparse.SUPPRESS)
     progress_flags(evaluate)
-    bundle = add("bundle", "将外部作答打包为证据目录", command_bundle)
+    bundle = add_command(commands, "bundle", command_bundle, help="将外部作答打包为证据目录")
     bundle.add_argument("results", nargs="?", help="逐题 results.jsonl")
     bundle.add_argument("bundle_dir", nargs="?", type=Path, help=argparse.SUPPRESS)
     bundle.add_argument("--plan", type=Path, help="eval --plan-file 生成的计划文件")
     bundle.add_argument("--out-dir", type=Path, help="新的证据目录")
     bundle.add_argument("--trace-template", type=Path, metavar="FILE", help="写出 Trace JSONL 模板")
     bundle.add_argument("--traces", type=Path, metavar="FILE", help="将本地记录的 Trace JSONL 转换并加入证据束")
-    submission = add("submission", "查看状态、评分、审核或授权轨迹", command_submission)
+    submission = add_command(commands, "submission", command_submission, help="查看状态、评分、审核或授权轨迹")
     submission.add_argument("submission_id", metavar="ID", help="提交 ID 或托管执行的 Evaluation ID")
     submission.add_argument("--section", choices=("all", "status", "score", "trace", "review"), default="all")
-    submission.add_argument("--task", help="查看轨迹时指定题目 ID")
-    submission.add_argument("--repeat-index", type=positive_int, help="定位该题的轮次")
+    trace_flags(submission)
     submission.add_argument("--format", choices=("json", "md"), default="json")
-    submission.add_argument("--wait", action="store_true", help="等待评分完成")
-    submission.add_argument("--timeout", type=positive_int, default=180, help="等待评分的秒数")
+    wait_flags(submission, wait_help="等待评分完成", timeout_help="等待评分的秒数")
     submission.add_argument("--failed-only", action="store_true", help="托管评分附带失败题明细")
     submission.add_argument("--show-answers", action="store_true", help="授权后查看错题作答和标准答案")
-    leaderboard = add("leaderboard", "查询榜单，按评测条件取前 N 名", command_leaderboard)
+    leaderboard = add_command(commands, "leaderboard", command_leaderboard, help="查询榜单，按评测条件取前 N 名")
     leaderboard.add_argument("--dataset")
     leaderboard.add_argument("--profile", choices=PROFILES)
     leaderboard.add_argument("--board", help="多个条件分组时指定要查看的榜单组")
@@ -160,7 +171,7 @@ def register(commands):
     leaderboard.add_argument("--cost-currency", help=argparse.SUPPRESS)
     leaderboard.add_argument("--max-total-cost", type=float, help=argparse.SUPPRESS)
     paging(leaderboard)
-    init = add("init-agent", "探测 Pi 版本并生成 AgentConfig", command_init_agent)
+    init = add_command(commands, "init-agent", command_init_agent, help="探测 Pi 版本并生成 AgentConfig")
     init.add_argument("--harness", choices=("pi",), default="pi")
     init.add_argument("--model", help="必填，显式指定被评测模型的精确 ID")
     init.add_argument("--model-name", help="榜单显示名，默认使用模型 ID")
@@ -169,89 +180,59 @@ def register(commands):
     init.add_argument("--out", type=Path, default=Path("agent.yaml"), help="输出文件，默认 agent.yaml")
 
 
-def register_migrations(commands, selected):
-    def add(name, action):
-        parser = commands.add_parser(name)
-        common(parser)
-        parser.set_defaults(action=action)
-        return parser
-
-    if selected == "info":
-        add("info", command_info).add_argument("-d", "--dataset", default="")
-    elif selected == "plan":
-        planning(add("plan", command_plan))
-    elif selected == "run":
-        _register_run(add("run", command_run))
-    elif selected == "validate":
-        validate = add("validate", command_validate)
-        validate.add_argument("results")
-        validate.add_argument("--plan")
-        validate.add_argument("-d", "--dataset", default="")
-        validate.add_argument("--server", action="store_true")
-        validate.add_argument("--report", action="store_true", help="输出证据执行摘要")
-    elif selected == "submit":
-        submit = add("submit", command_submit)
-        submit.add_argument("results", metavar="BUNDLE")
-        submit.add_argument("--plan", required=True)
-        submit.add_argument("--idempotency-key")
-        submit.add_argument("--dry-run", action="store_true")
-        submit.add_argument("--wait", action="store_true")
-        submit.add_argument("--timeout", type=positive_int, default=180)
-        progress_flags(submit)
-    elif selected == "report":
-        report = add("report", command_report)
-        report.add_argument("--submission", required=True, dest="submission_id")
-        report.add_argument("--format", choices=("md", "json"), default="md")
-    elif selected == "status":
-        status = add("status", command_status)
-        status.add_argument("evaluation")
-        status.add_argument("--wait", action="store_true")
-        status.add_argument("--timeout", type=positive_int, default=180)
-    elif selected == "results":
-        result = add("results", command_results)
-        result.add_argument("evaluation")
-        result.add_argument("--failed-only", action="store_true")
-    elif selected == "trace":
-        trace = add("trace", command_trace)
-        trace.add_argument("evaluation")
-        trace.add_argument("--task", required=True)
-        trace.add_argument("--repeat-index", type=positive_int)
-
-
-def _register_run(run):
-    planning(run, run=True)
-    run.add_argument("-d", "--dataset", default="")
-    run.add_argument("--filter", default="", help="过滤条件 JSON 对象")
-    run.add_argument("--dry-run", action="store_true")
-    run.add_argument("--timeout", type=positive_int, default=180, help="等待评测或评分完成的秒数")
-    run.add_argument("--out-dir", type=Path, help="本地 runner 的证据束输出目录")
-    run.add_argument("--submit", action="store_true", help="本地校验后上传并提交评分")
-    progress_flags(run)
+def register_migrations(commands, name):
+    actions = {
+        "info": command_list, "plan": command_run, "run": command_run, "validate": command_validate,
+        "submit": command_submit,
+    }
+    parser = add_command(commands, name, actions.get(name, command_legacy_query))
+    if name in {"info", "validate"}:
+        parser.add_argument("-d", "--dataset", dest="detail" if name == "info" else "dataset", default="")
+    if name == "info":
+        parser.set_defaults(limit=50, cursor=None)
+    if name in {"plan", "run"}:
+        legacy_plan_flags(parser, run=name == "run")
+    if name in {"status", "results", "trace"}:
+        parser.add_argument("evaluation")
+    if name in {"submit", "validate"}:
+        parser.add_argument("results", metavar="BUNDLE" if name == "submit" else None)
+        parser.add_argument("--plan", required=name == "submit")
+    if name in {"submit", "run"}:
+        progress_flags(parser)
+    if name == "run":
+        parser.add_argument("--out-dir", type=Path, help="本地 runner 的证据束输出目录")
+        parser.add_argument("--submit", action="store_true", help="本地校验后上传并提交评分")
+    elif name == "validate":
+        parser.add_argument("--server", action="store_true")
+        parser.add_argument("--report", action="store_true", help="输出证据执行摘要")
+    elif name == "submit":
+        parser.add_argument("--idempotency-key")
+        parser.add_argument("--dry-run", action="store_true")
+        wait_flags(parser)
+    elif name == "report":
+        parser.add_argument("--submission", required=True, dest="submission_id")
+        parser.add_argument("--format", choices=("md", "json"), default="md")
+    elif name == "status":
+        wait_flags(parser)
+    elif name == "results":
+        parser.add_argument("--failed-only", action="store_true")
+    elif name == "trace":
+        trace_flags(parser, required=True)
 
 
 def register_experimental(commands):
-    def add(name, help_text, action):
-        parser = commands.add_parser(name, help=help_text)
-        common(parser)
-        parser.set_defaults(action=action)
-        return parser
-
-    compare = add("compare", "对比两次评测", command_compare)
+    compare = add_command(commands, "compare", command_compare, help="对比两次评测")
     compare.add_argument("base", metavar="BASE_OR_CANDIDATE")
     compare.add_argument("candidate", nargs="?")
     compare.add_argument("--fail-on-regression", action="store_true", help="显式检查回归门禁，未通过时返回退出码 9")
     compare.add_argument("--limit", type=positive_int, help="逐题变化的单页条数")
     compare.add_argument("--cursor", help="逐题变化的分页游标")
-    admin = commands.add_parser("admin", help="查看待审提交与审核评分")
-    common(admin)
+    admin = add_command(commands, "admin", help="查看待审提交与审核评分")
     admin_commands = admin.add_subparsers(dest="admin_command", required=True)
-    admin_list = admin_commands.add_parser("list", help="按状态列出提交")
-    common(admin_list)
+    admin_list = add_command(admin_commands, "list", command_admin_list, help="按状态列出提交")
     paging(admin_list)
     admin_list.add_argument("--status", default="pending", choices=("pending", "verified", "rejected", "all"))
-    admin_list.set_defaults(action=command_admin_list)
-    review = admin_commands.add_parser("review", help="按提交 ID 审核评分")
-    common(review)
+    review = add_command(admin_commands, "review", command_review, help="按提交 ID 审核评分")
     review.add_argument("submission_id")
     review.add_argument("decision", choices=("verify", "reject"))
     review.add_argument("--reason", required=True)
@@ -259,22 +240,16 @@ def register_experimental(commands):
     review.add_argument("--review-revision", type=int)
     review.add_argument("--idempotency-key")
     review.add_argument("--dry-run", action="store_true")
-    review.set_defaults(action=command_review)
-    add("request", "读取评测 API", command_request).add_argument("path", help="资源 GET 路径，如 /datasets")
-
-
-def connection_args(args):
-    if not hasattr(args, "api"):
-        args.api = os.environ.get("KB_SITE_API", "")
-    if not hasattr(args, "token"):
-        args.token = os.environ.get("KB_API_TOKEN", "")
-        args.token_source = "env" if args.token else "missing"
-    else:
-        args.token_source = "flag" if args.token else "missing"
+    add_command(commands, "request", command_request, help="读取评测 API").add_argument("path", help="资源 GET 路径，如 /datasets")
 
 
 def cli_api(args):
     return Api(args.api or DEFAULT_API, args.token)
+
+
+def _response_id(data, field):
+    reject(not _has_text(data.get(field)), f"服务未返回有效 {field}", code="INVALID_RESPONSE", exit_code=7)
+    return data[field]
 
 
 def _evaluation_path(evaluation):
@@ -282,21 +257,19 @@ def _evaluation_path(evaluation):
 
 
 def _dataset_path(dataset):
-    if any(char in dataset for char in ("/", "\\", ":")) or Path(dataset).is_file():
-        raise CliError(2, "LOCAL_DATASET", "冻结评测集使用 track@version")
+    reject(any(char in dataset for char in ("/", "\\", ":")) or Path(dataset).is_file(), "冻结评测集使用 track@version", code="LOCAL_DATASET")
     track, separator, version = dataset.partition("@")
-    if not track or (separator and (not version or "@" in version)):
-        raise CliError(2, "INVALID_DATASET", "数据集使用 track@version")
+    reject(not track or separator and (not version or "@" in version), "数据集使用 track@version", code="INVALID_DATASET")
     return "/datasets/" + segment(dataset)
 
 
 def _dataset(api, value):
-    configured = os.environ.get("KB_DEFAULT_DATASET", "")
-    reference = value or configured
+    reference = value or os.environ.get("KB_DEFAULT_DATASET", "")
     if reference:
         _dataset_path(reference)
         if "@" in reference:
             return reference
+    if reference:
         return _latest_dataset(api, reference)
     for track in ("knowledge", "demo950"):
         try:
@@ -308,38 +281,43 @@ def _dataset(api, value):
 
 
 def _latest_dataset(api, track):
-    cursor = None
-    visited = set()
-    versions = []
-    while True:
-        page = api.get(query("/datasets", track=track, status="frozen", limit=50, cursor=cursor))
-        for item in _items(page):
-            version = item.get("version")
-            if item.get("track") == track and item.get("status") == "frozen" and isinstance(version, str) and version:
-                versions.append(version)
-        cursor = page.get("next_cursor")
-        if not cursor:
-            break
-        if not isinstance(cursor, str) or cursor in visited:
-            raise CliError(7, "INVALID_RESPONSE", "服务返回无效分页游标")
-        visited.add(cursor)
-    if not versions:
-        raise CliError(4, "DATASET_NOT_FOUND", f"找不到已冻结的数据集 {track}")
+    versions = [item["version"] for item in _paged_items(api, "/datasets", track=track, status="frozen")
+                if item.get("track") == track and item.get("status") == "frozen"
+                and _has_text(item.get("version"))]
+    reject(not versions, f"找不到已冻结的数据集 {track}", code="DATASET_NOT_FOUND", exit_code=4)
     return f"{track}@{max(versions, key=lambda version: (_ver_key(version), version))}"
 
 
 def _items(data):
     items = data.get("items")
-    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-        raise CliError(7, "INVALID_RESPONSE", "服务未返回有效的列表页")
+    reject(not isinstance(items, list) or not all(isinstance(item, dict) for item in items),
+           "服务未返回有效的列表页", code="INVALID_RESPONSE", exit_code=7)
     return items
 
 
+def _has_text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def _paged_items(api, path, **params):
+    cursor, visited = None, set()
+    while True:
+        page = api.get(query(path, **params, cursor=cursor, limit=50))
+        yield from _items(page)
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return
+        reject(not isinstance(cursor, str) or cursor in visited, "服务返回无效分页游标", code="INVALID_RESPONSE", exit_code=7)
+        visited.add(cursor)
+
+
 def command_list(args):
-    if args.detail:
-        args.dataset = args.detail
-        return command_info(args)
-    data = cli_api(args).get(query("/datasets", status="frozen", limit=args.limit, cursor=args.cursor))
+    api = cli_api(args)
+    if args.detail or args.command == "info":
+        if args.detail and Path(args.detail).is_file():
+            return {"source": "local", **collect_info(args.detail)}
+        return api.get(_dataset_path(_dataset(api, args.detail)))
+    data = api.get(query("/datasets", status="frozen", limit=args.limit, cursor=args.cursor))
     items = _items(data)
     combinations = [
         {"dataset": item.get("dataset_id"), "dataset_digest": item.get("dataset_digest"), **profile}
@@ -353,26 +331,15 @@ def command_list(args):
     return result
 
 
-def command_info(args):
-    if args.dataset and Path(args.dataset).is_file():
-        return {"source": "local", **collect_info(args.dataset)}
-    api = cli_api(args)
-    return api.get(_dataset_path(_dataset(api, args.dataset)))
-
-
 def command_download(args):
     api = cli_api(args)
     dataset = _dataset(api, args.dataset)
-    path = _dataset_path(dataset)
-    destination = Path(args.target_dir or dataset.replace("@", "-"))
-    return download_dataset(api.get(path + "/manifest"), destination, dry_run=args.dry_run)
+    return download_dataset(api.get(_dataset_path(dataset) + "/manifest"),
+                            Path(args.target_dir or dataset.replace("@", "-")), dry_run=args.dry_run)
 
 
 def _agent_config(path):
-    if path is None:
-        raise CliError(2, "CONFIG_REQUIRED", "请通过 -c 指定 AgentConfig")
-    import yaml
-
+    reject(path is None, "请通过 -c 指定 AgentConfig", code="CONFIG_REQUIRED")
     try:
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
         json_bytes(config)
@@ -387,16 +354,14 @@ def _agent_config(path):
 
 def _gateway_status(expected_endpoint=None):
 
-    base = os.environ.get("VERIFY_LM_BASE_URL", "").strip()
-    key = os.environ.get("VERIFY_LM_API_KEY", "").strip()
-    gateway = {"base_url_configured": bool(base and not base.startswith("<")),
-               "api_key_configured": bool(key and not key.startswith("<")),
-               "protocol": pi.PI_GATEWAY_PROTOCOL, "verification": "configuration_only"}
+    settings = {field: os.environ.get(name, "").strip() for field, name in
+                (("base_url", "VERIFY_LM_BASE_URL"), ("api_key", "VERIFY_LM_API_KEY"))}
+    gateway = {field + "_configured": bool(value and not value.startswith("<")) for field, value in settings.items()}
+    gateway.update(protocol=pi.PI_GATEWAY_PROTOCOL, verification="configuration_only")
     actual = None
     if gateway["base_url_configured"]:
         try:
-            url, host = pi.gateway_endpoint(base)
-            gateway["host"] = host
+            url, gateway["host"] = pi.gateway_endpoint(settings["base_url"])
             actual = pi.endpoint_digest(url)
         except CliError as error:
             gateway["error_code"] = error.code
@@ -406,35 +371,28 @@ def _gateway_status(expected_endpoint=None):
 
 
 def _local_pi_target(config):
-    model = config["model"]
-    harness = config["harness"]
-    return {"model_id": model.get("snapshot"), "provider": model.get("provider"),
-            "adapter": harness.get("adapter"), "gateway": _gateway_status(harness.get("pi_gateway_digest"))}
+    return {"model_id": config["model"].get("snapshot"), "provider": config["model"].get("provider"),
+            "adapter": config["harness"].get("adapter"),
+            "gateway": _gateway_status(config["harness"].get("pi_gateway_digest"))}
 
 
 def command_init_agent(args):
-    import yaml
-
 
     model = (args.model or "").strip()
-    if not model:
-        raise CliError(2, "MODEL_ID_REQUIRED", "缺少精确模型 ID")
+    reject(not model, "缺少精确模型 ID", code="MODEL_ID_REQUIRED")
     provider = (args.provider or (model.split("/", 1)[0] if "/" in model else "")).strip()
-    if not provider:
-        raise CliError(2, "MODEL_PROVIDER_REQUIRED", "模型 ID 无供应商前缀时请用 --provider 指定模型供应商")
+    reject(not provider, "模型 ID 无供应商前缀时请用 --provider 指定模型供应商", code="MODEL_PROVIDER_REQUIRED")
     gateway = pi.gateway_endpoint(args.gateway_url) if args.gateway_url else None
-    revision = pi.pi_version()
     config = {
         "schema_version": "agent_config/v2",
         "model": {"name": (args.model_name or "").strip() or model, "provider": provider, "snapshot": model},
-        "harness": {"name": "Pi", "revision": revision, "adapter": "pi-local"},
+        "harness": {"name": "Pi", "revision": pi.pi_version(), "adapter": "pi-local"},
     }
     if gateway:
         config["harness"]["pi_gateway_digest"] = pi.endpoint_digest(gateway[0])
-    yaml_content = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)
     try:
         with args.out.open("x", encoding="utf-8") as output:
-            output.write(yaml_content)
+            yaml.safe_dump(config, output, allow_unicode=True, sort_keys=False)
     except FileExistsError:
         raise CliError(5, "DESTINATION_EXISTS", "AgentConfig 已存在，请为 --out 指定一个新文件",
                        details={"path": str(args.out)}) from None
@@ -445,26 +403,20 @@ def command_init_agent(args):
 
 
 def _reject_credentials(config):
-    if isinstance(config, list):
-        for value in config:
-            _reject_credentials(value)
     if isinstance(config, dict):
-        for key, value in config.items():
-            if not isinstance(key, str):
-                raise CliError(2, "INVALID_AGENT_CONFIG", "AgentConfig 键必须是字符串")
+        for key in config:
+            reject(not isinstance(key, str), "AgentConfig 键必须是字符串", code="INVALID_AGENT_CONFIG")
             if key.lower().replace("-", "_") in {"api_key", "token", "password", "secret", "authorization", "cookie"}:
                 raise CliError(2, "CONFIG_CONTAINS_CREDENTIAL", "AgentConfig 不接受内联凭据，请使用凭据引用")
+        config = list(config.values())
+    if isinstance(config, list):
+        for value in config:
             _reject_credentials(value)
 
 
 def _filters(raw):
-    if not raw:
-        return {}
-    if raw.lstrip().startswith("{"):
-        value = json.loads(raw)
-        if not isinstance(value, dict):
-            raise CliError(2, "INVALID_FILTER", "filter 应为 JSON 对象")
-        return value
+    if not raw or raw.lstrip().startswith("{"):
+        return json.loads(raw or "{}")
     pairs = [term.partition("=") for term in raw.split(",")]
     if any(not separator or not key.strip() or not value.strip() for key, separator, value in pairs):
         raise CliError(2, "INVALID_FILTER", "filter 使用 JSON 对象或 key=value")
@@ -473,31 +425,24 @@ def _filters(raw):
 
 def _plan_body(api, args, mode, config=None):
     profile = args.profile or "smoke"
-    if profile == "certified" and (mode != "managed" or args.filter):
-        raise CliError(2, "INVALID_CERTIFIED_PLAN", "certified 需要 --remote，且不能使用自选过滤条件")
-    if args.baseline and (profile != "regression" or mode != "managed"):
-        raise CliError(2, "INVALID_REGRESSION_BASELINE", "--baseline 需要 --profile regression --remote")
-    if config is None:
-        config = _agent_config(args.config)
-    filters = _filters(args.filter)
-    dataset = _dataset(api, args.dataset)
-    _dataset_path(dataset)
-    body = {"dataset": dataset, "profile": profile, "execution_mode": mode, "agent_config": config, "filters": filters}
-    if args.baseline:
-        body["baseline_evaluation_id"] = args.baseline
-    if getattr(args, "repeat", None) is not None:
-        body["repeat_count"] = args.repeat
-    if getattr(args, "seed", None) is not None:
-        body["seed"] = args.seed
+    reject(profile == "certified" and (mode != "managed" or args.filter),
+           "certified 需要 --remote，且不能使用自选过滤条件", code="INVALID_CERTIFIED_PLAN")
+    reject(args.baseline and (profile != "regression" or mode != "managed"),
+           "--baseline 需要 --profile regression --remote", code="INVALID_REGRESSION_BASELINE")
+    config = _agent_config(args.config) if config is None else config
+    body = {"dataset": _dataset(api, args.dataset), "profile": profile, "execution_mode": mode,
+            "agent_config": config, "filters": _filters(args.filter)}
+    body.update({field: value for field, value in (
+        ("baseline_evaluation_id", args.baseline or None), ("repeat_count", getattr(args, "repeat", None)),
+        ("seed", getattr(args, "seed", None)),
+    ) if value is not None})
     return body
 
 
 def _create_plan(api, args, mode, dry_run, config=None):
     body = _plan_body(api, args, mode, config)
     key = f"{args.idempotency_key}:plan" if args.idempotency_key and not dry_run else None
-    if dry_run:
-        body["dry_run"] = True
-    result = api.post("/evaluations/plan", body, key=key)
+    result = api.post("/evaluations/plan", {**body, **({"dry_run": True} if dry_run else {})}, key=key)
     if "repeat_count" in body and result.get("repeat_count") != body["repeat_count"]:
         raise CliError(7, "REPEAT_NOT_CONFIRMED", "服务未确认指定的重复次数，请检查服务是否已更新")
     if "seed" in body:
@@ -511,120 +456,87 @@ def _create_plan(api, args, mode, dry_run, config=None):
             result.pop("tasks", None)
         if mode == "local" and body["agent_config"]["harness"].get("adapter") == "pi-local":
             result["evaluation_target"] = _local_pi_target(body["agent_config"])
-    for field in ("dataset", "profile"):
-        result.setdefault(field, body[field])
-    return result
-
-
-def command_plan(args):
-    return _create_plan(cli_api(args), args, args.execution_mode or "local", args.dry_run)
+    return {"dataset": body["dataset"], "profile": body["profile"], **result}
 
 
 def command_eval(args):
-    if args.repeat is not None and args.repeat > 20:
-        raise CliError(2, "INVALID_ARGUMENT", "--repeat 最大为 20")
-    if args.seed is not None and not 0 <= args.seed <= 2**31 - 20:
-        raise CliError(2, "INVALID_ARGUMENT", "--seed 超出支持范围")
-    if args.timeout is not None and not args.execute:
-        raise CliError(2, "INVALID_ARGUMENT", "--timeout 用于执行后的等待")
-    if args.tasks and (args.execute or args.bundle or args.plan_file):
-        raise CliError(2, "INVALID_ARGUMENT", "--tasks 用于计划预览")
+    reject(args.repeat is not None and args.repeat > 20, "--repeat 最大为 20")
+    reject(args.seed is not None and not 0 <= args.seed <= 2**31 - 20, "--seed 超出支持范围")
+    reject(args.timeout is not None and not args.execute, "--timeout 用于执行后的等待")
+    reject(args.tasks and (args.execute or args.bundle or args.plan_file), "--tasks 用于计划预览")
     args.timeout = args.timeout or 180
     args.wait = args.execute
     if args.bundle:
-        if (args.config or args.dataset or args.profile or args.filter or args.baseline or args.out_dir
-                or args.repeat is not None or args.seed is not None):
-            raise CliError(2, "INVALID_ARGUMENT", "证据束已绑定评测配置，请只指定 --bundle 及是否执行提交")
-        _, _, report = validate_bundle(args.bundle)
-        data = {**report, "bundle": str(args.bundle), "valid": True}
-        if not args.execute:
-            return data
-        return {**data, **_submit(cli_api(args), args.bundle, report["plan_id"], args)}
+        configured = args.config or args.dataset or args.profile or args.filter or args.baseline or args.out_dir
+        reject(configured or args.repeat is not None or args.seed is not None,
+                        "证据束已绑定评测配置，请只指定 --bundle 及是否执行提交")
+        data = {"bundle": str(args.bundle), **_local_validation(args.bundle)}
+        if args.execute:
+            data.update(_submit(cli_api(args), args.bundle, data["plan_id"], args))
+        return data
 
     args.config = args.config or Path("agent.yaml")
     mode = "managed" if args.remote else "local"
-    if args.out_dir and (not args.execute or args.remote):
-        raise CliError(2, "INVALID_ARGUMENT", "--out-dir 用于实际本地执行")
+    reject(args.out_dir and (not args.execute or args.remote), "--out-dir 用于实际本地执行")
     if args.plan_file:
-        if args.execute:
-            raise CliError(2, "INVALID_ARGUMENT", "--plan-file 只冻结外部作答计划")
-        if args.plan_file.exists() or args.plan_file.is_symlink():
-            raise CliError(5, "DESTINATION_EXISTS", "外部计划文件已存在")
-        if not args.plan_file.parent.is_dir():
-            raise CliError(4, "FILE_NOT_FOUND", "外部计划文件的父目录不存在")
+        reject(args.execute, "--plan-file 只冻结外部作答计划")
+        reject(os.path.lexists(args.plan_file), "外部计划文件已存在", code="DESTINATION_EXISTS", exit_code=5)
+        reject(not args.plan_file.parent.is_dir(), "外部计划文件的父目录不存在", code="FILE_NOT_FOUND", exit_code=4)
         plan = _create_plan(cli_api(args), args, "external", dry_run=False)
-        with args.plan_file.open("xb") as target:
-            target.write(json_bytes(plan) + b"\n")
-        return {**_plan_context(plan), "plan_id": plan.get("plan_id"), "plan_file": str(args.plan_file)}
-    if not args.execute:
-        return _create_plan(cli_api(args), args, mode, dry_run=True)
-
-    api = cli_api(args)
-    if not args.remote:
-        return _run_local(api, args, submit=True)
-    context, created = _start_managed_run(api, args)
-    evaluation_id = created.get("evaluation_id")
-    if not isinstance(evaluation_id, str) or not evaluation_id:
-        raise CliError(7, "INVALID_RESPONSE", "服务未返回 evaluation_id")
-    return {**context, **created, **_wait_for_evaluation_score(api, evaluation_id, args.timeout,
-                                                             progress=args.progress is True)}
+        _write_jsonl(args.plan_file, plan, "外部计划文件已存在")
+        return {**_fields(plan, PLAN_CONTEXT_FIELDS), "plan_id": plan.get("plan_id"), "plan_file": str(args.plan_file)}
+    return _execute_plan(cli_api(args), args, mode, dry_run=not args.execute, submit=True, wait_for_score=True)
 
 
-def _plan_context(plan):
-    return {field: plan[field] for field in PLAN_CONTEXT_FIELDS if field in plan}
+def _write_jsonl(path, value, exists_message):
+    try:
+        with path.open("xb") as target:
+            target.write(json_bytes(value) + b"\n")
+    except FileExistsError:
+        raise CliError(5, "DESTINATION_EXISTS", exists_message) from None
+
+
+def _fields(data, names):
+    return {field: data[field] for field in names if field in data}
 
 
 def command_run(args):
-    if args.plan and (args.config or args.dataset or args.profile or args.filter or args.baseline):
-        raise CliError(2, "INVALID_ARGUMENT", "--plan 已绑定配置、数据集、Profile 和基线")
-    if args.plan and args.dry_run:
-        raise CliError(2, "INVALID_ARGUMENT", "已有计划无需预览，请使用 plan --dry-run 查看新计划")
-    if args.wait and args.dry_run:
-        raise CliError(2, "INVALID_ARGUMENT", "--wait 与 --dry-run 不能同时使用")
-    if args.submit and (args.execution_mode == "managed" or args.dry_run):
-        raise CliError(2, "INVALID_ARGUMENT", "--submit 用于实际本地执行")
-    if not args.plan and args.config is None:
-        raise CliError(2, "CONFIG_REQUIRED", "请提供 --plan 或 -c AgentConfig")
+    if args.command == "plan":
+        return _create_plan(cli_api(args), args, args.execution_mode or "local", args.dry_run)
+    reject(args.plan and (args.config or args.dataset or args.profile or args.filter or args.baseline), "--plan 已绑定配置、数据集、Profile 和基线")
+    reject(args.plan and args.dry_run, "已有计划无需预览，请使用 plan --dry-run 查看新计划")
+    reject(args.wait and args.dry_run, "--wait 与 --dry-run 不能同时使用")
+    reject(args.submit and (args.execution_mode == "managed" or args.dry_run), "--submit 用于实际本地执行")
+    reject(not (args.plan or args.config), "请提供 --plan 或 -c AgentConfig", code="CONFIG_REQUIRED")
     mode = args.execution_mode or "local"
-    api = cli_api(args)
-    if args.dry_run:
+    if not args.dry_run:
+        reject(mode != "local" and args.out_dir, "--out-dir 用于本地执行")
+        reject(mode == "local" and args.wait and not args.submit, "本地执行的 --wait 需要 --submit")
+    return _execute_plan(cli_api(args), args, mode, dry_run=args.dry_run, submit=args.submit, plan_id=args.plan)
+
+
+def _execute_plan(api, args, mode, *, dry_run, submit, plan_id=None, wait_for_score=False):
+    if dry_run:
         return _create_plan(api, args, mode, dry_run=True)
     if mode == "local":
-        if args.wait and not args.submit:
-            raise CliError(2, "INVALID_ARGUMENT", "本地执行的 --wait 需要 --submit")
-        if args.plan:
-            raise CliError(2, "INVALID_LOCAL_RUN", "本地运行需要 -c AgentConfig 和公开 Profile")
-        return _run_local(api, args, submit=args.submit)
-    if args.out_dir:
-        raise CliError(2, "INVALID_ARGUMENT", "--out-dir 用于本地执行")
-    context, created = _start_managed_run(api, args, args.plan)
-    if not args.wait:
-        return {**context, **created}
-    evaluation = created.get("evaluation_id")
-    if not isinstance(evaluation, str) or not evaluation:
-        raise CliError(7, "INVALID_RESPONSE", "服务未返回 evaluation_id")
-    return {**context, **_wait(api, evaluation, created, args.timeout, progress=args.progress is True)}
-
-
-def _start_managed_run(api, args, plan_id=None):
-    context = {}
-    if not plan_id:
-        plan = _create_plan(api, args, "managed", dry_run=False)
-        context = _plan_context(plan)
-        plan_id = plan.get("plan_id")
-        if not isinstance(plan_id, str) or not plan_id:
-            raise CliError(7, "INVALID_RESPONSE", "服务未返回 plan_id")
-    created = api.post("/evaluations", {"plan_id": plan_id}, key=args.idempotency_key)
-    return context, created
+        reject(plan_id, "本地运行需要 -c AgentConfig 和公开 Profile", code="INVALID_LOCAL_RUN")
+        return _run_local(api, args, submit=submit)
+    plan = {"plan_id": plan_id} if plan_id else _create_plan(api, args, "managed", dry_run=False)
+    created = api.post("/evaluations", {"plan_id": _response_id(plan, "plan_id")}, key=args.idempotency_key)
+    result = {**_fields(plan, PLAN_CONTEXT_FIELDS), **created}
+    if args.wait:
+        evaluation = _response_id(created, "evaluation_id")
+        final = (_read_result(api, evaluation, timeout=args.timeout, progress=args.progress is True, managed=True)
+                 if wait_for_score else _wait(api, evaluation, created, args.timeout, progress=args.progress is True))
+        result.update(final)
+    return result
 
 
 def _run_local(api, args, *, submit):
-    if args.profile == "certified":
-        raise CliError(2, "INVALID_LOCAL_RUN", "本地运行需要 -c AgentConfig 和公开 Profile")
+    reject(args.profile == "certified", "本地运行需要 -c AgentConfig 和公开 Profile", code="INVALID_LOCAL_RUN")
     config = _agent_config(args.config)
     adapter = config["harness"].get("adapter")
-    if not isinstance(adapter, str) or not adapter:
-        raise CliError(2, "ADAPTER_REQUIRED", "本地执行需要配置 harness.adapter")
+    reject(not _has_text(adapter), "本地执行需要配置 harness.adapter", code="ADAPTER_REQUIRED")
     if adapter == "pi-local" and _local_pi_target(config)["gateway"].get("endpoint_matches_config") is False:
         raise CliError(5, "MODEL_GATEWAY_MISMATCH", "运行环境的网关与 AgentConfig 中确认的地址不一致")
     registered = list(entry_points(group="kb_bench.runners", name=adapter))
@@ -636,19 +548,16 @@ def _run_local(api, args, *, submit):
     except ImportError:
         raise CliError(5, "LOCAL_RUNNER_UNAVAILABLE", "本地 runner 无法导入",
                        details={"adapter": adapter}) from None
-    if not callable(runner):
-        raise CliError(5, "INVALID_LOCAL_RUNNER", "runner 入口必须可调用")
-    if args.out_dir and (args.out_dir.exists() or args.out_dir.is_symlink()):
-        raise CliError(5, "DESTINATION_EXISTS", "证据束输出目录已存在")
-
+    reject(not callable(runner), "runner 入口必须可调用", code="INVALID_LOCAL_RUNNER", exit_code=5)
+    exists_message = "证据束输出目录已存在"
+    reject(args.out_dir and os.path.lexists(args.out_dir), exists_message, code="DESTINATION_EXISTS", exit_code=5)
     plan = _create_plan(api, args, "local", dry_run=False, config=config)
-    plan_id = plan.get("plan_id")
-    digest = plan.get("dataset_digest")
-    if not isinstance(plan_id, str) or not plan_id or not isinstance(digest, str):
-        raise CliError(7, "INVALID_RESPONSE", "本地运行需要服务返回 plan_id 和 dataset_digest")
+    plan_id, digest = plan.get("plan_id"), plan.get("dataset_digest")
+    reject(not (_has_text(plan_id) and isinstance(digest, str)),
+           "本地运行需要服务返回 plan_id 和 dataset_digest", code="INVALID_RESPONSE", exit_code=7)
     destination = args.out_dir or Path("outputs") / segment(plan_id)
-    if destination.exists() or destination.is_symlink():
-        raise CliError(5, "DESTINATION_EXISTS", "证据束输出目录已存在", details={"plan_id": plan_id})
+    reject(os.path.lexists(destination), exists_message,
+           code="DESTINATION_EXISTS", exit_code=5, details={"plan_id": plan_id})
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as directory:
         bundle = Path(directory) / "bundle"
@@ -657,45 +566,40 @@ def _run_local(api, args, *, submit):
         redaction_token = trace_redaction_secrets.set(trace_secrets(args.token))
         started = time.monotonic()
         try:
-            with (open(os.devnull, "w") if args.progress is False else nullcontext(sys.stderr)) as diagnostics:
-                with redirect_stdout(diagnostics), redirect_stderr(diagnostics):
-                    runner(plan, bundle)
+            output = open(os.devnull, "w") if args.progress is False else nullcontext(sys.stderr)
+            with output as diagnostics, redirect_stdout(diagnostics), redirect_stderr(diagnostics):
+                runner(plan, bundle)
         except CliError:
             raise
         except Exception as error:
+            details = {"plan_id": plan_id}
             if getattr(error, "winerror", None) == 4551:
-                raise CliError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了本地 runner",
-                               details={"plan_id": plan_id}) from None
-            raise CliError(8, "LOCAL_RUN_FAILED", "本地 runner 执行失败",
-                           details={"plan_id": plan_id, "error_type": type(error).__name__}) from None
+                raise CliError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了本地 runner", details=details) from None
+            details["error_type"] = type(error).__name__
+            raise CliError(8, "LOCAL_RUN_FAILED", "本地 runner 执行失败", details=details) from None
         finally:
             trace_redaction_secrets.reset(redaction_token)
             show_progress.reset(progress_token)
         duration_ms = round((time.monotonic() - started) * 1000)
         _, manifest, report = validate_bundle(bundle, plan_id)
-        if report["dataset_digest"] != digest:
-            raise CliError(5, "DATASET_DIGEST_MISMATCH", "证据束与冻结数据集摘要不符")
+        reject(report["dataset_digest"] != digest, "证据束与冻结数据集摘要不符", code="DATASET_DIGEST_MISMATCH", exit_code=5)
         expected = plan.get("expected_trials")
-        if type(expected) is int and expected != report["trials"]:
-            raise CliError(5, "TRIAL_COUNT_MISMATCH", "本地证据束的 Trial 总数与计划不符")
+        reject(type(expected) is int and expected != report["trials"],
+               "本地证据束的 Trial 总数与计划不符", code="TRIAL_COUNT_MISMATCH", exit_code=5)
         if any(manifest.get(field) != plan.get(field) for field in BUNDLE_CONTEXT_FIELDS):
             write_bundle_manifest(bundle, plan_id, digest, [item["path"] for item in manifest["files"]], plan=plan)
             _, _, report = validate_bundle(bundle, plan_id)
         bundle.rename(destination)
-    result = {**report, **_plan_context(plan), "bundle": str(destination), "duration_ms": duration_ms}
+    result = {**report, **_fields(plan, PLAN_CONTEXT_FIELDS), "bundle": str(destination), "duration_ms": duration_ms}
     if not submit:
         return result
     try:
-        submitted = _submit(api, destination, plan_id, args)
+        return {**result, **_submit(api, destination, plan_id, args)}
     except CliError as error:
-        details = {"plan_id": plan_id, "bundle": str(destination)}
-        if isinstance(error.details, dict):
-            details.update(error.details)
-        elif error.details is not None:
-            details["response"] = error.details
-        error.details = details
+        details = error.details if isinstance(error.details, dict) else {"response": error.details}
+        error.details = {"plan_id": plan_id, "bundle": str(destination),
+                         **(details if error.details is not None else {})}
         raise
-    return {**result, **submitted}
 
 
 def _wait(api, evaluation, result, timeout, *, progress=False):
@@ -709,9 +613,7 @@ def _wait_for_status(api, path, result, timeout, identity, *, completed, failed_
     failed = {"failed", "cancelled"}
     last_status = None
     while True:
-        status = result.get(status_field)
-        if status_field != "status" and result.get("status") in failed:
-            status = result["status"]
+        status = result["status"] if result.get("status") in failed else result.get(status_field)
         if progress and status and status != last_status:
             print(f"{label}状态 {status}", file=sys.stderr, flush=True)
             last_status = status
@@ -728,192 +630,141 @@ def _wait_for_status(api, path, result, timeout, identity, *, completed, failed_
             result = api.get(path, timeout=min(api.timeout, remaining))
         except CliError as error:
             if not error.retryable:
-                raise CliError(error.exit_code, error.code, str(error),
-                               details={**identity, "response": error.details}) from None
-            if isinstance(error.details, dict):
-                retry_after = error.details.get("retry_after_seconds")
-                if type(retry_after) is int and retry_after > 0:
-                    delay = retry_after
+                error.details = {**identity, "response": error.details}
+                raise
+            retry_after = error.details.get("retry_after_seconds") if isinstance(error.details, dict) else None
+            delay = retry_after if type(retry_after) is int and retry_after > 0 else 1
             if progress:
                 print(f"{label}查询将重试，间隔 {delay}s", file=sys.stderr, flush=True)
         if result.get(status_field) != completed and result.get(status_field) not in failed and result.get("status") not in failed:
             time.sleep(max(0, min(delay, deadline - time.monotonic())))
 
 
-def _wait_for_evaluation_score(api, evaluation_id, timeout, *, progress=False, failed_only=False):
-    path = query(_evaluation_path(evaluation_id) + "/results", failed_only="true" if failed_only else None)
-    return _wait_for_status(api, path, {}, timeout, {"evaluation_id": evaluation_id}, completed="scored",
-                            failed_code="EVALUATION_FAILED", label="托管评分", progress=progress,
-                            status_field="scoring_status")
+def _read_result(api, identity, *, timeout=None, progress=False, initial=None, managed=False, failed_only=False):
+    path = (query(_evaluation_path(identity) + "/results", failed_only="true" if failed_only else None)
+            if managed else "/submissions/" + segment(identity))
+    if timeout is None:
+        return api.get(path)
+    field, label, code = ("scoring_status", "托管评分", "EVALUATION_FAILED") if managed else ("status", "评分", "SCORING_FAILED")
+    return _wait_for_status(api, path, initial or {}, timeout, {"evaluation_id" if managed else "submission_id": identity},
+                            completed="scored", failed_code=code, label=label, progress=progress, status_field=field)
 
 
-def command_status(args):
+def command_legacy_query(args):
     api = cli_api(args)
-    path = _evaluation_path(args.evaluation)
-    if args.wait:
-        return _wait(api, args.evaluation, {}, args.timeout)
-    return api.get(path)
+    if args.command == "report":
+        return _submission_report(args, _read_result(api, args.submission_id))
+    if args.command == "results":
+        return _read_result(api, args.evaluation, managed=True, failed_only=args.failed_only)
+    if args.command == "trace":
+        return _read_trace(api, args.evaluation, args.task, args.repeat_index)
+    return (_wait(api, args.evaluation, {}, args.timeout) if args.wait
+            else api.get(_evaluation_path(args.evaluation)))
 
 
-def command_results(args):
-    path = _evaluation_path(args.evaluation) + "/results"
-    return cli_api(args).get(query(path, failed_only="true" if args.failed_only else None))
-
-
-def command_trace(args):
-    api = cli_api(args)
-    path = _evaluation_path(args.evaluation) + "/trials"
-    cursor = None
-    visited = set()
-    matches = []
-    while True:
-        page = api.get(query(path, task_id=args.task, repeat_index=args.repeat_index, cursor=cursor, limit=50))
-        for item in _items(page):
-            if item.get("task_id") == args.task and (args.repeat_index is None or item.get("repeat_index") == args.repeat_index):
-                matches.append(item)
-        if len(matches) > 1:
-            raise CliError(5, "AMBIGUOUS_TRIAL", "指定 --repeat-index 以定位唯一 Trial")
-        cursor = page.get("next_cursor")
-        if not cursor:
-            break
-        if not isinstance(cursor, str) or cursor in visited:
-            raise CliError(7, "INVALID_RESPONSE", "服务返回无效分页游标")
-        visited.add(cursor)
-    if not matches:
-        raise CliError(4, "TRIAL_NOT_FOUND", "未找到可访问的 Trial")
-    trial = matches[0].get("trial_id")
-    if not isinstance(trial, str) or not trial:
-        raise CliError(7, "INVALID_RESPONSE", "服务未返回有效 trial_id")
-    return api.get("/trials/" + segment(trial) + "/trace")
+def _read_trace(api, evaluation, task, repeat_index):
+    found = None
+    for item in _paged_items(api, _evaluation_path(evaluation) + "/trials", task_id=task, repeat_index=repeat_index):
+        if item.get("task_id") == task and repeat_index in (None, item.get("repeat_index")):
+            reject(found is not None, "指定 --repeat-index 以定位唯一 Trial", code="AMBIGUOUS_TRIAL", exit_code=5)
+            found = item
+    reject(found is None, "未找到可访问的 Trial", code="TRIAL_NOT_FOUND", exit_code=4)
+    return api.get(f"/trials/{segment(_response_id(found, 'trial_id'))}/trace")
 
 
 def command_compare(args):
     base, candidate = (args.base, args.candidate) if args.candidate else (None, args.base)
     result = cli_api(args).get(query("/evaluations/compare", base=base, candidate=candidate,
                                      cursor=args.cursor, limit=args.limit))
-    if not args.fail_on_regression:
-        return result
     gate = result.get("regression_gate")
-    if gate is not None:
-        if gate.get("status") == "passed":
-            return result
+    if args.fail_on_regression:
+        if gate is None:
+            delta = result.get("paired_delta")
+            reject(type(delta) not in (float, int) or result.get("comparable") is False,
+                   "没有可用于门禁的配对差值", code="INCOMPARABLE_EVALUATIONS", exit_code=5)
+            gate = {"status": "failed" if delta < 0 else "passed"}
         if gate.get("status") == "failed":
-            raise CliError(9, "REGRESSION_GATE_FAILED", "配对分数低于冻结门禁阈值", details=result)
-        raise CliError(5, gate.get("reason_code") or "REGRESSION_GATE_UNAVAILABLE", "无法按冻结条件判定回归门禁",
-                       details=result)
-    delta = result.get("paired_delta")
-    if type(delta) not in (float, int) or result.get("comparable") is False:
-        raise CliError(5, "INCOMPARABLE_EVALUATIONS", "没有可用于门禁的配对差值")
-    if delta < 0:
-        raise CliError(9, "REGRESSION_GATE_FAILED", "配对分数下降", details=result)
+            raise CliError(9, "REGRESSION_GATE_FAILED",
+                           "配对分数低于冻结门禁阈值" if result.get("regression_gate") is not None else "配对分数下降", details=result)
+        if gate.get("status") != "passed":
+            raise CliError(5, gate.get("reason_code") or "REGRESSION_GATE_UNAVAILABLE",
+                           "无法按冻结条件判定回归门禁", details=result)
     return result
 
 
 def command_leaderboard(args):
     api = cli_api(args)
-    if args.top and args.top > 200:
-        raise CliError(2, "INVALID_ARGUMENT", "--top 最大为 200")
-    if args.top and args.cursor and args.board:
-        raise CliError(2, "INVALID_ARGUMENT", "--top 从榜首读取，请省略 --cursor")
+    reject(args.top and args.top > 200, "--top 最大为 200")
+    reject(args.top and args.cursor and args.board, "--top 从榜首读取，请省略 --cursor")
     cost = args.max_total_cost
     currency = args.cost_currency.upper() if args.cost_currency else None
     if ((cost is not None and (not math.isfinite(cost) or cost < 0 or currency is None))
             or (currency is not None and (len(currency) != 3 or not currency.isascii() or not currency.isalpha()))):
         raise CliError(2, "INVALID_ARGUMENT", "费用筛选需要有效的三字母币种和非负上限")
-    if args.max_p95_ms is not None and args.max_p95_ms < 0:
-        raise CliError(2, "INVALID_ARGUMENT", "延迟上限必须为非负整数")
+    reject(args.max_p95_ms is not None and args.max_p95_ms < 0, "延迟上限必须为非负整数")
+    def entries(board, cursor=None):
+        return api.get(query(f"/leaderboards/{segment(board)}/entries", limit=args.top or args.limit, cursor=cursor,
+                             verified_only="true" if args.verified_only else None, max_p95_ms=args.max_p95_ms,
+                             cost_currency=currency, max_total_cost=cost))
+
     if args.board:
-        if args.dataset or args.profile:
-            raise CliError(2, "INVALID_ARGUMENT", "--board 已定位榜单组")
-        board_id = args.board
-    else:
-        if (args.verified_only and not args.top) or args.max_p95_ms is not None or currency:
-            raise CliError(2, "INVALID_ARGUMENT", "筛选条目需要先用 --board 指定榜单组")
-        if not args.dataset or not args.profile:
-            raise CliError(2, "INVALID_ARGUMENT", "请用 --dataset 与 --profile 发现榜单组")
-        dataset = _dataset(api, args.dataset)
-        _dataset_path(dataset)
-        groups = api.get(query("/leaderboards", dataset=dataset, profile=args.profile, limit=args.limit, cursor=args.cursor))
-        if not args.top:
-            return groups
-        items = _items(groups)
-        if not items:
-            return {"items": [], "next_cursor": None}
-        if len(items) != 1 or groups.get("next_cursor") or args.cursor:
-            ranked = []
-            for group in items:
-                board = group.get("board_id")
-                entries = api.get(query("/leaderboards/" + segment(board) + "/entries", limit=args.top,
-                                        verified_only="true" if args.verified_only else None))
-                ranked.append({**group, "entries": _items(entries)})
-            return {**groups, "items": ranked, "top_per_group": args.top}
-        board_id = items[0].get("board_id")
-    return api.get(query("/leaderboards/" + segment(board_id) + "/entries",
-                         limit=args.top or args.limit, cursor=args.cursor, verified_only="true" if args.verified_only else None,
-                         max_p95_ms=args.max_p95_ms, cost_currency=currency, max_total_cost=cost))
+        reject(args.dataset or args.profile, "--board 已定位榜单组")
+        return entries(args.board, args.cursor)
+    reject((args.verified_only and not args.top) or args.max_p95_ms is not None or currency, "筛选条目需要先用 --board 指定榜单组")
+    reject(not args.dataset or not args.profile, "请用 --dataset 与 --profile 发现榜单组")
+    groups = api.get(query("/leaderboards", dataset=_dataset(api, args.dataset), profile=args.profile,
+                           limit=args.limit, cursor=args.cursor))
+    if not args.top:
+        return groups
+    items = _items(groups)
+    if not items:
+        return {"items": [], "next_cursor": None}
+    if len(items) == 1 and not (groups.get("next_cursor") or args.cursor):
+        return entries(items[0].get("board_id"))
+    ranked = [{**group, "entries": _items(entries(group.get("board_id")))} for group in items]
+    return {**groups, "items": ranked, "top_per_group": args.top}
 
 
 def command_validate(args):
-    if args.report:
-        if args.server or args.dataset:
-            raise CliError(2, "INVALID_ARGUMENT", "--report 查看本地证据束")
-        return _local_validation(args)
-    if not args.plan:
-        if args.server:
-            raise CliError(2, "PLAN_REQUIRED", "--server 需要 --plan")
-        report = validate_results(args.results, spec=args.dataset)
-        if not report["valid"]:
-            raise CliError(2, "INVALID_METRICS", "指标校验失败", details=report)
-        return report
-    if args.dataset:
-        raise CliError(2, "INVALID_ARGUMENT", "证据束的评测集由 --plan 确定")
-    if args.server:
-        return upload_bundle(cli_api(args), Path(args.results), args.plan, validation_only=True)
-    return _local_validation(args)
+    reject(args.report and (args.server or args.dataset), "--report 查看本地证据束")
+    reject(args.server and not args.plan, "--server 需要 --plan", code="PLAN_REQUIRED")
+    if args.report or args.plan:
+        reject(args.dataset, "证据束的评测集由 --plan 确定")
+        bundle = Path(args.results)
+        return (upload_bundle(cli_api(args), bundle, args.plan, validation_only=True)
+                if args.server else _local_validation(bundle, args.plan))
+    report = validate_results(args.results, spec=args.dataset)
+    reject(not report["valid"], "指标校验失败", code="INVALID_METRICS", details=report)
+    return report
 
 
 def command_bundle(args):
     if args.trace_template is not None:
-        if args.results or args.bundle_dir or args.plan or args.out_dir or args.traces:
-            raise CliError(2, "INVALID_ARGUMENT", "--trace-template FILE 单独使用")
+        reject(args.results or args.bundle_dir or args.plan or args.out_dir or args.traces, "--trace-template FILE 单独使用")
         if __package__.startswith('src.'):
             from src.kb_core.trace_protocol import trace_template
         else:
             from kb_core.trace_protocol import trace_template
-        try:
-            with args.trace_template.open("xb") as target:
-                target.write(json_bytes(trace_template()) + b"\n")
-        except FileExistsError:
-            raise CliError(5, "DESTINATION_EXISTS", "Trace 模板文件已存在") from None
+        _write_jsonl(args.trace_template, trace_template(), "Trace 模板文件已存在")
         return {"trace_template": str(args.trace_template), "schema_version": "kb-client-trace/1"}
     if args.results == "report" and args.bundle_dir is not None:
         print("kb-bench bundle report 已并入 eval --bundle DIR。旧入口仅保留一个发布周期。", file=sys.stderr)
-        if args.plan or args.out_dir or args.traces:
-            raise CliError(2, "INVALID_ARGUMENT", "用 bundle report BUNDLE 直接检查已有证据目录")
-        _, _, summary = validate_bundle(args.bundle_dir)
-        if args.json:
-            return {"bundle": str(args.bundle_dir), **summary}
-        failed = summary["failed_tasks"]
-        lines = [f"证据束 {args.bundle_dir}", f"计划 {summary['plan_id']}",
-                 f"执行完成 {summary['trials'] - len(failed)}/{summary['trials']} · 失败 {len(failed)}"]
-        lines.extend(f"- {item['task_id']} · 第 {item['repeat_index']} 轮 · {item['status']}" for item in failed)
-        return "\n".join(lines)
-    if args.bundle_dir is not None or not args.results or not args.plan or not args.out_dir:
-        raise CliError(2, "INVALID_ARGUMENT", "用 bundle RESULTS --plan PLAN_FILE --out-dir DIR 生成证据目录")
+        reject(args.plan or args.out_dir or args.traces, "用 bundle report BUNDLE 直接检查已有证据目录")
+        return {"bundle": str(args.bundle_dir), **validate_bundle(args.bundle_dir)[2]}
+    reject(args.bundle_dir is not None or not (args.results and args.plan and args.out_dir),
+           "用 bundle RESULTS --plan PLAN_FILE --out-dir DIR 生成证据目录")
     return prepare_bundle(Path(args.results), args.plan, args.out_dir, trace_path=args.traces,
                           secrets=trace_secrets(args.token))
 
 
-def _local_validation(args):
-    _, _, summary = validate_bundle(Path(args.results), args.plan)
-    return {"valid": True, **summary}
+def _local_validation(path, plan_id=None):
+    return {"valid": True, **validate_bundle(path, plan_id)[2]}
 
 
 def command_submit(args):
     if args.dry_run:
-        if args.wait:
-            raise CliError(2, "INVALID_ARGUMENT", "--dry-run 与 --wait 不能同时使用")
-        return {**_local_validation(args), "dry_run": True}
+        reject(args.wait, "--dry-run 与 --wait 不能同时使用")
+        return {**_local_validation(Path(args.results), args.plan), "dry_run": True}
     return _submit(cli_api(args), Path(args.results), args.plan, args)
 
 
@@ -921,43 +772,31 @@ def _submit(api, bundle, plan_id, args):
     created = upload_bundle(api, bundle, plan_id, validation_only=False, key=args.idempotency_key)
     if not args.wait:
         return created
-    submission = created.get("submission_id")
-    if not isinstance(submission, str) or not submission:
-        raise CliError(7, "INVALID_RESPONSE", "服务未返回 submission_id")
-    path = "/submissions/" + segment(submission)
+    submission = _response_id(created, "submission_id")
     initial = created if created.get("summary") or created.get("status") != "scored" else {}
-    final = _wait_for_status(api, path, initial, args.timeout, {"submission_id": submission},
-                             completed="scored", failed_code="SCORING_FAILED", label="评分",
-                             progress=args.progress is True)
-    return {**created, **final}
+    return {**created, **_read_result(api, submission, timeout=args.timeout, initial=initial,
+                                         progress=args.progress is True)}
 
 
 def command_submission(args):
     api = cli_api(args)
     identity = args.submission_id
     managed = identity.startswith("eval_")
-    if args.show_answers and args.section != "score":
-        raise CliError(2, "INVALID_ARGUMENT", "--show-answers 用于 --section score")
-    if (args.task or args.repeat_index) and args.section != "trace":
-        raise CliError(2, "INVALID_ARGUMENT", "--task 和 --repeat-index 用于 --section trace")
+    reject(args.show_answers and args.section != "score", "--show-answers 用于 --section score")
+    reject((args.task or args.repeat_index) and args.section != "trace", "--task 和 --repeat-index 用于 --section trace")
     if args.section == "trace":
-        if not args.task or args.wait or args.format == "md" or args.failed_only:
-            raise CliError(2, "INVALID_ARGUMENT", "用 submission ID --section trace --task TASK 查询轨迹")
-        args.evaluation = identity if managed else api.get("/submissions/" + segment(identity)).get("evaluation_id")
-        if not args.evaluation:
-            raise CliError(4, "TRACE_UNAVAILABLE", "该提交没有托管轨迹引用，可在管理员面板查看已导出的 MLflow 轨迹")
-        return command_trace(args)
-    if args.failed_only and not managed:
-        raise CliError(2, "INVALID_ARGUMENT", "--failed-only 需要使用托管 Evaluation ID")
-    if managed:
-        path = query(_evaluation_path(identity) + "/results", failed_only="true" if args.failed_only else None)
-        result = (_wait_for_evaluation_score(api, identity, args.timeout, failed_only=args.failed_only)
-                  if args.wait else api.get(path))
-    else:
-        result = _read_submission(api, identity, args.wait, args.timeout)
+        reject(not args.task or args.wait or args.format == "md" or args.failed_only, "用 submission ID --section trace --task TASK 查询轨迹")
+        evaluation = identity if managed else _read_result(api, identity).get("evaluation_id")
+        reject(not evaluation, "该提交没有托管轨迹引用，可在管理员面板查看已导出的 MLflow 轨迹", code="TRACE_UNAVAILABLE", exit_code=4)
+        return _read_trace(api, evaluation, args.task, args.repeat_index)
+    reject(args.failed_only and not managed, "--failed-only 需要使用托管 Evaluation ID")
+    timeout = args.timeout if args.wait else None
+    result = _read_result(api, identity, timeout=timeout, managed=managed, failed_only=args.failed_only)
     if args.section == "score":
         submission_id = result.get("submission_id") or (identity if not managed else None)
         assessment_id = result.get("assessment_set_id")
+        reject(args.show_answers and not (submission_id and assessment_id),
+               "评分完成后才可查询错题答案", code="ASSESSMENT_NOT_READY", exit_code=5)
         if submission_id and assessment_id:
             scores = api.get(query(f"/submissions/{segment(submission_id)}/assessments",
                                    assessment_set_id=assessment_id, failed_only="true",
@@ -965,41 +804,21 @@ def command_submission(args):
             if args.show_answers and scores.get("answers_included") is not True:
                 raise CliError(7, "ANSWER_REPORT_UNAVAILABLE", "当前服务未提供授权错题答案，请使用更新后的服务")
             result["wrong_tasks"] = [item for item in _items(scores) if item.get("pass") is False]
-        elif args.show_answers:
-            raise CliError(5, "ASSESSMENT_NOT_READY", "评分完成后才可查询错题答案")
-    if args.format == "md":
-        return _submission_report(args, result)
-    if args.section == "all":
-        return result
+    if args.format == "md" or args.section == "all":
+        return _submission_report(args, result) if args.format == "md" else result
     fields = {
         "status": ("status", "scoring_status", "expected_tasks", "expected_trials"),
         "score": ("status", "scoring_status", "summary", "assessment_set_id", "resources", "failed_trials",
                   "wrong_tasks", "score_source"),
         "review": ("review_status", "reviewed_set_id", "review_revision", "assessment_set_id"),
     }
-    return {key: result[key] for key in ("submission_id", "evaluation_id", "plan_id", "content_digest",
-                                        *PLAN_CONTEXT_FIELDS, *fields[args.section])
-            if key in result}
-
-
-def _read_submission(api, submission_id, wait, timeout):
-    path = "/submissions/" + segment(submission_id)
-    if wait:
-        return _wait_for_status(api, path, {}, timeout, {"submission_id": submission_id},
-                                completed="scored", failed_code="SCORING_FAILED", label="评分")
-    return api.get(path)
-
-
-def command_report(args):
-    result = cli_api(args).get("/submissions/" + segment(args.submission_id))
-    return _submission_report(args, result)
+    return _fields(result, ("submission_id", "evaluation_id", "plan_id", "content_digest",
+                            *PLAN_CONTEXT_FIELDS, *fields[args.section]))
 
 
 def _submission_report(args, result):
-    data = {field: result[field] for field in (
-        "plan_id", "status", "review_status", "assessment_set_id", "reviewed_set_id", "score_source",
-        "dataset", "dataset_digest", "profile", "agent_config_id",
-    ) if field in result}
+    data = _fields(result, ("plan_id", "status", "review_status", "assessment_set_id", "reviewed_set_id",
+                            "score_source", "dataset", "dataset_digest", "profile", "agent_config_id", "wrong_tasks"))
     identity = result.get("submission_id") or result.get("evaluation_id") or args.submission_id
     id_field = "evaluation_id" if str(identity).startswith("eval_") else "submission_id"
     data[id_field] = identity
@@ -1007,22 +826,19 @@ def _submission_report(args, result):
     coverage = summary.get("coverage") or {}
     data["score"] = {key: summary.get(key) for key in ("overall", "passed", "total")}
     data["coverage"] = {key: coverage.get(key) for key in ("submitted", "expected", "rate")}
-    if "wrong_tasks" in result:
-        data["wrong_tasks"] = result["wrong_tasks"]
     if args.format == "json":
         return data
 
     def value(item):
         return "—" if item is None else str(item).replace("\r", " ").replace("\n", " ").replace("`", "\\`")
 
-    score = data["score"]
     lines = [
         "# KB-Bench 提交报告", "",
         f"- {'执行' if id_field == 'evaluation_id' else '提交'} ID `{value(identity)}`",
         f"- 计划 ID `{value(data.get('plan_id'))}`",
         f"- 评分状态 `{value(result.get('scoring_status') or data.get('status'))}`",
         f"- 审核状态 `{value(data.get('review_status'))}`",
-        f"- 分数 {value(score['overall'])}（通过 {value(score['passed'])}/{value(score['total'])}）",
+        f"- 分数 {value(summary.get('overall'))}（通过 {value(summary.get('passed'))}/{value(summary.get('total'))}）",
         f"- 覆盖率 {value(coverage.get('submitted'))}/{value(coverage.get('expected'))}",
         f"- 评分版本 `{value(data.get('assessment_set_id'))}`",
     ]
@@ -1042,16 +858,13 @@ def command_admin_list(args):
 
 
 def command_review(args):
-    if not args.reason or not args.reason.strip():
-        raise CliError(2, "REASON_REQUIRED", "审核需要 --reason")
+    reject(not (args.reason or "").strip(), "审核需要 --reason", code="REASON_REQUIRED")
     path = "/submissions/" + segment(args.submission_id)
     api = cli_api(args)
-    assessment = args.assessment_set_id
-    revision = args.review_revision
+    assessment, revision = args.assessment_set_id, args.review_revision
     if assessment is None and revision is None:
         submission = api.get(path)
-        assessment = submission.get("assessment_set_id")
-        revision = submission.get("review_revision")
+        assessment, revision = submission.get("assessment_set_id"), submission.get("review_revision")
     if not isinstance(assessment, str) or not assessment or type(revision) is not int or revision < 0:
         raise CliError(5, "MISSING_REVIEW_REVISION", "审核需要 assessment_set_id 与 review_revision")
     body = {"decision": args.decision, "reason": args.reason, "assessment_set_id": assessment,
@@ -1064,27 +877,18 @@ def command_review(args):
 def command_doctor(args):
 
     api = cli_api(args)
-    config = None
-    config_error = None
-    if args.config.is_file():
-        try:
-            config = _agent_config(args.config)
-        except CliError as error:
-            config_error = error.code
     target = {"config": str(args.config), "mode": "managed" if args.remote or args.profile == "certified" else "local"}
-    gateway = _gateway_status()
+    config = None
+    try:
+        config = _agent_config(args.config if args.config.is_file() else None)
+    except CliError as error:
+        target["error_code"] = error.code
     if config:
-        target.update(model_id=config["model"].get("snapshot"), provider=config["model"].get("provider"),
-                      adapter=config["harness"].get("adapter"))
-        if target["mode"] == "local" and target["adapter"] == "pi-local":
-            gateway = _gateway_status(config["harness"].get("pi_gateway_digest"))
-    elif config_error:
-        target["error_code"] = config_error
-    else:
-        target["error_code"] = "CONFIG_REQUIRED"
-    gateway["model_id_configured"] = bool(target.get("model_id"))
-    if gateway["model_id_configured"]:
-        gateway["model_id"] = target["model_id"]
+        target.update(_local_pi_target(config))
+    use_config = target["mode"] == "local" and target.get("adapter") == "pi-local"
+    gateway = target.pop("gateway") if use_config else _gateway_status()
+    target.pop("gateway", None)
+    gateway.update(model_id_configured=bool(target.get("model_id")), **_fields(target, ("model_id",)))
     harness = {"name": args.harness, "available": False, "version": None}
     try:
         harness.update(available=True, version=pi.pi_version())
@@ -1094,47 +898,35 @@ def command_doctor(args):
                    "reachable": False, "evaluation_api": False, "token_valid": None,
                    "harness": harness, "gateway": gateway, "evaluation_target": target,
                    "frozen_datasets": [], "recommended_profile": None}
+    failure_field = "check_error"
     try:
         diagnostics["reachable"] = api.request("/healthz").get("ok") is True
         diagnostics["evaluation_api"] = api.evaluation_prefix + "/datasets" in api.request("/openapi.json").get("paths", {})
-    except CliError as error:
-        diagnostics["check_error"] = error.code
-    if api.token and diagnostics["evaluation_api"]:
-        try:
+        if api.token and diagnostics["evaluation_api"]:
+            failure_field = "auth_check_error"
             api.get("/datasets?limit=1")
             diagnostics["token_valid"] = True
-        except CliError as error:
-            diagnostics["auth_check_error"] = error.code
-            if error.code in {"INVALID_TOKEN", "AUTH_REQUIRED", "HTTP_401"}:
-                diagnostics["token_valid"] = False
-        else:
-            try:
-                page = api.get("/datasets?status=frozen&limit=5")
-                diagnostics["frozen_datasets"] = [
-                    {field: item[field] for field in ("dataset_id", "track", "version", "dataset_digest")
-                     if field in item} for item in _items(page)
-                ]
-                diagnostics["frozen_datasets_truncated"] = bool(page.get("next_cursor"))
-            except CliError as error:
-                diagnostics["dataset_check_error"] = error.code
+            failure_field = "dataset_check_error"
+            page = api.get("/datasets?status=frozen&limit=5")
+            fields = ("dataset_id", "track", "version", "dataset_digest")
+            diagnostics.update(frozen_datasets=[_fields(item, fields) for item in _items(page)],
+                               frozen_datasets_truncated=bool(page.get("next_cursor")))
+    except CliError as error:
+        diagnostics[failure_field] = error.code
+        if failure_field == "auth_check_error" and error.code in {"INVALID_TOKEN", "AUTH_REQUIRED", "HTTP_401"}:
+            diagnostics["token_valid"] = False
     if args.profile:
         mode = target["mode"]
         check = {"profile": args.profile, "execution_mode": mode, "ready": False}
-        if gateway.get("endpoint_matches_config") is False:
-            check["error_code"] = "MODEL_GATEWAY_MISMATCH"
-        elif diagnostics["token_valid"] is True:
-            probe = argparse.Namespace(config=args.config, dataset=args.dataset, profile=args.profile, filter="",
-                                       baseline=None, tasks=False, idempotency_key=None)
-            try:
-                plan = _create_plan(api, probe, mode, dry_run=True, config=config)
-                check.update(_plan_context(plan))
-                check.update(plan.get("admission") or {"ready": True})
-            except CliError as error:
-                check["error_code"] = error.code
-            except FileNotFoundError:
-                check["error_code"] = "CONFIG_REQUIRED"
-        else:
-            check["error_code"] = diagnostics.get("auth_check_error", "AUTH_REQUIRED")
+        try:
+            reject(gateway.get("endpoint_matches_config") is False,
+                   "网关与配置不一致", code="MODEL_GATEWAY_MISMATCH")
+            reject(diagnostics["token_valid"] is not True,
+                   "需要有效令牌", code=diagnostics.get("auth_check_error", "AUTH_REQUIRED"))
+            plan = _create_plan(api, args, mode, dry_run=True, config=config)
+            check.update(_fields(plan, PLAN_CONTEXT_FIELDS), **(plan.get("admission") or {"ready": True}))
+        except (CliError, FileNotFoundError) as error:
+            check["error_code"] = error.code if isinstance(error, CliError) else "CONFIG_REQUIRED"
         diagnostics["profile_check"] = check
     return diagnostics
 
@@ -1146,30 +938,3 @@ def command_request(args):
             or "\\" in path or any(piece in {"", ".", ".."} for piece in path.split("/")[1:])):
         raise CliError(2, "INVALID_PATH", "请输入评测 API 资源路径，例如 /datasets")
     return cli_api(args).get(args.path)
-
-
-def execute(args, action):
-    try:
-        result = action(args)
-        emit(result, args.json, args.token, ascii_only=getattr(args, "ascii", False), pretty=args.pretty)
-        return 0
-    except CliError as error:
-        failure = error
-    except FileNotFoundError as failure:
-        return _emit_error(args, CliError(4, "FILE_NOT_FOUND", "找不到请求的本地文件或目录",
-                           details={"file": os.fsdecode(failure.filename)} if failure.filename else None))
-    except (ValueError, TypeError, UnicodeError):
-        failure = CliError(2, "INVALID_FORMAT", "输入文件或参数的格式无效")
-    except OSError as error:
-        failure = (CliError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了子进程")
-                   if getattr(error, "winerror", None) == 4551 else
-                   CliError(7, "IO_ERROR", "本地文件或网络传输无法完成", retryable=True))
-    except Exception as error:
-        failure = CliError(7, "INTERNAL_ERROR", "CLI 遇到未预期错误",
-                           details={"error_type": type(error).__name__})
-    return _emit_error(args, failure)
-
-
-def _emit_error(args, error):
-    emit(None, args.json, args.token, ascii_only=getattr(args, "ascii", False), pretty=args.pretty, error=error)
-    return error.exit_code
