@@ -246,7 +246,7 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
                    "estimated_cost": estimate, "estimate_reason": estimate_reason},
         "model_resolution": {"mode": "floating", "requested": config["model"]["snapshot"]},
         "environment_protocol": runner_binding["environment"] if runner_binding else (
-            "pi-process/1" if body.execution_mode in ("local", "managed") else "external"
+            "pi-process/raw-task/1" if body.execution_mode in ("local", "managed") else "external"
         ),
         "expires_at": (datetime.now(timezone.utc) + PLAN_TTL).isoformat(),
         "task_coverage": scope, "tenant": principal.tenant, "actor": principal.actor,

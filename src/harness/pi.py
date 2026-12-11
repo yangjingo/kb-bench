@@ -24,8 +24,8 @@ else:
     from kb_core.errors import BenchmarkError
     from kb_core.model_observation import finish_model_observation, start_model_observation
 
-from .choice_prompt import choice_prompt
 from .registry import resolve_harness
+from .runner_io import run_process
 
 
 PI_GATEWAY_PROTOCOL = "openai-completions"
@@ -77,43 +77,27 @@ def pi_version(command=None):
 
 
 def _prompt(task):
-    if task["format"] in ("single", "multi"):
-        return choice_prompt(task)
-    schema = task.get("output_schema")
-    schema_hint = f" answer 须满足以下 JSON Schema。{json.dumps(schema, ensure_ascii=False)}" if schema else ""
-    return ("独立回答下列问题，不使用工具。只返回 JSON 对象，含 answer 键，其值为答案。"
-            "如有适用的来源标记，可在 citations 数组中列出。"
-            f"{schema_hint}\n\n{task['question']}")
+    question = task["question"]
+    options = task.get("options")
+    if not options:
+        return question
+    entries = options.items() if isinstance(options, dict) else ((item["label"], item["text"]) for item in options)
+    return question + "\n" + "\n".join(f"{label}. {text}" for label, text in entries)
 
 
 def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=None, capture_trace=False):
     prompt = _prompt(task)
-    argv = [*command, "--mode", "json", "--no-session", "--no-tools", "--no-extensions",
-            "--no-context-files", "--model", f"bench/{model}", "-p", prompt]
+    argv = [*command, "--mode", "json", "--model", f"bench/{model}", "-p", prompt]
     secrets = (env["VERIFY_LM_API_KEY"],)
     request = start_model_observation(model, "pi_stream", secrets=secrets)
     start = time.monotonic()
-    deadline = start + timeout
-    timed_out = False
-    with subprocess.Popen(argv, env=env, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          encoding="utf-8", errors="replace") as process:
-        while True:
-            try:
-                stdout, stderr = process.communicate(timeout=max(0.01, min(3, deadline - time.monotonic())))
-                break
-            except subprocess.TimeoutExpired:
-                if time.monotonic() >= deadline:
-                    process.kill()
-                    stdout, stderr = process.communicate()
-                    timed_out = True
-                    break
-                try:
-                    if heartbeat is not None:
-                        heartbeat()
-                except BaseException:
-                    process.kill()
-                    process.communicate()
-                    raise
+    try:
+        result = run_process(argv, env, work, timeout=timeout, heartbeat=heartbeat)
+    except BenchmarkError as error:
+        error.model_observation = finish_model_observation(request, secrets=secrets)
+        raise
+    stdout = result.stdout.decode("utf-8", errors="replace")
+    stderr = result.stderr.decode("utf-8", errors="replace")
     message = None
     partial_reply = None
     for line in stdout.splitlines():
@@ -134,26 +118,22 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
     content = (message or partial_reply or {}).get("content") or []
     visible_text = "".join(part["text"] for part in content if isinstance(part, dict)
                            and part.get("type") == "text" and isinstance(part.get("text"), str))
-    used_tool = any(part.get("type") == "toolCall" for part in content if isinstance(part, dict))
-    failed = bool(process.returncode or not message or message.get("stopReason") in {"error", "aborted"})
+    failed = bool(result.returncode or not message or message.get("stopReason") in {"error", "aborted"})
     trace_steps = None
     if capture_trace:
         trace_steps = [{
-            "kind": "model_request", "status": "error" if failed or used_tool else "ok",
+            "kind": "model_request", "status": "error" if failed else "ok",
             "started_at": observation["started_at"], "ended_at": observation["ended_at"],
             "inputs": {"messages": [{"role": "user", "content": prompt}]},
             "outputs": {"messages": [{"role": "assistant", "content": visible_text}]} if visible_text else None,
         }]
-    if timed_out:
+    if result.timed_out:
         raise BenchmarkError(8, "PI_TIMEOUT", "Pi 作答超时", retryable=True,
                        model_observation=observation, trace_steps=trace_steps)
     if failed:
         failure = (message or {}).get("errorMessage") or stderr.strip() or "无可用的助手消息"
         raise BenchmarkError(8, "PI_FAILED", f"Pi 作答失败：{task['id']}",
                        details={"reason": failure.replace(env["VERIFY_LM_API_KEY"], "[redacted]")[:240]},
-                       model_observation=observation, trace_steps=trace_steps)
-    if used_tool:
-        raise BenchmarkError(8, "PI_USED_TOOL", f"Pi 在闭卷评测中调用了工具：{task['id']}",
                        model_observation=observation, trace_steps=trace_steps)
     text = visible_text.strip().replace(env["VERIFY_LM_API_KEY"], "[redacted]")
     output = {"answer": text}
@@ -180,6 +160,8 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
 
 @contextmanager
 def pi_session(plan, *, capture_trace=False):
+    if plan.get("environment_protocol") == "pi-process/1":
+        raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "评测计划使用旧的 Pi 提示词协议，请重新创建计划")
     config = plan["agent_config"]
     model = config["model"]["snapshot"]
     timeout = plan["timeout_s"]

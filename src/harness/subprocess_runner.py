@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
-import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory
 
 if __package__.startswith('src.'):
     from src.kb_core.bundle import SHA256, json_bytes, sha256_file
@@ -22,10 +22,10 @@ else:
     from kb_core.model_observation import finish_model_observation, start_model_observation
     from kb_core.tracing import redact_spans
 
-
+from .runner_io import OUTPUT_LIMIT, run_process
 
 PROTOCOL = "registered-subprocess/1"
-_OUTPUT_LIMIT = 512 * 1024
+_OUTPUT_LIMIT = OUTPUT_LIMIT
 _SYSTEM_ENV = frozenset({"path", "pathext", "systemroot", "windir", "temp", "tmp", "lang", "lc_all"})
 _GATEWAY_ENV = frozenset({"VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY", "VERIFY_LM_AUTH_SCHEME"})
 
@@ -103,36 +103,15 @@ def _read_reply(stdout, task, repeat, elapsed, *, model_request=None, secrets=()
 
 def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model_request=None, capture_trace=False):
     start = time.monotonic()
-    deadline = start + timeout
-    heartbeat_at = start + 2
-    with TemporaryFile(dir=work) as stdin, TemporaryFile(dir=work) as stdout:
-        stdin.write(json_bytes(payload))
-        stdin.seek(0)
-        with subprocess.Popen(argv, cwd=work, env=env, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
-                              pass_fds=pass_fds) as proc:
-            try:
-                while True:
-                    now = time.monotonic()
-                    if now >= deadline:
-                        raise BenchmarkError(8, "RUNNER_TIMEOUT", "运行器超过当前 Trial 的时间预算")
-                    if os.fstat(stdout.fileno()).st_size > _OUTPUT_LIMIT:
-                        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
-                    if heartbeat is not None and now >= heartbeat_at:
-                        heartbeat()
-                        heartbeat_at = now + 2
-                    try:
-                        status = proc.wait(timeout=min(0.25, deadline - now))
-                    except subprocess.TimeoutExpired:
-                        continue
-                    if status:
-                        raise BenchmarkError(8, "RUNNER_EXECUTION_ERROR", "注册运行器未完成作答")
-                    break
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-        return _read_reply(stdout, payload["task"], payload["repeat_index"], time.monotonic() - start,
-                           model_request=model_request, secrets=(env.get("VERIFY_LM_API_KEY"),),
-                           capture_trace=capture_trace)
+    result = run_process(argv, env, work, stdin_data=json_bytes(payload), timeout=timeout,
+                         heartbeat=heartbeat, pass_fds=pass_fds)
+    if result.timed_out:
+        raise BenchmarkError(8, "RUNNER_TIMEOUT", "运行器超过当前 Trial 的时间预算")
+    if result.returncode:
+        raise BenchmarkError(8, "RUNNER_EXECUTION_ERROR", "注册运行器未完成作答")
+    return _read_reply(io.BytesIO(result.stdout), payload["task"], payload["repeat_index"], time.monotonic() - start,
+                       model_request=model_request, secrets=(env.get("VERIFY_LM_API_KEY"),),
+                       capture_trace=capture_trace)
 
 
 @contextmanager

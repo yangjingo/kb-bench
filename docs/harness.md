@@ -19,7 +19,9 @@ KB-Bench 分别提供体验场和可提交评测。体验场的 Harness 注册�
 | `sandbox` | 管理员登记隔离根文件系统及固定模型，认证 Worker 在受控环境内执行。 |
 | 外部答卷 | 记录实际 Harness 名称与版本，按冻结计划生成证据。服务端独立核验答案。 |
 
-本地和托管运行通过 `src/harness/evaluation.py` 打开 Harness 会话。Pi 版本探测和闭卷适配器位于 `src/harness/pi.py`。创建计划前明确确认模型、供应商、运行方式和 Harness 版本。使用本机 Pi 时，对照 `doctor` 的 `harness.version`，预览发现配置变化时重新确认。外部 Harness 按 [CLI 指引](cli.md#提交已有答卷) 组织证据。
+本地和托管运行通过 `src/harness/evaluation.py` 打开 Harness 会话。Pi 版本探测和适配器位于 `src/harness/pi.py`。评测只传递数据集提供的题目和选项，不附加作答指令，也不强制禁用 Pi 工具。创建计划前明确确认模型、供应商、运行方式和 Harness 版本。使用本机 Pi 时，对照 `doctor` 的 `harness.version`，预览发现配置变化时重新确认。外部 Harness 按 [CLI 指引](cli.md#提交已有答卷) 组织证据。
+
+Pi 和注册运行器共用 `runner_io.py` 管理进程、超时、心跳和输出上限，各自解析原生输出并通过统一会话接口返回结果。Pi 使用临时工作目录和临时配置目录；模型或工具的默认上下文取决于该运行环境。
 
 受控 `subprocess` 从 stdin 读取一个任务请求，执行后在 stdout 返回 JSON。答卷使用 `output.answer`，可选 `output.citations`、`metrics`、`spans` 和 `trace_steps`。缺失的观测保持未知。执行选项、时间和资源限额由冻结计划提供。
 

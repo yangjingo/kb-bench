@@ -20,7 +20,8 @@ from zipfile import ZipFile
 from bench_cli.cli import main
 from bench_cli.artifacts import answer_content_digest
 from harness.evaluation import open_session
-from harness.pi import _answer, endpoint_digest
+from harness.pi import _answer, _prompt, endpoint_digest
+from harness.runner_io import ProcessResult
 from bench_cli.runner_bundle import run_bundle
 from bench_cli.transport import CliError, _http_error
 from bench_cli.commands import _wait
@@ -449,16 +450,17 @@ class CliContract(unittest.TestCase):
                                                         {"type": "text", "text": '  {"answer":4}  '}],
                    "stopReason": "stop"}
 
-        with patch("harness.pi.subprocess.Popen") as launch:
-            process = launch.return_value.__enter__.return_value
-            process.returncode = 0
-
+        with patch("harness.pi.run_process") as launch:
             def observed_reply():
-                process.communicate.return_value = (json.dumps({"type": "message_end", "message": message}), "")
+                event = json.dumps({"type": "message_end", "message": message}).encode()
+                launch.return_value = ProcessResult(event, b"", 0, False)
                 return _answer(["pi"], task, request_model, {"VERIFY_LM_API_KEY": token}, self.directory, 10,
                                capture_trace=True)
 
             reply = observed_reply()
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv[-1], task["question"])
+            self.assertFalse(any(arg in argv for arg in ("--no-tools", "--no-extensions", "--no-context-files")))
             records = reply["model_observation"]
             step, = reply["trace_steps"]
             self.assertEqual(step["inputs"]["messages"][0]["content"], launch.call_args.args[0][-1])
@@ -479,6 +481,21 @@ class CliContract(unittest.TestCase):
             self.assertIsNone(observation["response_id"])
             self.assertNotIn(token, json.dumps(failed.exception.details))
             self.assertEqual(failed.exception.trace_steps[0]["status"], "error")
+
+    def test_pi_prompt_contains_only_question_and_options(self):
+        question = "原始题目？"
+        for options in ({"A": "甲", "B": "乙"},
+                        [{"label": "A", "text": "甲"}, {"label": "B", "text": "乙"}]):
+            self.assertEqual(_prompt({"question": question, "format": "single", "options": options}),
+                             "原始题目？\nA. 甲\nB. 乙")
+        self.assertEqual(_prompt({"question": question, "format": "short_answer"}), question)
+
+    def test_pi_rejects_plan_with_old_prompt_protocol(self):
+        with self.assertRaises(CliError) as error:
+            with open_session({"environment_protocol": "pi-process/1",
+                               "agent_config": {"harness": {"adapter": "pi-local"}}}):
+                pass
+        self.assertEqual(error.exception.code, "RUNNER_CONFIGURATION_CHANGED")
 
     def test_bundle_trace_template_preserves_ordered_visible_inputs_and_outputs(self):
         template = self.directory / "client.jsonl"
