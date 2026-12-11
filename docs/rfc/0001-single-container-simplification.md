@@ -4,6 +4,8 @@
 - 日期　2026-12-10
 - 基线　[master @ `1e88d6e`（北京时间 21:36）][base]
 
+2026-12-11 部署调整：按用户要求移除 Supervisor，任一服务进程退出时由 Docker 重启整个容器。本文原始的子进程独立恢复与 MLflow 故障期间 API 持续可用条件需要据此更新。
+
 本文保留原始设计和验收条件。第 1 节描述上述基线的状态。运行可靠性、MLflow 鉴权和持久化导出已由 [PR #4](https://github.com/yangjingo/kb-bench/pull/4) 合入，CLI 去重和服务层依赖清理由 [提交 a12f98f](https://github.com/yangjingo/kb-bench/commit/a12f98fbfd7294db29352a65fd93e08218e32134) 完成。本轮统计和回归结果见 [SPEC 的架构收敛复测](../spec.md#架构收敛复测)。整体端到端及目标环境验收继续由 [Issue #2](https://github.com/yangjingo/kb-bench/issues/2) 跟踪。
 
 ## 1. 问题与范围
