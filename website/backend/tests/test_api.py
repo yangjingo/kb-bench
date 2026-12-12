@@ -227,3 +227,33 @@ def test_direct_submissions_preserve_history():
     assert all(row["id"] != sid for row in client.get("/api/v1/leaderboard").json()["entries"])
     history = {row["id"]: row for row in admin.get("/api/v1/admin/submissions?status=all").json()["items"]}
     assert history[sid]["status"] == "rejected" and history[sid]["overall"] == 0.75
+
+
+def test_online_playground_uses_raw_answer_and_never_counts_uncertain(monkeypatch):
+    from src.kb_core.llm_judge import JudgeUnavailable
+
+    monkeypatch.setattr("app.api.llm.MODELS", {
+        "a": {"label": "First", "enabled": True}, "b": {"label": "Second", "enabled": True},
+    })
+    monkeypatch.setattr("app.api.llm.enabled_models", lambda: ["a", "b"])
+    monkeypatch.setattr("app.api.llm.answer", lambda *args: {"text": "B because ...", "latency_s": 1})
+    calls = []
+
+    def unavailable(config, task, answer, golden, rules):
+        calls.append((task, answer, golden, rules))
+        raise JudgeUnavailable("uncertain")
+
+    monkeypatch.setattr("app.api.judge", unavailable)
+    question = client.get("/api/v1/playground/bank").json()["items"][0]
+    answer = client.post("/api/v1/playground/answer", json={
+        "question_id": question["id"], "model": "a", "harness": "PI",
+    }).json()
+    assert answer["pass"] is None and answer["judge"] == "uncertain"
+    sample = client.post("/api/v1/playground/sample", json={"n": 1}).json()
+    assert sample["summary"] == {"a": None, "b": None}
+    arena = client.post("/api/v1/playground/arena").json()
+    assert arena["a"]["pass"] is arena["b"]["pass"] is None
+    assert len(calls) == 5
+    for task, text, golden, rules in calls:
+        assert task["options"] and golden["answer"] and text == "B because ..."
+        assert rules["kind"] in {"exact_match", "set_match"}

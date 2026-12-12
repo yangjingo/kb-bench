@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -12,14 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from src.kb_core.bundle import QUERY_FIELDS
-from src.harness.certified_runner import certified_binding
 from src.harness.subprocess_runner import binding_for
 from src.kb_core.identity import agent_identity, digest, public_config
-from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION
+from src.kb_core.llm_judge import JUDGE_VERSION, JudgeConfig, JudgeUnavailable
 from src.kb_core.errors import BenchmarkError
 
 from .dataset_service import (
-    accepted_task_ids, bytes_digest as _digest, dataset_record, public_tasks,
+    bytes_digest as _digest, dataset_record, public_tasks,
 )
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
@@ -32,7 +30,7 @@ from .models import (
 )
 from .evaluation_service import (
     HASH, MAX_UPLOAD, BundleReference, _bundle_rows, _identifier, _owned_plan, _uploaded_archive, archive_submission,
-    comparison_differences, latest_assessment, run_submission, score_submission,
+    comparison_differences, latest_assessment, require_online_plan, run_submission,
 )
 from .submission_quota import consume_submission_slot
 
@@ -170,8 +168,7 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         if previous.snapshot.get("visibility") == "hidden":
             require(principal, "dataset:read")
             require(principal, "certified:run")
-            if os.environ.get("KB_DEPLOYMENT_MODE") == "single":
-                _fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器不接受认证计划")
+        require_online_plan(previous.snapshot)
         if previous.request_digest != fingerprint:
             _fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定不同计划")
         response.status_code = 201
@@ -179,38 +176,22 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     info, registered = dataset_record(db, body.dataset, principal)
     if info["status"] != "frozen":
         _fail(409, "DATASET_NOT_FROZEN", "新计划需要可用的冻结版本")
-    hidden = info["visibility"] == "hidden"
-    if hidden and os.environ.get("KB_DEPLOYMENT_MODE") == "single":
-        require(principal, "certified:run")
-        _fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器仅支持公开受信评测；认证执行需要隔离部署")
-    if hidden != (body.profile == "certified") or hidden and body.execution_mode != "managed":
+    if info["visibility"] != "public":
+        _fail(403, "JUDGE_VISIBILITY_DENIED", "在线裁判仅支持公开题集")
+    if body.profile == "certified":
         _fail(422, "INVALID_CERTIFIED_PLAN", "certified 只适用于受控执行的隐藏集")
-    if hidden and (body.repeat_count is not None or body.seed is not None):
-        _fail(422, "INVALID_CERTIFIED_PLAN", "certified 使用冻结配置中的重复次数和种子")
     if set(body.filters) - {"difficulty", "question_type", "domain"} or body.filters and body.profile != "capability":
         _fail(422, "INVALID_FILTER", "capability 可按难度、题型或领域过滤")
     runner_binding = None
-    certification = None
-    admission = None
     profile_config = registered.profile_config if registered else {"smoke_count": 5, "repeat": 1,
                                                                     "regression_tasks": []}
     profile_config_digest = registered.manifest.get("profile_config_digest") if registered else None
     if profile_config_digest and digest(profile_config) != profile_config_digest:
         _fail(409, "PROFILE_DIGEST_MISMATCH", "Profile 配置与冻结清单的摘要不符")
-    if hidden:
-        require(principal, "certified:run")
-        try:
-            _, certification = certified_binding(config, principal.tenant)
-        except BenchmarkError as error:
-            if not body.dry_run:
-                _fail(422 if error.code == "CERTIFIED_CONFIG_NOT_APPROVED" else 503, error.code, str(error))
-            admission = {"ready": False, "reason_code": error.code}
-        scope = accepted_task_ids(db, body.dataset)
-    else:
-        if body.execution_mode in ("local", "managed"):
-            runner_binding = _require_runner_config(config)
-        selected = _select_tasks(public_tasks(db, body.dataset), body.profile, body.filters, profile_config)
-        scope = [task["id"] for task in selected]
+    if body.execution_mode in ("local", "managed"):
+        runner_binding = _require_runner_config(config)
+    selected = _select_tasks(public_tasks(db, body.dataset), body.profile, body.filters, profile_config)
+    scope = [task["id"] for task in selected]
     if not scope:
         _fail(422, "NO_PLANNED_TASKS", "该 Profile 和过滤条件没有选中题目")
     try:
@@ -229,19 +210,24 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     elif body.repeat_count is not None and seeds and len(seeds) < repeats:
         _fail(422, "REPEAT_SEEDS_REQUIRED", "冻结种子数少于请求的重复次数，请显式指定 --seed")
     token_limit = profile_config.get("trial_token_limit")
-    if not hidden and (seeds or token_limit) and body.execution_mode != "external" and not runner_binding:
+    if (seeds or token_limit) and body.execution_mode != "external" and not runner_binding:
         _fail(422, "RUNNER_BUDGET_NOT_SUPPORTED", "该运行器没有注册种子或 token 预算支持")
     expected = len(scope) * repeats
     attempt_limit = 2 if body.execution_mode == "managed" else 1
     pricing = plan_pricing(config["model"])
     estimate, estimate_reason = estimated_cost(pricing, token_limit, expected, attempt_limit)
+    try:
+        binding = JudgeConfig.from_env().binding()
+    except JudgeUnavailable:
+        _fail(503, "JUDGE_NOT_CONFIGURED", "请检查在线裁判模型与网关配置")
     snapshot = {
+        "judge": binding,
         "dataset": body.dataset, "dataset_digest": info["dataset_digest"], "profile": body.profile,
         "profile_version": PROFILE_VERSION, "visibility": info["visibility"], "execution_mode": body.execution_mode,
         "agent_config_id": config_id, "agent_config": config, "expected_trials": expected,
         "expected_tasks": len(scope), "filters": body.filters, "repeat_count": repeats, "repeat_seeds": seeds,
-        "timeout_s": timeout, "task_list_digest": digest(scope), "verifier_version": RULE_VERSION,
-        "verifier_digest": RULE_DIGEST, "scoring_rules_digest": info.get("scoring_rules_digest"),
+        "timeout_s": timeout, "task_list_digest": digest(scope), "verifier_version": JUDGE_VERSION,
+        "verifier_digest": digest(binding), "scoring_rules_digest": info.get("scoring_rules_digest"),
         "budget": {"concurrency": 1, "attempt_limit": attempt_limit, "timeout_s": timeout,
                    "estimated_cost": estimate, "estimate_reason": estimate_reason},
         "model_resolution": {"mode": "floating", "requested": config["model"]["snapshot"]},
@@ -263,15 +249,9 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         snapshot["regression_max_drop_bps"] = profile_config.get("regression_max_drop_bps", 0)
         if body.baseline_evaluation_id:
             snapshot["regression_baseline"] = _freeze_regression_baseline(db, principal, body.baseline_evaluation_id, snapshot)
-    if hidden:
-        snapshot["admission"] = admission or {"ready": True}
-        snapshot["environment_protocol"] = certification and f"{certification['protocol']}:{certification['environment']}"
-        if certification:
-            snapshot["certified_binding"] = certification
-            snapshot["model_resolution"] = {"mode": "fixed", "snapshot": certification["model_snapshot"]}
-    if not hidden and body.execution_mode == "local":
+    if body.execution_mode == "local":
         snapshot["tasks"] = selected
-    elif not hidden and body.execution_mode == "external" and not body.dry_run:
+    elif body.execution_mode == "external" and not body.dry_run:
         snapshot["tasks"] = [{key: value for key, value in task.items() if key in QUERY_FIELDS} for task in selected]
     if body.dry_run:
         return _plan_view(snapshot)
@@ -378,8 +358,7 @@ def validate(reference: BundleReference, db=Depends(get_db), principal=Depends(a
 def submit(reference: BundleReference, request: Request, response: Response, db=Depends(get_db),
            principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:write")
-    inline = os.environ.get("KB_EVAL_INLINE_SCORING") == "1"
-    limits = None if inline else lock_admission(db, principal.tenant)
+    limits = lock_admission(db, principal.tenant)
     upload, snapshot = _load_bundle(db, reference, principal, lock=True)
     submission_id = _identifier("sub", upload.id)
     request_key = None
@@ -410,12 +389,9 @@ def submit(reference: BundleReference, request: Request, response: Response, db=
         archive_submission(db, submission, archive, manifest)
         db.flush()
         upload.archive = None
-        if inline:
-            assessment = score_submission(db, submission)
-        else:
-            enqueue(db, SCORING_JOBS[0], submission.id)
-            assessment = {"submission_id": submission_id, "plan_id": reference.plan_id, "status": "pending",
-                          "review_status": "pending"}
+        enqueue(db, SCORING_JOBS[0], submission.id)
+        assessment = {"submission_id": submission_id, "plan_id": reference.plan_id, "status": "pending",
+                      "review_status": "pending"}
         upload.assessment = assessment
         db.commit()
     except IntegrityError:

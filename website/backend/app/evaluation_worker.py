@@ -6,12 +6,17 @@ import argparse
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.kb_core.errors import BenchmarkError
+from src.kb_core.identity import digest
+from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable, judge
 from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
 from src.harness.paths import load_env_file
 from src.kb_core.model_observation import redact_model_observation
@@ -19,14 +24,19 @@ from src.kb_core.tracing import redact_spans, valid_window
 
 from .dataset_service import accepted_task, public_tasks
 from .db import SessionLocal, engine
-from .evaluation_service import MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission
+from .evaluation_service import (
+    MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission, scoring_inputs,
+)
 from .evaluation_knowledge import managed_retriever
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, SCORING_JOBS, claim, enqueue, fenced, finish, scoring_job_for,
+    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, record_event, scoring_job_for,
 )
-from .evaluation_tracing import deliver, deliver_feedback, export_feedback, export_trace, schedule_trace
+from .evaluation_tracing import deliver_feedback, export_feedback, export_trace, schedule_trace
 from .evidence_store import managed_bundle
-from .models import Evaluation, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, TrialAttempt
+from .models import (
+    Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
+    TrialAttempt,
+)
 from .worker_roles import check_worker_database
 
 
@@ -248,33 +258,115 @@ def _execute(session_factory, job, runner):
     return "failed" if failed else "completed"
 
 
+def _set_score_status(db, submission, status):
+    submission.scoring_status = status
+    if submission.upload_id:
+        upload = db.get(EvidenceUpload, submission.upload_id)
+        upload.assessment = {**upload.assessment, "status": status}
+
+
+def _pause_judge(db, job, error, *, retry=False, key=None):
+    payload = {**job.payload, "judge_error": error}
+    if key:
+        payload.update(task_id=key[0], repeat_index=key[1])
+    else:
+        record_event(db, job.resource_id, "scoring", job.id, scoring_job_id=job.id,
+                     status="manual_review", error=error)
+    if retry:
+        wake = datetime.now(timezone.utc) + timedelta(seconds=5)
+        db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(lease_until=wake, payload=payload))
+    else:
+        if not finish(db, job, "failed"):
+            raise LeaseLost
+        db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(payload=payload))
+    submission = db.get(EvaluationSubmission, job.resource_id)
+    if submission.scoring_status != "scored":
+        _set_score_status(db, submission, "retrying" if retry else "manual_review")
+    db.commit()
+
+
+def _judge_trial(pool, session_factory, job, config, task, answer, golden, rules):
+    # Network calls must not hold the queue row lock or a SQLite write transaction.
+    future = pool.submit(judge, config, task, answer, {"answer": golden["answer"]}, rules)
+    while not wait([future], timeout=LEASE_SECONDS / 3).done:
+        with session_factory() as db:
+            _protect(db, job)
+            db.commit()
+    return future.result()
+
+
 def _score(session_factory, job):
     with session_factory() as db:
         _protect(db, job)
         submission = db.get(EvaluationSubmission, job.resource_id)
-        rescore = job.payload.get("operation") == "rescore"
-        if rescore:
-            if job.fence <= job.try_limit:
-                score_submission(db, submission, identity=job.id)
-            if not finish(db, job, "failed" if job.fence > job.try_limit else "completed"):
-                raise LeaseLost
-        elif submission.scoring_status != "scored":
-            if job.fence > job.try_limit:
-                submission.scoring_status = "failed"
-                upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
-                if upload:
-                    upload.assessment = {**upload.assessment, "status": "failed"}
-                finish(db, job, "failed")
-            else:
-                score_submission(db, submission)
-                if not finish(db, job):
-                    raise LeaseLost
-        elif not finish(db, job):
+        if job.try_limit <= 0:
+            return _pause_judge(db, job, "attempt_limit")
+        try:
+            snapshot, bank, trials = scoring_inputs(db, submission)
+        except HTTPException as error:
+            # Invalid or unreadable sealed inputs need operator intervention, not unlimited lease reclaims.
+            return _pause_judge(db, job, error.detail["code"])
+        config = JudgeConfig.from_env()
+        try:
+            if (snapshot["visibility"] != "public" or "judge" not in snapshot
+                    or config.binding() != snapshot["judge"] or digest(snapshot["judge"]) != snapshot["verifier_digest"]):
+                raise JudgeUnavailable("binding_mismatch")
+        except JudgeUnavailable as error:
+            return _pause_judge(db, job, str(error))
+        if submission.scoring_status != "scored":
+            _set_score_status(db, submission, "pending")
+        saved = db.scalars(select(JudgeAttempt).where(JudgeAttempt.job_id == job.id).order_by(JudgeAttempt.attempt))
+        latest = {(row.task_id, row.repeat_index): (row.attempt, row.result) for row in saved}
+        db.commit()
+
+    operation = job.payload.get("operation", "score")
+    set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
+    decisions = {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for key, row in trials.items():
+            if row["status"] != "completed":
+                continue
+            attempted, previous = latest.get(key, (0, {}))
+            if "pass" in previous:
+                decisions[key] = previous
+                continue
+            task, golden, rules = bank[key[0]]
+            started = time.monotonic()
+            answer = row["output"].get("answer")
+            try:
+                result = _judge_trial(pool, session_factory, job, config, task, answer, golden, rules)
+            except JudgeUnavailable as error:
+                result = {"error": str(error)}
+            result["judge_latency_ms"] = round(1000 * (time.monotonic() - started))
+            result["judge_attempt"] = attempted + 1
+            with session_factory() as db:
+                _protect(db, job)
+                db.add(JudgeAttempt(job_id=job.id, task_id=key[0], repeat_index=key[1],
+                                    attempt=attempted + 1, result=result))
+                retry = attempted + 1 < job.try_limit
+                fields = {k: result[k] for k in ("pass", "reason_code", "error", "judge_latency_ms", "judge_attempt")
+                          if k in result}
+                if "error" in result:
+                    fields["status"] = "retrying" if retry else "manual_review"
+                record_event(db, job.resource_id, "judge", [job.id, key, attempted + 1],
+                             task_id=key[0], repeat_index=key[1], scoring_job_id=job.id, operation=operation,
+                             assessment_set_id=set_id, judge_model=config.model, judge_version=snapshot["verifier_version"],
+                             **fields)
+                if "error" in result:
+                    return _pause_judge(db, job, result["error"], retry=retry, key=key)
+                db.commit()
+            decisions[key] = result
+
+    with session_factory() as db:
+        _protect(db, job)
+        submission = db.get(EvaluationSubmission, job.resource_id)
+        score_submission(db, submission, set_id, decisions=decisions, inputs=(snapshot, bank, trials))
+        if not finish(db, job):
             raise LeaseLost
         db.commit()
 
 
-def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=deliver,
+def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=None,
              feedback_exporter=deliver_feedback):
     kinds = {"execute": EXECUTION_JOBS, "certified": CERTIFIED_JOBS, "score": SCORING_JOBS,
              "export": EXPORT_JOBS}
@@ -313,6 +405,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.kind == "execute":
         load_env_file()
+    elif args.kind == "score":
+        load_env_file(only={"KB_MODEL_DSV41", "VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY",
+                            "VERIFY_LM_AUTH_SCHEME", "VERIFY_LM_MODEL"})
     mode = os.environ.get("KB_WORKER_DATABASE_MODE")
     if mode is not None or args.check:
         role = "execute" if args.kind == "certified" else args.kind

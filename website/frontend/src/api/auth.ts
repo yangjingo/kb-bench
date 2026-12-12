@@ -25,6 +25,9 @@ export interface ReviewSubmission {
   harness: string;
   evaluation_id: string | null;
   status: string;
+  judge_error?: string;
+  task_id?: string;
+  repeat_index?: number;
   review_status: "pending" | "verified" | "rejected";
   review_revision: number;
   reviewed_set_id: string | null;
@@ -98,6 +101,10 @@ export const adminApi = {
     if (submissionId) query.set("submission_id", submissionId);
     return request<{ items: ReviewSubmission[]; next_cursor: string | null }>(`/api/v2/submissions?${query}`);
   },
+  retryJudge: (submissionId: string) =>
+    request(`/api/v2/submissions/${encodeURIComponent(submissionId)}/rescore`, "POST", {
+      verifier_version: "dspy-judge/1",
+    }),
   review: (item: ReviewSubmission, decision: "verify" | "reject", reason: string) =>
     request(`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/review`, "POST", {
       decision, reason, assessment_set_id: item.assessment_set_id, review_revision: item.review_revision,

@@ -1,4 +1,4 @@
-"""Publish public, independently scored revisions as native MLflow Runs."""
+"""Publish public submission events and versioned scores to one MLflow run."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from src.kb_core.identity import digest
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
-from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .models import Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
 
 
@@ -64,85 +64,170 @@ def _metrics(summary, resources):
     return {name: value for name, value in values.items() if value is not None and isfinite(value)}
 
 
-def score_experiment_name(score, submission, snapshot):
-    group = digest([submission.tenant, comparison_conditions(snapshot), snapshot.get("repeat_seeds", []),
-                    score.verifier_digest, score.rules_digest])[:10]
-    return f'kb-bench-scores-{snapshot["dataset"]}-{snapshot["profile"]}-{group}'
+def _identity(tenant, submission_id, snapshot, score=None):
+    # Pre-Judge runs already exist under their original assessment key.
+    legacy = "judge" not in snapshot
+    verifier = score.verifier_digest if legacy else snapshot["verifier_digest"]
+    rules = score.rules_digest if legacy else snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"]
+    group = digest([tenant, comparison_conditions(snapshot), snapshot.get("repeat_seeds", []), verifier, rules])[:10]
+    name = f'kb-bench-scores-{snapshot["dataset"]}-{snapshot["profile"]}-{group}'
+    return name, digest([tenant, score.id if legacy else submission_id])
+
+
+def _lookup(client, experiment, key):
+    matches = client.search_runs([experiment], filter_string=f"tags.kb_score_key = '{key}'", max_results=2)
+    if len(matches) > 1:
+        raise RuntimeError("Duplicate MLflow runs for one submission")
+    return matches[0] if matches else None
 
 
 def find_score_run(client, score, submission, snapshot):
-    experiment = client.get_experiment_by_name(score_experiment_name(score, submission, snapshot))
-    if experiment is None or experiment.lifecycle_stage != "active":
+    name, key = _identity(submission.tenant, submission.id, snapshot, score)
+    experiment = client.get_experiment_by_name(name)
+    if experiment and experiment.lifecycle_stage == "active":
+        run = _lookup(client, experiment.experiment_id, key)
+        if run and run.info.status == "FINISHED":
+            return run.info
+
+
+def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=None, score=None):
+    name, key = _identity(tenant, submission_id, snapshot, score)
+    experiment = _experiment(client, name)
+    if experiment is None:
         return None
-    key = digest([submission.tenant, score.id])
-    matches = client.search_runs([experiment.experiment_id], filter_string=f"tags.kb_score_key = '{key}'",
-                                 max_results=1)
-    return matches[0].info if matches and matches[0].info.status == "FINISHED" else None
+    run = _lookup(client, experiment, key)
+    if run:
+        return run
+    # Execution, Judge and review workers can race on the first event only.
+    with db.bind.begin() as lock:
+        if lock.dialect.name == "postgresql":
+            lock.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                         {"key": int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)})
+        else:
+            lock.exec_driver_sql("BEGIN IMMEDIATE")
+        run = _lookup(client, experiment, key)
+        if run:
+            return run
+        tags = {"kb_score_key": key, "kb_submission_id": submission_id}
+        if evaluation_id:
+            tags["kb_evaluation_id"] = evaluation_id
+        config = snapshot["agent_config"]
+        title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
+        return client.create_run(experiment, run_name=title, tags=tags)
 
 
-def _publish(db, client, score, submission, snapshot, experiments):
+def _versions(db, submission_id):
+    return list(db.scalars(select(AssessmentSet.id).where(AssessmentSet.submission_id == submission_id)
+                           .order_by(AssessmentSet.created_at, AssessmentSet.id)))
+
+
+def _publish(db, client, score, submission, snapshot):
     from mlflow.entities import Metric, Param
 
-    key = digest([submission.tenant, score.id])
-    if db.bind.dialect.name == "postgresql":
-        lock = int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock})
-    experiment_name = score_experiment_name(score, submission, snapshot)
-    if experiment_name not in experiments:
-        experiments[experiment_name] = _experiment(client, experiment_name)
-    experiment = experiments[experiment_name]
-    if experiment is None:
-        return False
-    matches = client.search_runs([experiment], filter_string=f"tags.kb_score_key = '{key}'", max_results=2)
-    if len(matches) > 1:
-        raise RuntimeError("Duplicate MLflow runs for one assessment")
+    run = submission_run(db, client, submission.tenant, submission.id, snapshot, submission.evaluation_id, score)
+    if run is None:
+        return None
+    run_id = run.info.run_id
     model, harness = snapshot["agent_config"]["model"], snapshot["agent_config"]["harness"]
-    previous_name = f'{harness["name"]} × {model["name"]}'
-    run_name = f'{submission.id} · {previous_name}'
+    if run.data.tags.get("kb_submission_id") != submission.id:
+        client.set_tag(run_id, "kb_submission_id", submission.id)
+    if run.info.run_name == f'{harness["name"]} × {model["name"]}':
+        client.update_run(run_id, name=f'{submission.id} · {run.info.run_name}')
+
+    # Each immutable assessment gets its own metric step, even on out-of-order delivery.
+    revisions = _versions(db, submission.id)
+    step = revisions.index(score.id) if "judge" in snapshot else 0
+    revision_key = f"assessment_set_id_{step}" if step else "assessment_set_id"
     params = {
         "dataset": snapshot["dataset"], "profile": snapshot["profile"], "dataset_digest": snapshot["dataset_digest"],
         "task_list_digest": snapshot["task_list_digest"], "environment_protocol": snapshot["environment_protocol"],
         "repeat_count": snapshot["repeat_count"], "verifier_digest": score.verifier_digest,
         "scoring_rules_digest": score.rules_digest, "model": model["name"], "model_snapshot": model["snapshot"],
         "harness": harness["name"], "harness_revision": harness["revision"], "score_source": submission.trust_level,
-        "submission_id": submission.id, "assessment_set_id": score.id, "evaluation_id": submission.evaluation_id or "",
+        "submission_id": submission.id, revision_key: score.id, "evaluation_id": submission.evaluation_id or "",
     }
-    if matches:
-        run = matches[0]
-        if run.data.tags.get("kb_submission_id") != submission.id:
-            client.set_tag(run.info.run_id, "kb_submission_id", submission.id)
-        if run.info.run_name == previous_name:
-            client.update_run(run.info.run_id, name=run_name)
-        if run.info.status == "FINISHED":
-            missing = [Param(name, str(value)) for name, value in params.items() if value and name not in run.data.params]
-            if missing:
-                client.log_batch(run.info.run_id, params=missing)
-            return run.info.run_id
-    else:
-        run = client.create_run(
-            experiment, run_name=run_name,
-            tags={"kb_score_key": key, "kb_assessment_set_id": score.id, "kb_submission_id": submission.id},
-        )
+    if judge := score.summary.get("judge"):
+        params.update({f"judge_{key}": value for key, value in judge.items()})
+    missing = [Param(k, str(v)) for k, v in params.items() if v != "" and k not in run.data.params]
+    if "judge" in snapshot:
+        sync_judgements(db, client, run.info, submission.id)
+    if run.info.status == "FINISHED" and run.data.params.get(revision_key) == score.id:
+        if missing:
+            client.log_batch(run_id, params=missing)
+        return run_id
     resources = None
     if submission.evaluation_id:
         observations = attempt_observations(db, [submission.evaluation_id])[submission.evaluation_id]
         resources = summarize_resources(observations, snapshot, score.summary["passed"])
     created = score.created_at
     timestamp = int((created if created.tzinfo else created.replace(tzinfo=timezone.utc)).timestamp() * 1000)
-    run_id = run.info.run_id
-    client.log_batch(
-        run_id,
-        metrics=[Metric(name, value, timestamp, 0) for name, value in _metrics(score.summary, resources).items()],
-        params=[Param(name, str(value)) for name, value in params.items() if value],
-    )
+    metrics = [Metric(k, v, timestamp, step) for k, v in _metrics(score.summary, resources).items()]
+    client.log_batch(run_id, metrics=metrics, params=missing)
     client.set_terminated(run_id, status="FINISHED")
     return run_id
+
+
+def existing_trace(client, run, export_id):
+    traces = client.search_traces(locations=[run.experiment_id], run_id=run.run_id, include_spans=False,
+                                  filter_string=f"tag.kb_export_id = '{export_id}'", max_results=2)
+    if not traces:
+        return None
+    trace, = traces
+    return trace.info.trace_id
+
+
+def _publish_event(db, client, submission, snapshot, job):
+    # Evaluate treats every root trace as a sample. Audit records belong to the run.
+    run = submission_run(db, client, submission.tenant, submission.id, snapshot, submission.evaluation_id).info
+    fields = job.payload["fields"]
+    stage = job.payload["stage"]
+    path = f"events/{stage}/{job.id}.json"
+    client.log_dict(run.run_id, {"submission_id": submission.id, "stage": stage,
+                                 "timestamp_ns": job.payload["timestamp_ns"], **fields}, path)
+    if fields.get("status") == "manual_review" and submission.scoring_status == "manual_review":
+        client.set_terminated(run.run_id, status="FAILED")
+    return {"export_status": "exported", "mlflow_run_id": run.run_id, "mlflow_artifact": path}
+
+
+def sync_judgements(db, client, run, submission_id, *, trace_id=None):
+    """Join completed score versions to trial traces, whichever arrived last."""
+    from mlflow import log_feedback, set_tracking_uri
+    from mlflow.entities import AssessmentSource
+    from .evaluation_tracing import lock_review
+
+    lock_review(db, submission_id)
+    versions = _versions(db, submission_id)
+    if not versions:
+        return
+    set_tracking_uri(client.tracking_uri)
+    page = None
+    while True:
+        traces = [client.get_trace(trace_id, display=False)] if trace_id else client.search_traces(
+            locations=[run.experiment_id], run_id=run.run_id, include_spans=False, page_token=page)
+        for trace in traces:
+            tags = trace.info.tags
+            if tags.get("kb_stage") not in ("managed", "client") or tags["kb_submission_id"] != submission_id:
+                continue
+            recorded = {a.name for a in trace.info.assessments}
+            for version, set_id in enumerate(versions, 1):
+                name = f"kb_judge_v{version}"
+                if name in recorded:
+                    continue
+                item = db.get(Assessment, (set_id, tags["kb_task_id"], int(tags["kb_repeat_index"])))
+                if not item or item.outcome["terminal_status"] != "completed":
+                    continue
+                outcome = item.outcome
+                log_feedback(trace_id=trace.info.trace_id, name=name, value=outcome["pass"],
+                             source=AssessmentSource(source_type="LLM_JUDGE", source_id=outcome.get("judge_model", "judge")),
+                             metadata={"assessment_set_id": set_id, "attempt": str(outcome["judge_attempt"])})
+        if trace_id or not traces.token:
+            break
+        page = traces.token
 
 
 def publish_scores(client, published=None, *, session_factory=SessionLocal):
     """Reconcile scores from PostgreSQL without re-running any evaluation."""
     published = set() if published is None else published
-    experiments = {}
     statement = (select(AssessmentSet.id).join(EvaluationSubmission).join(EvaluationPlan)
                  .where(EvaluationPlan.snapshot["visibility"].as_string() == "public")
                  .order_by(AssessmentSet.id))
@@ -154,7 +239,7 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
             score = db.get(AssessmentSet, identifier)
             submission = db.get(EvaluationSubmission, score.submission_id)
             snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-            synchronized_score = _publish(db, client, score, submission, snapshot, experiments)
+            synchronized_score = _publish(db, client, score, submission, snapshot)
         if synchronized_score:
             published.add(identifier)
             synchronized += 1
@@ -197,13 +282,15 @@ def run_publication_once(client, *, session_factory=SessionLocal):
         result = {"export_status": "skipped"}
         with session_factory.begin() as db:
             submission = db.get(EvaluationSubmission, job.resource_id)
-            score = db.get(AssessmentSet, job.payload["assessment_set_id"])
-            if submission is None or score is None or score.submission_id != submission.id:
-                raise ValueError("publication references unavailable evidence")
             snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
             public = snapshot["visibility"] == "public"
+            if public and job.kind == "run_event" and "judge" in snapshot:
+                result = _publish_event(db, client, submission, snapshot, job)
             if public and job.kind == "score_export":
-                target = _publish(db, client, score, submission, snapshot, {})
+                score = db.get(AssessmentSet, job.payload["assessment_set_id"])
+                if score.submission_id != submission.id:
+                    raise ValueError("assessment belongs to a different submission")
+                target = _publish(db, client, score, submission, snapshot)
                 if not target:
                     raise RuntimeError("MLflow score experiment unavailable")
                 result = {"export_status": "exported", "mlflow_run_id": target}

@@ -33,13 +33,13 @@ def trace_attempt(row):
     return row["task_id"], row["repeat_index"], row.get("execution_attempt", 1)
 
 
-def _payload(value, secrets, depth=0):
+def trace_payload(value, secrets, depth=0):
     if depth > 16:
         raise ValueError("step payload is too deeply nested")
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            clean = _payload(key, secrets, depth + 1)
+            clean = trace_payload(key, secrets, depth + 1)
             private = "".join(char for char in key.casefold() if char.isalnum()) in _PRIVATE_KEYS
             if private:
                 if secrets is None:
@@ -47,10 +47,10 @@ def _payload(value, secrets, depth=0):
                 continue
             if clean in result:
                 raise ValueError("step payload contains duplicate keys after redaction")
-            result[clean] = _payload(item, secrets, depth + 1)
+            result[clean] = trace_payload(item, secrets, depth + 1)
         return result
     if isinstance(value, list):
-        return [_payload(item, secrets, depth + 1) for item in value]
+        return [trace_payload(item, secrets, depth + 1) for item in value]
     if isinstance(value, str) and secrets is not None:
         for secret in secrets:
             if secret:
@@ -79,7 +79,7 @@ def validate_trace(record, *, secrets=None):
         if end < start or end - start > 3_600_000_000_000 or (previous_start is not None and start < previous_start):
             raise ValueError("invalid trace step time or order")
         previous_start = start
-        cleaned = {field: _payload(step[field], secrets) for field in ("inputs", "outputs")}
+        cleaned = {field: trace_payload(step[field], secrets) for field in ("inputs", "outputs")}
         if len(json.dumps(cleaned, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 128 * 1024:
             raise ValueError("step input and output exceed 128 KiB")
         normalized.append({**step, **cleaned})

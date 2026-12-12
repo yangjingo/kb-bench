@@ -22,7 +22,7 @@ ENV_CANDIDATES = (
 )
 ENV_PATH = next((p for p in ENV_CANDIDATES if os.path.exists(p)), ENV_CANDIDATES[0])
 
-def load_env_file(path: str = ENV_PATH) -> None:
+def load_env_file(path: str = ENV_PATH, *, only=None) -> None:
     """把 .env 注入进程环境（setdefault：真实环境变量优先于文件）。幂等。"""
     if not os.path.exists(path):
         return
@@ -31,7 +31,8 @@ def load_env_file(path: str = ENV_PATH) -> None:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip())
+                if only is None or k.strip() in only:
+                    os.environ.setdefault(k.strip(), v.strip())
 
 XDG_KEYS = ("XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
 XDG_SUB = {

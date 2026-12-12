@@ -11,7 +11,7 @@
 
 KB-Bench 记录更换 Model 或 Harness 后的能力变化、作答覆盖和执行用时。AgentConfig 是实验对象，冻结的 Evaluation Plan 是实验条件，Assessment 是可审计的评分结果，榜单是这些记录的派生读模型。
 
-首期实现 Knowledge 的客观题与证据核验。Coding 与算子评测共享 Task、Trial、Artifact、Verifier 契约，后续增加分别基于测试与硬件环境的适配器。不同 track 各自冻结口径。开放式语义裁判、MCP、任意用户提供的可执行评分器、跨 track 总分暂不属于首期。正式档的隐藏集准入单独验收，先跑通公开集闭环。
+首期实现 Knowledge 的客观题与证据核验。Coding 与算子评测共享 Task、Trial、Artifact、Verifier 契约，后续增加分别基于测试与硬件环境的适配器。不同 track 各自冻结口径。MCP、任意用户提供的可执行评分器、跨 track 总分暂不属于首期。正式档的隐藏集准入单独验收，先跑通公开集闭环。
 
 ## 2. CLI 工作流
 
@@ -108,7 +108,7 @@ flowchart TB
 - 评分 `pending → scoring → scored | failed`。错误可在幂等约束下重试。Self-reported 走 `not_applicable`。
 - 审核 `pending → verified | rejected`。复核、撤回通过新事件纠正。待审核或低等级新提交保留已有正式记录。
 
-## 7. 产物提交与客观 Verifier
+## 7. 产物提交与在线判分
 
 三种入口共享计划与判定逻辑。**Managed Run** 由平台执行并产生 bundle。**Artifact Submission** 由第三方上传答案，服务端独立验证。**Trace Submission** 在外部产物基础上加轨迹，用于诊断。
 
@@ -125,7 +125,7 @@ traces/           optional, ATIF or allowlisted native export
 
 上传先做体积、文件数、JSONL、版本、路径与内容摘要检查，再校验计划成员关系和 Trial 唯一性。外部束经鉴权以后先验再固化。unknown/duplicate Trial 拒收，缺失 Trial 按覆盖规则计入，外部自报 `infra_error` 无权重开预算。拒收或重试均不产生半成品榜单。`client_assessment`、外部引用和外部费用可留作诊断并标明来源。`difficulty`、`question_type` 从冻结数据反查。
 
-Verifier 接口为 `verify(task, final_output, golden, rules) → assessment`。输入确定且规则有版本，输出 `score/pass/reason_code/rule_version/evidence_status`。Verifier 无模型调用、无外网、无 Harness 私有状态。执行进程提交评分产物，可信评分进程按计划隔离读取 Golden。首期 reason code 例如 `MATCH`、`WRONG_ANSWER`、`INVALID_FORMAT`、`INVALID_CITATION`，判分与证据分别有结果。
+正式公开评测和体验场共用 [DSPy 在线判分](website.md#公开题集在线判分)。计划冻结裁判模型、网关摘要、提示词摘要和版本。评分进程按计划隔离读取 Golden，并调用 `judge(config, task, answer, golden, rules)`。裁判只判断答案，证据和引用独立核验。空答计为 `EMPTY_ANSWER`。请求异常或结果无法确定时进入重试或人工处理，不生成总分。历史成绩保留原评分摘要。
 
 | 规则 | 判定 |
 |---|---|
@@ -152,7 +152,7 @@ Scoped 权限建议为 `dataset:read/publish`、`eval:run/read`、`submission:wr
 
 ## 9. 追踪、重新评分与对比
 
-- MLflow 评分 Experiment 按评测条件分组，每个公开 `AssessmentSet` 对应一个评分 Run，名称以 Submission ID 开头。一次 Trial attempt 可对应一个根 Trace，保留任务 ID、轮次和 attempt。审核通过的公开客户端 Trace 可导入已采集的可见输入输出；受控 Worker 导出脱敏步骤和获准的评分反馈。 [管理员查找和对比](website.md#mlflow-评分与追踪)
+- MLflow 按评测条件分组。每份在线公开提交对应一个 Run，每个 task ID 和 repeat index 对应一条作答 Trace。根 Span 展示公开题目、选项与提交的原始回答，执行失败时仅写状态。托管执行保留之前的尝试摘要。客户端作答须审核通过才可导入，未采集步骤时不计入轨迹覆盖率。重评使用独立评分集、指标 step 和逐题 Assessment。归档、Judge 尝试与审核历史写入 Run 的 `events/` 制品，禁止导出标准答案、裁判理由或审核自由文本。 [管理员查找和对比](website.md#mlflow-评分与追踪)
 - Artifact Store 留存按权限筛选的答卷、日志和轨迹原件。原生轨迹或 Harbor ATIF 映射步骤、事件和工具调用，缺字段保持缺失。写库后通过 outbox 异步导出 Run/Trace/Assessment，稳定导出键去重并用绑定记录管理重试。MLflow 故障时使用 `trace_pending/trace_failed`，评分继续。正式发布要求的可信执行证据来自权威记录，MLflow 导出单独恢复。
 - 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、检索原文与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
 - `rescore` 用已封存的输出和新的获准 Verifier 评分，产生新 AssessmentSet。仅对规则所需的原始证据齐全的记录开放。保留原评分与审核关系，新评分须单独履行发布条件。
@@ -248,7 +248,7 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 **当前交付范围。** 公开 Demo950 覆盖目录、冻结计划、证据上传、服务端评分、管理员审核和总榜。受控运行、隐藏集隔离、租约恢复和迁移由测试夹具覆盖。复测入口为 [CLI 测试](../tests/test_cli.py)、[后端测试](../website/backend/tests/) 和 [浏览器测试](../website/frontend/tests/)。
 
-**待验收。** 正式冻结题库、固定模型快照、目标集群的容量和备份恢复、生产 HTTPS 上传及 MLflow 直接访问权限。远端语义 Judger 尚未接入权威评分。重评使用当前 Verifier 规则。正式制品仓库及保留策略随目标环境确定。当前 Compose 的基础镜像和同步进程配置见 [服务部署](../docker/README.md)。
+**待验收。** 正式冻结题库、固定模型快照、目标集群的容量和备份恢复、生产 HTTPS 上传及 MLflow 直接访问权限。在线裁判的重评沿用计划冻结的模型与协议，隐藏集禁止使用在线裁判。正式制品仓库及保留策略随目标环境确定。当前 Compose 的基础镜像和同步进程配置见 [服务部署](../docker/README.md)。
 
 ### 架构收敛复测
 

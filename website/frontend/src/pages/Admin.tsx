@@ -297,6 +297,21 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
     }
   }
 
+  async function retryJudge(item: ReviewSubmission) {
+    onError(null);
+    setBusy(item.submission_id);
+    setNotice("");
+    try {
+      await adminApi.retryJudge(item.submission_id);
+      setNotice("已重新提交整份答卷评分");
+      setRefresh((current) => current + 1);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function reviewDirect(item: DirectSubmission, decision: "verify" | "reject") {
     if (!window.confirm(`确认${decision === "verify" ? "通过" : "驳回"} ${item.model} × ${item.harness}？`)) return;
     onError(null);
@@ -354,6 +369,8 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
             ? item.reviewed_set_id === item.assessment_set_id ? "已通过审核" : "旧评分已审核"
             : item.review_status === "rejected" ? "已驳回"
             : item.assessment_set_id ? "待审核"
+            : item.status === "manual_review" ? "裁判待人工处理"
+            : item.status === "retrying" ? "裁判等待重试"
             : item.status === "failed" ? "评分失败" : item.status === "scoring" ? "评分中" : "待评分";
           const tone = verified ? "ok" : pending && item.status !== "failed" ? "pending" : "s";
           return <li key={item.submission_id} className="admin-surface">
@@ -362,11 +379,17 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
               <span className={`pill ${tone}`}>{status}</span>
             </div>
             <p className="admin-muted">{item.dataset} · <code>{item.submission_id}</code></p>
+            {item.judge_error && <p className="admin-muted">
+              裁判状态 <code>{item.judge_error}</code>
+              {item.task_id && <> · 题目 {item.task_id} · 第 {item.repeat_index} 次</>}
+            </p>}
             {item.summary && <dl className="admin-metrics">
               <div><dt>通过率</dt><dd>{item.summary.overall}%</dd></div>
               <div><dt>Trial 覆盖</dt><dd>{item.summary.coverage.submitted} <small>/ {item.summary.coverage.expected}</small></dd></div>
             </dl>}
             <div className="admin-actions">
+              {item.status === "manual_review" && <button className="btn btn-ghost" type="button"
+                disabled={!!busy || loading} onClick={() => retryJudge(item)}>整份重新评分</button>}
               {item.evaluation_id && <Link className="board-report-link"
                 to={`/leaderboard?evaluation=${encodeURIComponent(item.evaluation_id)}#evaluation-report`}>评测报告</Link>}
               {item.assessment_set_id && item.visibility === "public" && <a className="board-report-link"

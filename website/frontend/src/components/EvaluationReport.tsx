@@ -5,6 +5,7 @@ import { useAuth } from "./AuthProvider";
 type FailedTrial = NonNullable<Report["failed_trials"]>[number];
 const displayCount = 20;
 const statuses: Record<string, string> = { queued: "排队中", running: "执行中", cancel_requested: "正在取消",
+  retrying: "等待重试", manual_review: "裁判待人工处理",
   completed: "已完成", failed: "失败", cancelled: "已取消", pending: "等待评分", scoring: "评分中",
   scored: "已评分", not_applicable: "无需评分", timeout: "超时", infra_error: "运行故障",
   invalid_output: "输出格式错误", budget_exceeded: "超出预算", trace_pending: "待导出",
@@ -95,7 +96,7 @@ export default function EvaluationReport({ initialEvaluation }: { initialEvaluat
         .then((next) => {
           if (controller.signal.aborted) return;
           setReport(next);
-          if (["queued", "running", "cancel_requested"].includes(next.status) || ["pending", "scoring"].includes(next.scoring_status)) {
+          if (["queued", "running", "cancel_requested"].includes(next.status) || ["pending", "scoring", "retrying"].includes(next.scoring_status)) {
             timer = window.setTimeout(load, 2000);
           }
         })

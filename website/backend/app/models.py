@@ -213,6 +213,16 @@ class EvaluationJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class JudgeAttempt(Base):
+    __tablename__ = "judge_attempts"
+    job_id: Mapped[str] = mapped_column(ForeignKey("evaluation_jobs.id"), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    repeat_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    attempt: Mapped[int] = mapped_column(Integer, primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class EvaluationJobTiming(Base):
     __tablename__ = "evaluation_job_timings"
     job_id: Mapped[str] = mapped_column(ForeignKey("evaluation_jobs.id", ondelete="CASCADE"), primary_key=True)
