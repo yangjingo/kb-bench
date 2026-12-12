@@ -18,6 +18,8 @@ def test_pi_and_registered_runner_use_the_same_process_layer(tmp_path):
     pi.write_text(
         "import json, sys\n"
         "assert sys.argv[-1] == '题目？\\nA. 甲\\nB. 乙'\n"
+        "for i in range(600): print(json.dumps({'type':'message_update','message':{'role':'assistant',"
+        "'content':[{'type':'text','text':'x'*1024}]}}))\n"
         "print(json.dumps({'type':'message_end','message':{'role':'assistant',"
         "'content':[{'type':'text','text':'A'}], 'stopReason':'stop'}}))\n", encoding="utf-8")
     task = {"id": "q1", "question": "题目？", "format": "single", "options": {"A": "甲", "B": "乙"}}
@@ -31,6 +33,16 @@ def test_pi_and_registered_runner_use_the_same_process_layer(tmp_path):
     row = _run_one([sys.executable, str(runner)], env, tmp_path, {"task": task, "repeat_index": 1},
                    timeout=10, heartbeat=None)
     assert row["output"] == {"answer": "q1"}
+
+
+def test_pi_final_answer_remains_bounded(tmp_path):
+    pi = tmp_path / "large_pi.py"
+    pi.write_text("import json\nprint(json.dumps({'type':'message_end','message':{'role':'assistant',"
+                  f"'content':[{{'type':'text','text':'x'*{OUTPUT_LIMIT + 1}}}]}}}}))\n", encoding="utf8")
+    with pytest.raises(BenchmarkError) as error:
+        _answer([sys.executable, str(pi)], {"id": "t", "question": "Q", "format": "single"},
+                "model", {"VERIFY_LM_API_KEY": "fixture"}, tmp_path, 10)
+    assert error.value.code == "RUNNER_INVALID_OUTPUT"
 
 
 def test_process_deadline_and_output_limit(tmp_path):

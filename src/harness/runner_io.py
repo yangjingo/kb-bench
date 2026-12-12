@@ -23,7 +23,8 @@ class ProcessResult:
     timed_out: bool
 
 
-def run_process(argv, env, work, *, timeout, heartbeat=None, stdin_data=b"", pass_fds=()):
+def run_process(argv, env, work, *, timeout, heartbeat=None, stdin_data=b"", pass_fds=(),
+                stdout_limit=OUTPUT_LIMIT):
     deadline = time.monotonic() + timeout
     heartbeat_at = time.monotonic() + 2
     with TemporaryFile(dir=work) as stdin, TemporaryFile(dir=work) as stdout, TemporaryFile(dir=work) as stderr:
@@ -35,7 +36,7 @@ def run_process(argv, env, work, *, timeout, heartbeat=None, stdin_data=b"", pas
             try:
                 while True:
                     now = time.monotonic()
-                    if os.fstat(stdout.fileno()).st_size > OUTPUT_LIMIT or os.fstat(stderr.fileno()).st_size > OUTPUT_LIMIT:
+                    if os.fstat(stdout.fileno()).st_size > stdout_limit or os.fstat(stderr.fileno()).st_size > OUTPUT_LIMIT:
                         raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
                     if now >= deadline:
                         timed_out = True
@@ -52,7 +53,7 @@ def run_process(argv, env, work, *, timeout, heartbeat=None, stdin_data=b"", pas
                 if process.poll() is None:
                     process.kill()
                     process.wait()
-        if os.fstat(stdout.fileno()).st_size > OUTPUT_LIMIT or os.fstat(stderr.fileno()).st_size > OUTPUT_LIMIT:
+        if os.fstat(stdout.fileno()).st_size > stdout_limit or os.fstat(stderr.fileno()).st_size > OUTPUT_LIMIT:
             raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
         stdout.seek(0)
         stderr.seek(0)

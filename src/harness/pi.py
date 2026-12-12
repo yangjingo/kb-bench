@@ -25,9 +25,11 @@ else:
     from kb_core.model_observation import finish_model_observation, start_model_observation
 
 from .registry import resolve_harness
-from .runner_io import run_process
+from .runner_io import OUTPUT_LIMIT, run_process
 
 
+# Each Pi message_update repeats the growing answer. Bound the stream separately from the final response.
+PI_STREAM_LIMIT = 32 * 1024 * 1024
 PI_GATEWAY_PROTOCOL = "openai-completions"
 
 
@@ -92,7 +94,7 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
     request = start_model_observation(model, "pi_stream", secrets=secrets)
     start = time.monotonic()
     try:
-        result = run_process(argv, env, work, timeout=timeout, heartbeat=heartbeat)
+        result = run_process(argv, env, work, timeout=timeout, heartbeat=heartbeat, stdout_limit=PI_STREAM_LIMIT)
     except BenchmarkError as error:
         error.model_observation = finish_model_observation(request, secrets=secrets)
         raise
@@ -136,6 +138,8 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
                        details={"reason": failure.replace(env["VERIFY_LM_API_KEY"], "[redacted]")[:240]},
                        model_observation=observation, trace_steps=trace_steps)
     text = visible_text.strip().replace(env["VERIFY_LM_API_KEY"], "[redacted]")
+    if len(text.encode("utf-8")) > OUTPUT_LIMIT:
+        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "Pi 最终回答超过大小限制")
     output = {"answer": text}
     if task["format"] not in ("single", "multi"):
         try:
