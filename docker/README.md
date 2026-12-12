@@ -6,15 +6,35 @@
 
 ## 1. 构建镜像
 
-使用 `node:25-bookworm-slim` 构建 `kb-bench:latest` 应用镜像。
+基础镜像使用 `node:25-bookworm-slim`。构建时先安装 uv 0.11.2，再用 `uv python install` 安装 Python 3.11，最后由 `uv sync --frozen` 按锁文件创建虚拟环境并安装后端依赖。
+
+**构建时需要传入代理。** uv 安装程序和 Python 解释器从 Astral 下载。将 `PROXY` 改为构建容器可访问的 HTTP 代理地址。下面同时传入大小写参数，供 APT、curl、uv 和 npm 使用。
+
+在 Linux 或 WSL 中，如果代理监听在 Docker 主机的回环地址上，使用主机网络。示例端口为 `7897`。
 
 ```bash
-docker build -f docker/Dockerfile -t kb-bench:latest .
+PROXY=http://127.0.0.1:7897
+docker build --network=host \
+  --build-arg HTTP_PROXY="$PROXY" --build-arg HTTPS_PROXY="$PROXY" \
+  --build-arg http_proxy="$PROXY" --build-arg https_proxy="$PROXY" \
+  -f docker/Dockerfile -t kb-bench:latest .
 ```
 
-APT（含安全更新）、pip 和 uv 默认使用清华镜像站。前端和评测工具使用 npmmirror。前端安装时统一替换锁文件中的下载主机，保留版本和完整性校验。需要使用内部 npm 仓库时，可通过 `--build-arg NPM_REGISTRY=...` 指定地址。
+在 Windows 上使用 Docker Desktop 时，通过 `host.docker.internal` 访问宿主机代理。若在 WSL 内独立运行 Docker，需确认代理在 WSL 内可达，Windows 的 `127.0.0.1` 可能与 WSL 不互通。
 
-运行镜像保留 Python、Node.js、Nginx、OpenSSL 和 curl。uv、python3-venv、前端构建依赖和 npm 下载缓存只用于构建。Pi、OpenCode、DSH 和 Claude Code 一起安装，安装命令失败时构建会停止。容器回归测试在断网环境下逐一检查四个工具能否启动。
+```powershell
+$proxy = "http://host.docker.internal:7897"
+docker build `
+  --build-arg HTTP_PROXY="$proxy" --build-arg HTTPS_PROXY="$proxy" `
+  --build-arg http_proxy="$proxy" --build-arg https_proxy="$proxy" `
+  -f docker/Dockerfile -t kb-bench:latest .
+```
+
+代理参数只供构建步骤使用，无需写入 `docker/.env`。如果拉取 Node 基础镜像时超时，需在 Docker 引擎或 Docker Desktop 中另行配置代理。
+
+APT（含安全更新）和 Python 包默认使用清华镜像站。前端和评测工具使用 npmmirror。前端安装时统一替换锁文件中的下载主机，保留版本和完整性校验。需要使用内部 npm 仓库时，可通过 `--build-arg NPM_REGISTRY=...` 指定地址。
+
+运行镜像保留 Python 解释器、虚拟环境、Node.js、Nginx、OpenSSL 和 curl。uv、前端构建依赖和 npm 下载缓存只用于构建。Pi、OpenCode、DSH 和 Claude Code 一起安装，安装命令失败时构建会停止。容器回归测试在断网环境下逐一检查四个工具能否启动。
 
 ## 2. 配置
 

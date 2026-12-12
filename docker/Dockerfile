@@ -6,17 +6,17 @@ ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY NPM_CONFIG_UPDATE_NOTIFIER=false
 RUN node -p 'require("node:tls").rootCertificates.join("\n")' > /tmp/ca.crt \
     && sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt update \
-    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt install -y --no-install-recommends python3 ca-certificates nginx openssl curl \
+    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt install -y --no-install-recommends ca-certificates nginx openssl curl \
     && rm -rf /var/lib/apt/lists/* /tmp/ca.crt
 
 FROM base AS build
-ENV PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-    UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
-    UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
-RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
-    && python3 -m venv /opt/kb-tools \
-    && /opt/kb-tools/bin/pip install --no-cache-dir uv==0.11.2
-ENV PATH=/opt/kb-tools/bin:$PATH
+RUN curl -fsSL https://astral.sh/uv/0.11.2/install.sh -o /tmp/install-uv.sh \
+    && UV_UNMANAGED_INSTALL=/usr/local/bin sh /tmp/install-uv.sh
+ENV UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+    UV_PYTHON=3.11 UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy
+RUN uv python install --no-bin "$UV_PYTHON"
+
 WORKDIR /build/backend
 COPY website/backend/pyproject.toml website/backend/uv.lock ./
 RUN uv sync --frozen --no-dev --group server
@@ -41,6 +41,7 @@ RUN npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent opencode
     && rm -rf /root/.npm
 
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app
+COPY --from=build /opt/python /opt/python
 COPY --from=build /opt/venv /opt/venv
 
 WORKDIR /app
