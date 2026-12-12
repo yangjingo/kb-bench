@@ -20,7 +20,8 @@ from zipfile import ZipFile
 from bench_cli.cli import main
 from bench_cli.artifacts import answer_content_digest
 from harness.evaluation import open_session
-from harness.pi import _answer, _prompt, endpoint_digest
+from harness.pi import _answer, endpoint_digest
+from kb_core.bundle import task_prompt
 from harness.runner_io import ProcessResult
 from bench_cli.runner_bundle import run_bundle
 from bench_cli.transport import CliError, _http_error
@@ -486,9 +487,9 @@ class CliContract(unittest.TestCase):
         question = "原始题目？"
         for options in ({"A": "甲", "B": "乙"},
                         [{"label": "A", "text": "甲"}, {"label": "B", "text": "乙"}]):
-            self.assertEqual(_prompt({"question": question, "format": "single", "options": options}),
+            self.assertEqual(task_prompt({"question": question, "format": "single", "options": options}),
                              "原始题目？\nA. 甲\nB. 乙")
-        self.assertEqual(_prompt({"question": question, "format": "short_answer"}), question)
+        self.assertEqual(task_prompt({"question": question, "format": "short_answer"}), question)
 
     def test_pi_rejects_plan_with_old_prompt_protocol(self):
         with self.assertRaises(CliError) as error:

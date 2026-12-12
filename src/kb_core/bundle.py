@@ -19,6 +19,15 @@ class ManifestError(ValueError):
         self.code = code
 
 
+def task_prompt(task):
+    question = task["question"]
+    options = task.get("options")
+    if not options:
+        return question
+    entries = options.items() if isinstance(options, dict) else ((item["label"], item["text"]) for item in options)
+    return question + "\n" + "\n".join(f"{label}. {text}" for label, text in entries)
+
+
 def json_bytes(data, *, sort_keys=False):
     return json.dumps(data, ensure_ascii=False, sort_keys=sort_keys, allow_nan=False, separators=(",", ":")).encode("utf-8")
 

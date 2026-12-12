@@ -74,7 +74,9 @@ uv run --no-sync python -m app.mlflow_score_runs
 
 - **定位评分。** 在 `kb-bench-scores-…` 实验的 Runs 里筛选 `params.submission_id = 'SUBMISSION_ID'`。每份新提交共用一个 Run，初评的 `assessment_set_id` 对应指标 step 0，重评的 `assessment_set_id_1` 对应 step 1，依此类推。历史评分保留原 Run。后台提交记录上的「MLflow 评分」可直达对应 Run。
 - **比较。** 选中同口径的评分 Run，使用 MLflow 原生 Compare。先核对数据集摘要、任务清单、Profile、执行协议和评分规则，再比较正确率、覆盖率、耗时与可观测用量。
-- **检查 Trace。** 同步程序为公开评分生成 Run，并在审核通过后导入已随证据提交的客户端 Trace。在该 Run 的 Traces 中按 `tag.kb_task_id = 'TASK_ID'` 和 `kb_repeat_index` 查看轮次。标签 `kb_stage` 标明归档 archive、托管执行 managed、客户端 client、判分 judge 或审核 review。判分记录尝试次数、耗时、结论或错误代码。审核记录版本、决策和操作者摘要，审核理由及判分理由留在业务库。只有执行时实际采集且成功导入的数据会出现在聚合面板。托管 Trace 的评分反馈由导出 Worker 同步。
+- **查看逐题结果。** Evaluate 按任务与轮次展示作答。筛选 `tag.kb_task_id = 'TASK_ID'` 和 `tag.kb_repeat_index = '1'`。Input 为公开题干与选项，Output 为模型回答或执行失败状态。`kb_stage` 区分托管执行（managed）和客户端提交（client）。初评和重评在同一条 Trace 上显示为 `kb_judge_v1`、`kb_judge_v2` 等，审核通过的托管评分另有可撤销的 `kb_bench_approved_score`。
+- **核对证据。** 客户端答卷审核通过后才可导入。仅提供答卷的行标记为 `submitted_answer`，不计入实测轨迹覆盖率。托管重试摘要保存在根 Span 的 `prior_attempts`，详细步骤保留在封存证据中。Run 的 Artifacts 下按 `events/archive`、`events/judge`、`events/scoring` 和 `events/review` 查归档、判分尝试、评分故障和审核修订。判分与审核理由保留在评测服务中。
+- **升级。** 使用独立 PostgreSQL 角色时重新应用导出角色授权，使其能读取公开题目列。旧 Run 不会自动重写。
 - **缺记录时排查。** 先核对 MLflow 实验及跟踪地址，再核对导出 Worker、审核状态和证据里的 Trace。权威评分、审核和原件均可从评测服务查询。
 
 ## 开发校验

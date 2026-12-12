@@ -152,7 +152,7 @@ Scoped 权限建议为 `dataset:read/publish`、`eval:run/read`、`submission:wr
 
 ## 9. 追踪、重新评分与对比
 
-- MLflow 评分 Experiment 按评测条件分组，每份在线公开提交对应一个 Run，名称以 Submission ID 开头。重评的 AssessmentSet 以独立的指标 step 和版本参数保留。归档、逐题 Judge 尝试与审核修订按事件记录，禁止导出参考答案、评分理由与审核自由文本。一次 Trial attempt 可对应一个根 Trace，保留任务 ID、轮次和 attempt。审核通过的公开客户端 Trace 可导入已采集的可见输入输出；受控 Worker 导出脱敏步骤和获准的评分反馈。 [管理员查找和对比](website.md#mlflow-评分与追踪)
+- MLflow 按评测条件分组。每份在线公开提交对应一个 Run，每个 task ID 和 repeat index 对应一条作答 Trace。根 Span 展示公开题目、选项与提交的原始回答，执行失败时仅写状态。托管执行保留之前的尝试摘要。客户端作答须审核通过才可导入，未采集步骤时不计入轨迹覆盖率。重评使用独立评分集、指标 step 和逐题 Assessment。归档、Judge 尝试与审核历史写入 Run 的 `events/` 制品，禁止导出标准答案、裁判理由或审核自由文本。 [管理员查找和对比](website.md#mlflow-评分与追踪)
 - Artifact Store 留存按权限筛选的答卷、日志和轨迹原件。原生轨迹或 Harbor ATIF 映射步骤、事件和工具调用，缺字段保持缺失。写库后通过 outbox 异步导出 Run/Trace/Assessment，稳定导出键去重并用绑定记录管理重试。MLflow 故障时使用 `trace_pending/trace_failed`，评分继续。正式发布要求的可信执行证据来自权威记录，MLflow 导出单独恢复。
 - 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、检索原文与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
 - `rescore` 用已封存的输出和新的获准 Verifier 评分，产生新 AssessmentSet。仅对规则所需的原始证据齐全的记录开放。保留原评分与审核关系，新评分须单独履行发布条件。

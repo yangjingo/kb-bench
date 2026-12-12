@@ -39,6 +39,7 @@ _GRANTS = {
         "GRANT USAGE ON SEQUENCE public.evaluation_audit_events_id_seq TO {role}",
     ),
     "export": (
+        "GRANT SELECT (dataset_id, task_id, public) ON TABLE public.dataset_tasks TO {role}",
         "GRANT INSERT ON TABLE public.evaluation_jobs TO {role}",
         "GRANT SELECT ON TABLE public.evaluations, public.evaluation_plans, public.evaluation_trials, "
         "public.trial_attempts, public.evaluation_submissions, public.assessment_sets, public.assessments, "

@@ -14,12 +14,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__.startswith('src.'):
-    from src.kb_core.bundle import json_bytes
+    from src.kb_core.bundle import json_bytes, task_prompt
     from src.kb_core.endpoints import checked_url
     from src.kb_core.errors import BenchmarkError
     from src.kb_core.model_observation import finish_model_observation, start_model_observation
 else:
-    from kb_core.bundle import json_bytes
+    from kb_core.bundle import json_bytes, task_prompt
     from kb_core.endpoints import checked_url
     from kb_core.errors import BenchmarkError
     from kb_core.model_observation import finish_model_observation, start_model_observation
@@ -78,17 +78,8 @@ def pi_version(command=None):
     return lines[0]
 
 
-def _prompt(task):
-    question = task["question"]
-    options = task.get("options")
-    if not options:
-        return question
-    entries = options.items() if isinstance(options, dict) else ((item["label"], item["text"]) for item in options)
-    return question + "\n" + "\n".join(f"{label}. {text}" for label, text in entries)
-
-
 def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=None, capture_trace=False):
-    prompt = _prompt(task)
+    prompt = task_prompt(task)
     argv = [*command, "--mode", "json", "--model", f"bench/{model}", "-p", prompt]
     secrets = (env["VERIFY_LM_API_KEY"],)
     request = start_model_observation(model, "pi_stream", secrets=secrets)

@@ -1,4 +1,4 @@
-"""Asynchronous export of allowlisted attempt metadata to MLflow."""
+"""Export one trace per public trial and attach review feedback."""
 
 from __future__ import annotations
 
@@ -7,17 +7,33 @@ import os
 
 from sqlalchemy import select, text
 
+from src.kb_core.bundle import task_prompt
 from src.kb_core.identity import digest
 from src.kb_core.tracing import SPAN_KINDS, redact_spans, valid_window
 from src.kb_core.model_observation import redact_model_observation
-from src.kb_core.trace_protocol import trace_timestamp_ns
+from src.kb_core.trace_protocol import trace_payload, trace_timestamp_ns
 
+from .dataset_service import DEMO, accepted_task, demo_bank, public_demo_task
 from .evaluation_service import _identifier
 from .evaluation_queue import enqueue, fenced, finish
 from .models import (
     Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission,
     EvaluationTrial, TraceRef, TrialAttempt,
 )
+
+
+def trace_secrets():
+    return tuple(value for key, value in os.environ.items() if key.endswith(("_API_KEY", "_TOKEN")) and value)
+
+
+def trial_io(task, row):
+    # A public question and submitted answer are distinct from the verifier's reference and tool payloads.
+    answer = row["output"].get("answer") if row["status"] == "completed" else {"status": row["status"]}
+    question = {"messages": [{"role": "user", "content": task_prompt(task)}]}
+    if isinstance(answer, str):
+        answer = {"messages": [{"role": "assistant", "content": answer}]}
+    return trace_payload([question, answer], trace_secrets())
+
 
 def lock_review(db, submission_id):
     if db.bind.dialect.name == "postgresql":
@@ -55,7 +71,7 @@ def schedule_review_feedback(db, submission, assessment_set, revision, decision)
 
 def deliver(data, db, tenant, snapshot):
     from mlflow import MlflowClient, flush_trace_async_logging, set_tracking_uri
-    from .mlflow_score_runs import existing_trace, submission_run
+    from .mlflow_score_runs import existing_trace, submission_run, sync_judgements
 
     tracking_uri = os.environ["KB_EVAL_MLFLOW_TRACKING_URI"]
     set_tracking_uri(tracking_uri)
@@ -67,7 +83,7 @@ def deliver(data, db, tenant, snapshot):
     export_id = data["export_id"]
     trace_id = existing_trace(client, run, export_id)
     if trace_id:
-        client.get_trace(trace_id, display=False)
+        sync_judgements(db, client, run, submission_id, trace_id=trace_id)
         return run_id, trace_id
     window = data.get("observed_window", [])
     timed = len(window) == 2 and valid_window(*window)
@@ -83,7 +99,7 @@ def deliver(data, db, tenant, snapshot):
             unobserved.append({key: entry[key] for key in ("kind", "status", "duration_ms") if key in entry})
     if unobserved:
         attributes["unobserved_spans"] = json.dumps(unobserved, sort_keys=True)
-    root = client.start_trace("Trial attempt", experiment_id=exp_id, run_id=run_id,
+    root = client.start_trace("Trial attempt", inputs=data["question"], experiment_id=exp_id, run_id=run_id,
                               attributes=attributes, tags={"kb_export_id": export_id, "kb_stage": "managed",
                                   "kb_submission_id": submission_id, "kb_task_id": attributes["task_id"],
                                   "kb_repeat_index": attributes["repeat_index"]},
@@ -95,10 +111,10 @@ def deliver(data, db, tenant, snapshot):
                                  start_time_ns=entry["started_at_ns"])
         status = {"status": "OK" if entry["status"] == "ok" else "ERROR"} if "status" in entry else {}
         client.end_span(root.trace_id, span.span_id, end_time_ns=entry["ended_at_ns"], **status)
-    client.end_trace(root.trace_id, status="OK" if data["status"] == "completed" else "ERROR",
+    client.end_trace(root.trace_id, outputs=data["answer"], status="OK" if data["status"] == "completed" else "ERROR",
                      **({"end_time_ns": window[1]} if timed else {}))
     flush_trace_async_logging()
-    client.get_trace(root.trace_id, display=False)
+    sync_judgements(db, client, run, submission_id, trace_id=root.trace_id)
     return run_id, root.trace_id
 
 
@@ -113,12 +129,19 @@ def export_trace(session_factory, job, exporter=None):
         snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
         attributes = {"evaluation_id": run.id, "repeat_index": str(trial.repeat_index),
                       "execution_attempt": str(attempt.attempt), "terminal_status": attempt.status}
-        if snapshot["visibility"] != "public" or "judge" not in snapshot:
+        if (snapshot["visibility"] != "public" or "judge" not in snapshot or not trial.outcome
+                or ref.attempt != trial.outcome["execution_attempt"]):
             ref.export_status = "skipped"
             finish(db, job)
             db.commit()
             return
         attributes["task_id"] = trial.task_id
+        if ref.attempt > 1:
+            attributes["prior_attempts"] = [
+                {"attempt": prior.attempt, "status": prior.status, "reason_code": prior.detail["reason_code"]}
+                for prior in db.scalars(select(TrialAttempt).where(
+                    TrialAttempt.trial_id == trial.id, TrialAttempt.attempt < ref.attempt).order_by(TrialAttempt.attempt))
+            ]
         spans = redact_spans(attempt.detail.get("spans"))
         observation = redact_model_observation(attempt.detail.get("model_observation"))
         model_spans = [span for span in spans if span["kind"] == "model_request"]
@@ -135,6 +158,10 @@ def export_trace(session_factory, job, exporter=None):
         window = attempt.detail.get("observed_window")
         if isinstance(window, list) and len(window) == 2 and valid_window(*window):
             data["observed_window"] = window
+        dataset = snapshot["dataset"]
+        task = (public_demo_task(demo_bank()[2][trial.task_id]) if dataset == DEMO
+                else accepted_task(db, dataset, trial.task_id))
+        data["question"], data["answer"] = trial_io(task, trial.outcome)
         tenant = run.tenant
         db.commit()
         try:
@@ -158,7 +185,7 @@ def deliver_feedback(data):
     client = mlflow.MlflowClient(tracking_uri=tracking_uri)
     trace_id, revision = data["trace_id"], data["review_revision"]
     trace = client.get_trace(trace_id, display=False)
-    # Current approval is a projection. Immutable review traces retain every revision.
+    # Current approval is a projection. Run artifacts retain every review revision.
     key = "kb_bench_approved_score"
     latest = None
     for prior in trace.info.assessments or ():

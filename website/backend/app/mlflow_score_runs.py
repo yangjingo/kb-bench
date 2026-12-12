@@ -16,7 +16,7 @@ from src.kb_core.identity import digest
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
-from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .models import Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
 
 
@@ -116,6 +116,11 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
         return client.create_run(experiment, run_name=title, tags=tags)
 
 
+def _versions(db, submission_id):
+    return list(db.scalars(select(AssessmentSet.id).where(AssessmentSet.submission_id == submission_id)
+                           .order_by(AssessmentSet.created_at, AssessmentSet.id)))
+
+
 def _publish(db, client, score, submission, snapshot):
     from mlflow.entities import Metric, Param
 
@@ -130,8 +135,7 @@ def _publish(db, client, score, submission, snapshot):
         client.update_run(run_id, name=f'{submission.id} · {run.info.run_name}')
 
     # Each immutable assessment gets its own metric step, even on out-of-order delivery.
-    revisions = list(db.scalars(select(AssessmentSet.id).where(AssessmentSet.submission_id == submission.id)
-                                .order_by(AssessmentSet.created_at, AssessmentSet.id)))
+    revisions = _versions(db, submission.id)
     step = revisions.index(score.id) if "judge" in snapshot else 0
     revision_key = f"assessment_set_id_{step}" if step else "assessment_set_id"
     params = {
@@ -145,6 +149,8 @@ def _publish(db, client, score, submission, snapshot):
     if judge := score.summary.get("judge"):
         params.update({f"judge_{key}": value for key, value in judge.items()})
     missing = [Param(k, str(v)) for k, v in params.items() if v != "" and k not in run.data.params]
+    if "judge" in snapshot:
+        sync_judgements(db, client, run.info, submission.id)
     if run.info.status == "FINISHED" and run.data.params.get(revision_key) == score.id:
         if missing:
             client.log_batch(run_id, params=missing)
@@ -171,28 +177,52 @@ def existing_trace(client, run, export_id):
 
 
 def _publish_event(db, client, submission, snapshot, job):
-    from mlflow import flush_trace_async_logging, set_tracking_uri
-
-    set_tracking_uri(client.tracking_uri)
+    # Evaluate treats every root trace as a sample. Audit records belong to the run.
     run = submission_run(db, client, submission.tenant, submission.id, snapshot, submission.evaluation_id).info
     fields = job.payload["fields"]
-    trace_id = existing_trace(client, run, job.id)
-    if not trace_id:
-        tags = {"kb_export_id": job.id, "kb_submission_id": submission.id, "kb_stage": job.payload["stage"]}
-        for key in ("task_id", "repeat_index", "assessment_set_id", "review_revision", "scoring_job_id"):
-            if key in fields:
-                tags["kb_" + key] = str(fields[key])
-        end = job.payload["timestamp_ns"]
-        start = end - fields.get("judge_latency_ms", 0) * 1_000_000
-        root = client.start_trace("KB-Bench " + job.payload["stage"], experiment_id=run.experiment_id,
-                                  run_id=run.run_id, tags=tags, attributes=fields, start_time_ns=start)
-        trace_id = root.trace_id
-        client.end_trace(trace_id, status="ERROR" if "error" in fields else "OK", end_time_ns=end)
-        flush_trace_async_logging()
-    client.get_trace(trace_id, display=False)
+    stage = job.payload["stage"]
+    path = f"events/{stage}/{job.id}.json"
+    client.log_dict(run.run_id, {"submission_id": submission.id, "stage": stage,
+                                 "timestamp_ns": job.payload["timestamp_ns"], **fields}, path)
     if fields.get("status") == "manual_review" and submission.scoring_status == "manual_review":
         client.set_terminated(run.run_id, status="FAILED")
-    return {"export_status": "exported", "mlflow_run_id": run.run_id, "mlflow_trace_id": trace_id}
+    return {"export_status": "exported", "mlflow_run_id": run.run_id, "mlflow_artifact": path}
+
+
+def sync_judgements(db, client, run, submission_id, *, trace_id=None):
+    """Join completed score versions to trial traces, whichever arrived last."""
+    from mlflow import log_feedback, set_tracking_uri
+    from mlflow.entities import AssessmentSource
+    from .evaluation_tracing import lock_review
+
+    lock_review(db, submission_id)
+    versions = _versions(db, submission_id)
+    if not versions:
+        return
+    set_tracking_uri(client.tracking_uri)
+    page = None
+    while True:
+        traces = [client.get_trace(trace_id, display=False)] if trace_id else client.search_traces(
+            locations=[run.experiment_id], run_id=run.run_id, include_spans=False, page_token=page)
+        for trace in traces:
+            tags = trace.info.tags
+            if tags.get("kb_stage") not in ("managed", "client") or tags["kb_submission_id"] != submission_id:
+                continue
+            recorded = {a.name for a in trace.info.assessments}
+            for version, set_id in enumerate(versions, 1):
+                name = f"kb_judge_v{version}"
+                if name in recorded:
+                    continue
+                item = db.get(Assessment, (set_id, tags["kb_task_id"], int(tags["kb_repeat_index"])))
+                if not item or item.outcome["terminal_status"] != "completed":
+                    continue
+                outcome = item.outcome
+                log_feedback(trace_id=trace.info.trace_id, name=name, value=outcome["pass"],
+                             source=AssessmentSource(source_type="LLM_JUDGE", source_id=outcome.get("judge_model", "judge")),
+                             metadata={"assessment_set_id": set_id, "attempt": str(outcome["judge_attempt"])})
+        if trace_id or not traces.token:
+            break
+        page = traces.token
 
 
 def publish_scores(client, published=None, *, session_factory=SessionLocal):

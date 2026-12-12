@@ -16,7 +16,7 @@ from src.kb_core.tracing import SPAN_KINDS
 
 from .db import SessionLocal
 from .evaluation_service import BundleReference, _bundle_rows, load_artifact
-from .evaluation_tracing import lock_review
+from .evaluation_tracing import lock_review, trace_secrets, trial_io
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 
@@ -43,7 +43,7 @@ def _token_usage(metrics):
     return None
 
 
-def _write_trace(client, run, submission_id, artifact_digest, trial, row, window, usage, steps=()):
+def _write_trace(client, run, submission_id, artifact_digest, trial, row, window, usage, steps, task_input):
     from mlflow import flush_trace_async_logging
     from mlflow.tracing.constant import SpanAttributeKey
 
@@ -55,16 +55,22 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
     if existing_trace(client, run, export_id):
         return False
 
+    source = "client_observed" if window else "submitted_answer"
     attributes = {"task_id": task, "repeat_index": repeat, "execution_attempt": attempt,
-                  "terminal_status": row["status"], "observation_source": "client_observed"}
+                  "terminal_status": row["status"], "observation_source": source}
     if usage:
         attributes[SpanAttributeKey.CHAT_USAGE] = usage
-    root = client.start_trace("KB-Bench client-observed trial", span_type="CHAIN", attributes=attributes,
-                              inputs=steps[0]["inputs"] if steps else None,
-                              start_time_ns=window[0], experiment_id=run.experiment_id, run_id=run.run_id,
+    if task_input:
+        question, answer = trial_io(task_input, row)
+    else:  # Preserve historical, observation-only exports.
+        question = steps[0]["inputs"] if steps else None
+        answer = steps[-1]["outputs"] if steps else None
+    root = client.start_trace("KB-Bench client trial", span_type="CHAIN", attributes=attributes,
+                              inputs=question,
+                              start_time_ns=window[0] if window else None, experiment_id=run.experiment_id, run_id=run.run_id,
                               tags={"kb_export_id": export_id, "kb_submission_id": submission_id,
                                     "kb_stage": "client", "kb_task_id": task, "kb_repeat_index": str(repeat),
-                                    "kb_observation_source": "client_observed"})
+                                    "kb_observation_source": source})
     for step in steps:
         name, kind = SPAN_KINDS[step["kind"]]
         child = client.start_span(name, trace_id=root.trace_id, parent_id=root.span_id, span_type=kind,
@@ -72,8 +78,8 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
         client.end_span(root.trace_id, child.span_id, outputs=step["outputs"],
                         end_time_ns=trace_timestamp_ns(step["ended_at"]),
                         status="OK" if step["status"] == "ok" else "ERROR")
-    client.end_trace(root.trace_id, end_time_ns=window[1], status="OK" if row["status"] == "completed" else "ERROR",
-                     outputs=steps[-1]["outputs"] if steps else None)
+    client.end_trace(root.trace_id, end_time_ns=window[1] if window else None, status="OK" if row["status"] == "completed" else "ERROR",
+                     outputs=answer)
     flush_trace_async_logging()
     client.get_trace(root.trace_id, display=False)
     return True
@@ -84,7 +90,7 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
     from mlflow import set_tracking_uri
     from mlflow.entities import Metric
 
-    from .mlflow_score_runs import find_score_run
+    from .mlflow_score_runs import find_score_run, sync_judgements
 
     set_tracking_uri(client.tracking_uri)
     with session_factory.begin() as db:
@@ -119,7 +125,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         records = {}
         if any(item["path"] == CLIENT_TRACE_PATH for item in artifact.manifest["files"]):
             with ZipFile(io.BytesIO(raw)) as archive, archive.open(CLIENT_TRACE_PATH) as source:
-                records = trace_records(source, {trace_attempt(row) for row in rows.values()})
+                records = trace_records(source, {trace_attempt(row) for row in rows.values()}, secrets=trace_secrets())
+        tasks = {t["id"]: t for t in snapshot["tasks"]} if "judge" in snapshot else {}
         observed = exported = token_observed = input_tokens = output_tokens = 0
         for trial, row in rows.items():
             record = records.get(trace_attempt(row))
@@ -136,7 +143,11 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
                 output_tokens += usage["output_tokens"]
             if window:
                 observed += 1
-                exported += _write_trace(client, run, submission_id, artifact.sha256, trial, row, window, usage, steps)
+            if window or tasks:
+                exported += _write_trace(client, run, submission_id, artifact.sha256, trial, row, window, usage,
+                                         steps, tasks.get(trial[0]))
+        if tasks:
+            sync_judgements(db, client, run, submission_id)
         expected = score.summary["total"]
         metrics = {"client_trace_observed_trials": observed, "client_trace_coverage_pct": 100 * observed / expected,
                    "client_token_observed_trials": token_observed}
