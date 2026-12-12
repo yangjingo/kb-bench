@@ -45,10 +45,9 @@ uv run --no-sync python -m app.evaluation_worker export
 
 ## 公开题集在线判分
 
-默认的 `KB_JUDGE_MODE=objective` 兼容已部署的站点。要启用在线判分，在 API 和 score Worker 的环境中同时配置以下变量，安装后端锁定依赖并重启这两个进程。PostgreSQL 部署先运行 `alembic upgrade head`，再用 `app.worker_roles` 重新授予 score 角色权限。SQLite 在 API 启动时创建逐题记录表。
+公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用现有网关配置，未单独指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。升级前请先处理完旧队列，安装后端锁定依赖并重启这两个进程。PostgreSQL 部署先运行 `alembic upgrade head`，再用 `app.worker_roles` 重新授予 score 角色权限。SQLite 在 API 启动时创建逐题记录表。
 
 ```dotenv
-KB_JUDGE_MODE=online
 VERIFY_LM_BASE_URL=https://gateway.example.org/v1
 VERIFY_LM_MODEL=your-judge-model
 VERIFY_LM_AUTH_SCHEME=Bearer
@@ -59,7 +58,7 @@ VERIFY_LM_API_KEY=
 
 - 正式评测按题保存进度，单次调用超时配置为 20 秒，等待期间每 10 秒续租。调用错误、无效返回或无法确定时，5 秒后重试该题，每题最多尝试 3 次。未判定完成前暂停生成总分。体验场直接显示未判定，接口中的 `pass` 和受影响的汇总值为 `null`。
 - 在“待审核”中查看 `retrying` 或 `manual_review` 对应的原因、题号与重复轮次。恢复网关或修复配置后，使用“整份重新评分”从头发起新任务。也可调用 `POST /api/v2/submissions/{submission_id}/rescore`，请求体为 `{"verifier_version":"dspy-judge/1"}`。已完成的提交保留原审核绑定，新评分生成独立版本。
-- 新成绩通过审核后进入按评分摘要分组的 v2 榜单。旧计划继续使用原口径，首页和公开总榜沿用 v1 历史成绩。切换模式前先完成队列中的在线任务。
+- 新成绩通过审核后进入按评分摘要分组的 v2 榜单。首页和公开总榜保留 v1 历史成绩。旧计划仅供查询，不能继续上传、执行或重评。要重新评测请创建新计划，使用新的幂等键。
 
 **可选真实网关验收**　在后端目录使用上述环境，并设置仓库根目录为 `PYTHONPATH`。仅为本次测试设置 `KB_TEST_LIVE_JUDGE=1`，清除 `KB_TEST_DATABASE_URL` 以使用临时 SQLite，然后运行 `uv run --no-sync python -m pytest tests/test_evaluation_api.py::test_online_demo950_live -q`。测试使用 demo950 的 30 道公开题和带解释的构造答卷，逐题核对预设的 24 对、6 错。通常产生 30 次裁判请求。默认测试跳过真实网关。
 

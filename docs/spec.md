@@ -108,7 +108,7 @@ flowchart TB
 - 评分 `pending → scoring → scored | failed`。错误可在幂等约束下重试。Self-reported 走 `not_applicable`。
 - 审核 `pending → verified | rejected`。复核、撤回通过新事件纠正。待审核或低等级新提交保留已有正式记录。
 
-## 7. 产物提交与客观 Verifier
+## 7. 产物提交与在线判分
 
 三种入口共享计划与判定逻辑。**Managed Run** 由平台执行并产生 bundle。**Artifact Submission** 由第三方上传答案，服务端独立验证。**Trace Submission** 在外部产物基础上加轨迹，用于诊断。
 
@@ -125,7 +125,7 @@ traces/           optional, ATIF or allowlisted native export
 
 上传先做体积、文件数、JSONL、版本、路径与内容摘要检查，再校验计划成员关系和 Trial 唯一性。外部束经鉴权以后先验再固化。unknown/duplicate Trial 拒收，缺失 Trial 按覆盖规则计入，外部自报 `infra_error` 无权重开预算。拒收或重试均不产生半成品榜单。`client_assessment`、外部引用和外部费用可留作诊断并标明来源。`difficulty`、`question_type` 从冻结数据反查。
 
-Verifier 接口为 `verify(task, final_output, golden, rules) → assessment`。输入确定且规则有版本，输出 `score/pass/reason_code/rule_version/evidence_status`。默认客观规则在本地执行。公开集可选用 [DSPy 在线判分](website.md#公开题集在线判分)，此时仅由服务端将作答和评分所需字段交给裁判，证据与引用继续独立校验。执行进程提交评分产物，可信评分进程按计划隔离读取 Golden。首期 reason code 例如 `MATCH`、`WRONG_ANSWER`、`INVALID_FORMAT`、`INVALID_CITATION`，判分与证据分别有结果。
+正式公开评测和体验场共用 [DSPy 在线判分](website.md#公开题集在线判分)。计划冻结裁判模型、网关摘要、提示词摘要和版本。评分进程按计划隔离读取 Golden，并调用 `judge(config, task, answer, golden, rules)`。裁判只判断答案，证据和引用独立核验。空答计为 `EMPTY_ANSWER`。请求异常或结果无法确定时进入重试或人工处理，不生成总分。历史成绩保留原评分摘要。
 
 | 规则 | 判定 |
 |---|---|

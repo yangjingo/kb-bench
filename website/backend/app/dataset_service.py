@@ -18,7 +18,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from src.kb_core.bundle import QUERY_FIELDS, manifest_digest
 from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import canonical_json, digest
-from src.kb_core.verifier import RULE_NAMES, verify
+from src.kb_core.verifier import RULE_NAMES, validate_reference
 
 from .evaluation_auth import ANONYMOUS, fail, require
 from .evaluation_knowledge import load_corpus
@@ -64,10 +64,8 @@ def demo_bank():
 
 
 def _dataset_profiles(status, visibility, task_count, *, has_regression=False):
-    if status != "frozen" or not task_count:
+    if status != "frozen" or not task_count or visibility != "public":
         return []
-    if visibility == "hidden":
-        return [{"profile": "certified", "modes": ["managed"]}]
     profiles = ["smoke", "capability", "full"]
     if has_regression:
         profiles.append("regression")
@@ -301,9 +299,8 @@ def _validate_task(task):
                     Draft202012Validator.check_schema(task.output_schema)
             except SchemaError as exc:
                 raise ValueError("invalid schema") from exc
-        output = ", ".join(expected) if task.format in ("single", "multi") else expected
-        if not verify(task.model_dump(), {"answer": output}, golden, task.rules)["pass"]:
-            raise ValueError("unscorable reference")
+        if task.format not in ("single", "multi"):
+            validate_reference(expected, task.rules)
         canonical_json(task.model_dump())
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError, UnicodeError):
         fail(422, "INVALID_TASK_GOLDEN", "题目参考值、证据或 Schema 无法按规则校验")

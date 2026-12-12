@@ -5,7 +5,6 @@
 
 import hashlib
 import json
-import os
 import random
 import secrets
 
@@ -17,7 +16,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable, judge
-from src.kb_core.playground_judge import judge as legacy_judge
 
 from . import models, schemas
 from .auth import require_admin, require_local_admin, secret_digest
@@ -132,11 +130,6 @@ def playground_bank(db: Session = Depends(get_db)):
 
 
 def _judge_answer(question, text):
-    mode = os.getenv("KB_JUDGE_MODE", "objective")
-    if mode == "objective":
-        return legacy_judge(question["ref"], text)
-    if mode != "online":
-        return None, "invalid_configuration"
     task = {"question": question["q"], "options": question.get("options", []),
             "format": question.get("format")}
     golden = {"answer": question.get("answer_labels") or question["ref"]}

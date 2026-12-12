@@ -292,10 +292,12 @@ def _judge_trial(pool, session_factory, job, config, task, answer, golden, rules
     return future.result()
 
 
-def _online_score(session_factory, job):
+def _score(session_factory, job):
     with session_factory() as db:
         _protect(db, job)
         submission = db.get(EvaluationSubmission, job.resource_id)
+        if job.try_limit <= 0:
+            return _pause_judge(db, job, "attempt_limit")
         try:
             snapshot, bank, trials = scoring_inputs(db, submission)
         except HTTPException as error:
@@ -303,7 +305,7 @@ def _online_score(session_factory, job):
             return _pause_judge(db, job, error.detail["code"])
         config = JudgeConfig.from_env()
         try:
-            if (os.getenv("KB_JUDGE_MODE") != "online" or snapshot["visibility"] != "public"
+            if (snapshot["visibility"] != "public" or "judge" not in snapshot
                     or config.binding() != snapshot["judge"] or digest(snapshot["judge"]) != snapshot["verifier_digest"]):
                 raise JudgeUnavailable("binding_mismatch")
         except JudgeUnavailable as error:
@@ -351,34 +353,6 @@ def _online_score(session_factory, job):
         db.commit()
 
 
-def _score(session_factory, job):
-    with session_factory() as db:
-        submission = db.get(EvaluationSubmission, job.resource_id)
-        online = "judge" in db.get(EvaluationPlan, submission.plan_id).snapshot
-    if online:
-        return _online_score(session_factory, job)
-    with session_factory() as db:
-        _protect(db, job)
-        submission = db.get(EvaluationSubmission, job.resource_id)
-        rescore = job.payload.get("operation") == "rescore"
-        if rescore:
-            if job.fence <= job.try_limit:
-                score_submission(db, submission, identity=job.id)
-            if not finish(db, job, "failed" if job.fence > job.try_limit else "completed"):
-                raise LeaseLost
-        elif submission.scoring_status != "scored":
-            if job.fence > job.try_limit:
-                _set_score_status(db, submission, "failed")
-                finish(db, job, "failed")
-            else:
-                score_submission(db, submission)
-                if not finish(db, job):
-                    raise LeaseLost
-        elif not finish(db, job):
-            raise LeaseLost
-        db.commit()
-
-
 def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=deliver,
              feedback_exporter=deliver_feedback):
     kinds = {"execute": EXECUTION_JOBS, "certified": CERTIFIED_JOBS, "score": SCORING_JOBS,
@@ -419,7 +393,7 @@ def main():
     if args.kind == "execute":
         load_env_file()
     elif args.kind == "score":
-        load_env_file(only={"KB_JUDGE_MODE", "VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY",
+        load_env_file(only={"KB_MODEL_DSV41", "VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY",
                             "VERIFY_LM_AUTH_SCHEME", "VERIFY_LM_MODEL"})
     mode = os.environ.get("KB_WORKER_DATABASE_MODE")
     if mode is not None or args.check:

@@ -38,7 +38,7 @@ class JudgeConfig:
     @classmethod
     def from_env(cls):
         return cls(os.getenv("VERIFY_LM_BASE_URL", "").strip().rstrip("/"),
-                   os.getenv("VERIFY_LM_API_KEY", ""), os.getenv("VERIFY_LM_MODEL", "").strip(),
+                   os.getenv("VERIFY_LM_API_KEY", ""), (os.getenv("VERIFY_LM_MODEL") or os.getenv("KB_MODEL_DSV41", "")).strip(),
                    os.getenv("VERIFY_LM_AUTH_SCHEME", "Bearer"))
 
     def binding(self):

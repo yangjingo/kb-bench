@@ -17,6 +17,14 @@ def fake_dspy(verdict, reason="fixture"):
     )
 
 
+def test_gateway_reuses_existing_model_unless_overridden(monkeypatch):
+    monkeypatch.delenv("VERIFY_LM_MODEL", raising=False)
+    monkeypatch.setenv("KB_MODEL_DSV41", "existing-model")
+    assert JudgeConfig.from_env().model == "existing-model"
+    monkeypatch.setenv("VERIFY_LM_MODEL", "dedicated-model")
+    assert JudgeConfig.from_env().model == "dedicated-model"
+
+
 def test_judge_accepts_dspy_verdict():
     config = JudgeConfig("https://judge.invalid/v1", "test-secret", "judge-model")
     with patch.dict(sys.modules, {"dspy": fake_dspy("correct")}):

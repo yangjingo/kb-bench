@@ -11,7 +11,6 @@ from sqlalchemy.exc import IntegrityError
 
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
-from src.kb_core.verifier import RULE_VERSION
 
 from .api import _invalidate
 from .dataset_service import audit, dataset_record, page
@@ -19,7 +18,7 @@ from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (
     MAX_MANAGED_BUNDLE, BundleReference, _bundle_rows, _frozen_bank, _identifier, comparison_conditions,
-    attempt_observations, latest_assessment, load_artifact, summarize_resources,
+    attempt_observations, latest_assessment, load_artifact, require_online_plan, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import SCORING_JOBS, enqueue, enqueue_publication, scoring_job_for, submission_scoring_status
@@ -301,7 +300,8 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
     limits = lock_admission(db, principal.tenant)
     row = _submission(db, submission_id, principal)
     snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
-    if body.verifier_version != snapshot.get("judge", {}).get("version", RULE_VERSION):
+    require_online_plan(snapshot)
+    if body.verifier_version != snapshot["judge"]["version"]:
         fail(422, "VERIFIER_NOT_APPROVED", "该 Verifier 版本未注册")
     request_key = f"{principal.identity}:rescore:{row.id}:{idempotency_key}" if idempotency_key else None
     job_key = _identifier("rescore", request_key)
@@ -311,7 +311,7 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
     if job is None and request_key is not None:
         job = db.get(EvaluationJob, f"{SCORING_JOBS[1]}_{job_key}")
     if job is None:
-        recovering = row.scoring_status == "manual_review" and "judge" in snapshot
+        recovering = row.scoring_status == "manual_review"
         if row.scoring_status != "scored" and not recovering:
             fail(409, "ASSESSMENT_PENDING", "需要已封存的作答和一次完整评分")
         require_queue_capacity(db, principal.tenant, limits)

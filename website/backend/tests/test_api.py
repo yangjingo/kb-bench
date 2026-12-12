@@ -232,7 +232,6 @@ def test_direct_submissions_preserve_history():
 def test_online_playground_uses_raw_answer_and_never_counts_uncertain(monkeypatch):
     from src.kb_core.llm_judge import JudgeUnavailable
 
-    monkeypatch.setenv("KB_JUDGE_MODE", "online")
     monkeypatch.setattr("app.api.llm.MODELS", {
         "a": {"label": "First", "enabled": True}, "b": {"label": "Second", "enabled": True},
     })

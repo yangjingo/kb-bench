@@ -15,9 +15,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.kb_core.bundle import BUNDLE_CONTEXT_FIELDS, answer_content_digest, manifest_digest, manifest_files
-from src.kb_core.certification import has_certified_proof
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
-from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION, evidence_metrics, verify
+from src.kb_core.verifier import evidence_metrics
 
 from .dataset_service import DEMO, audit, bytes_digest as _digest, dataset_record, demo_bank, scoring_rules_digest, trusted_bank
 from .evaluation_auth import Principal, fail as _fail, owns
@@ -25,10 +24,8 @@ from .evaluation_knowledge import observed_retrieval
 from .evaluation_pricing import attempt_costs
 from .evaluation_queue import enqueue_publication
 from .evidence_store import EvidenceUnavailable, bundle_duration_ms, read_object, seal_object
-from .models import Assessment, AssessmentSet, Content, Evaluation, EvaluationPlan, EvaluationSubmission, EvaluationTrial
-from .models import EvidenceUpload, Submission, SubmissionArtifact, TrialAttempt
-from .schemas import ResultItem, SubmissionIn
-from .services.aggregation import aggregate_results
+from .models import Assessment, AssessmentSet, Evaluation, EvaluationPlan, EvaluationSubmission, EvaluationTrial
+from .models import EvidenceUpload, SubmissionArtifact, TrialAttempt
 
 MAX_UPLOAD = 2 * 1024 * 1024
 MAX_MANAGED_BUNDLE = 32 * 1024 * 1024
@@ -78,6 +75,11 @@ def latest_assessment(db, submission):
                      .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1))
 
 
+def require_online_plan(snapshot):
+    if "judge" not in snapshot or snapshot["visibility"] != "public":
+        _fail(409, "PLAN_RETIRED", "旧计划仅供查询，请使用新的幂等键创建公开评测计划")
+
+
 def _owned_plan(db, plan_id, principal, *, active=False, write=False):
     row = db.get(EvaluationPlan, plan_id)
     if row is None or not owns(principal, row.snapshot) or write and row.snapshot.get("actor", "local") != principal.actor:
@@ -85,6 +87,8 @@ def _owned_plan(db, plan_id, principal, *, active=False, write=False):
     snapshot = row.snapshot
     if snapshot.get("visibility") == "hidden" and not principal.has("dataset:read"):
         _fail(404, "PLAN_NOT_FOUND", "未找到评测计划")
+    if active:
+        require_online_plan(snapshot)
     expiry = snapshot.get("expires_at")
     if active and expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
         _fail(409, "PLAN_EXPIRED", "评测计划已过期")
@@ -208,28 +212,22 @@ def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
     return manifest, trials
 
 
-def score_trials(snapshot, bank, trials, *, managed_retrieval=False, decisions=None):
+def score_trials(snapshot, bank, trials, *, decisions, managed_retrieval=False):
     outcomes = {}
     binding = snapshot.get("retrieval_binding") if managed_retrieval else None
     for key in expected_trials(snapshot):
         row = trials.get(key)
-        public, golden, rules = bank[key[0]]
+        public, golden, _ = bank[key[0]]
         retrieval_hit = observed_retrieval(binding, row, golden) if binding and row else None
         result = {"pass": False, "score": 0, "reason_code": "MISSING",
-                  "rule_version": snapshot.get("verifier_version", RULE_VERSION),
+                  "rule_version": snapshot["verifier_version"],
                   "evidence_status": "unobserved", "citation_hit": None, "retrieval_hit": retrieval_hit}
         status = row["status"] if row else "missing"
-        if status == "completed" and "judge" in snapshot:
+        if status == "completed":
             decision = decisions[key]
             result.update(evidence_metrics(row["output"], golden, retrieval_hit))
             result.update(decision, score=int(decision["pass"]),
                           reason_code=decision.get("reason_code", "MATCH" if decision["pass"] else "WRONG_ANSWER"))
-        elif status == "completed":
-            try:
-                result = verify(public, row["output"], golden, rules, observed_retrieval=retrieval_hit)
-            except (ValueError, KeyError, TypeError):
-                status = "verifier_error"
-                result["reason_code"] = "VERIFIER_ERROR"
         elif row:
             result["reason_code"] = status.upper()
         outcomes[key] = {**result, "terminal_status": status, "difficulty": public["difficulty"],
@@ -279,7 +277,7 @@ def score_summary(outcomes, submitted):
     return summary
 
 
-def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, identity=None, verifier_digest=RULE_DIGEST):
+def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, verifier_digest, identity=None):
     set_id = _identifier("asmt", identity or submission_id)
     db.add(AssessmentSet(id=set_id, submission_id=submission_id, verifier_digest=verifier_digest,
                          rules_digest=rules_digest, summary=summary))
@@ -287,26 +285,6 @@ def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, ide
     db.add_all([Assessment(assessment_set_id=set_id, task_id=task, repeat_index=repeat, outcome=outcome)
                 for (task, repeat), outcome in outcomes.items()])
     return set_id
-
-
-def _project_demo(db, submission_id, snapshot, outcomes, summary):
-    if (snapshot["dataset"] != DEMO or snapshot["profile"] != "full" or not summary["complete"]
-            or snapshot["agent_config"]["harness"]["name"].upper() not in {"PI", "OPENCODE", "DSH"}):
-        return False
-    config = snapshot["agent_config"]
-    now = datetime.now(timezone.utc)
-    aggregate = aggregate_results(SubmissionIn(
-        model=config["model"]["snapshot"], harness=config["harness"]["name"].upper(), date=now.date().isoformat(),
-        config=f"{config['harness']['name']} {config['harness']['revision']}",
-        note=f"服务端按冻结答案重算 {summary['passed']}/{summary['total']}。",
-        results=[ResultItem(id=task_id, pass_=result["pass"], difficulty=result["difficulty"],
-                            question_type=result["question_type"]) for (task_id, _), result in outcomes.items()],
-    ))
-    leaderboard = db.get(Content, "leaderboard_meta")
-    if leaderboard:
-        leaderboard.data = {**(leaderboard.data or {}), "updated_at": now.isoformat(timespec="seconds")}
-    db.add(Submission(id=submission_id, **aggregate["fields"]))
-    return True
 
 
 def scoring_inputs(db, submission):
@@ -328,26 +306,20 @@ def scoring_inputs(db, submission):
     return snapshot, _frozen_bank(db, snapshot), trial_rows
 
 
-def score_submission(db, submission, *, identity=None, decisions=None, inputs=None):
-    snapshot, bank, trial_rows = inputs or scoring_inputs(db, submission)
+def score_submission(db, submission, *, decisions, inputs, identity=None):
+    snapshot, bank, trial_rows = inputs
     upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
     artifact = db.get(SubmissionArtifact, submission.id)
     outcomes = score_trials(snapshot, bank, trial_rows, decisions=decisions, managed_retrieval=(
         submission.source == "managed" and bool(submission.evaluation_id) and artifact is not None
     ))
     summary = score_summary(outcomes, len(trial_rows))
-    if "judge" in snapshot:
-        summary["judge"] = snapshot["judge"]
+    summary["judge"] = snapshot["judge"]
     if submission.evaluation_id is None:
         summary["total_duration_ms"] = bundle_duration_ms(trial_rows.values(), summary["total"])
-    if (not identity and submission.source == "managed" and submission.evaluation_id and artifact
-            and snapshot.get("verifier_digest") == RULE_DIGEST and has_certified_proof(snapshot, trial_rows, summary)):
-        run = db.get(Evaluation, submission.evaluation_id)
-        if run.status == "completed":
-            submission.trust_level = "certified"
     set_id = store_assessments(db, submission.id, outcomes, summary,
                                snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"], identity=identity,
-                               verifier_digest=snapshot["verifier_digest"] if "judge" in snapshot else RULE_DIGEST)
+                               verifier_digest=snapshot["verifier_digest"])
     if snapshot["visibility"] == "public":
         enqueue_publication(db, "score_export", submission.id, set_id)
     assessment = {"submission_id": submission.id, "assessment_set_id": set_id, "plan_id": submission.plan_id,
@@ -356,8 +328,6 @@ def score_submission(db, submission, *, identity=None, decisions=None, inputs=No
     if not identity:
         if upload:
             upload.assessment = assessment
-        if "judge" not in snapshot:
-            _project_demo(db, submission.id, snapshot, outcomes, summary)
         submission.scoring_status = "scored"
     actor = Principal(submission.tenant, submission.actor, frozenset())
     audit(db, actor, submission.id, "submission.scored", assessment_set_id=set_id)

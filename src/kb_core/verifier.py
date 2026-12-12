@@ -1,4 +1,4 @@
-"""Network-free, deterministic assessments bound to frozen rules and Golden."""
+"""Reference validation for dataset publication and independent evidence metrics."""
 
 from __future__ import annotations
 
@@ -6,13 +6,7 @@ import re
 import unicodedata
 from decimal import Decimal, DecimalException, localcontext
 
-from .choice import parse_choices
-from .identity import digest
-
-
-RULE_VERSION = "knowledge-objective/1"
 RULE_NAMES = frozenset({"exact_match", "alias_match", "set_match", "numeric_match", "schema_match"})
-RULE_DIGEST = digest({"version": RULE_VERSION, "rules": sorted(RULE_NAMES), "evidence": "citation-allowlist/1"})
 _NUMBER = re.compile(r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(\S.*?)?\s*\Z")
 _INVALID = object()
 
@@ -64,63 +58,42 @@ def _set_members(items):
     return unique
 
 
-def _compare(task, response, expected, rule):
+def validate_reference(expected, rule):
+    """Reject malformed references at publication time, without grading any candidate."""
     kind = rule["kind"]
-    if task.get("format") in ("single", "multi") and task.get("options"):
-        actual = parse_choices(response, task)
-        if actual is None or not isinstance(expected, list):
-            return _INVALID
-        return actual == sorted(expected)
+    if kind not in RULE_NAMES:
+        raise ValueError("unknown reference rule")
     if kind == "numeric_match":
         try:
             with localcontext() as context:
                 context.prec = 80
-                units = rule.get("units", {"": 1})
-                default = rule.get("default_unit", "")
-                actual = _quantity(response, units, default)
-                target = _quantity(expected, units, default)
-                absolute = _number(rule.get("abs_tol", 0))
-                relative = _number(rule.get("rel_tol", 0))
-                if min(absolute, relative) < 0:
-                    return _INVALID
-                return abs(actual - target) <= max(absolute, relative * abs(target))
-        except (DecimalException, ValueError, TypeError):
-            return _INVALID
-    if kind == "set_match":
-        actual, target = _set_members(response), _set_members(expected)
-        if actual is _INVALID or target is _INVALID:
-            return _INVALID
-        if "options" in rule:
-            options = _set_members(rule["options"])
-            if options is _INVALID or not actual <= options:
-                return _INVALID
-        return actual == target
-    if kind == "schema_match":
-        return _schema(response, expected, rule)
-    actual, target = _normal(response), _normal(expected)
-    if actual is _INVALID or target is _INVALID:
-        return _INVALID
-    return actual == target or (kind == "alias_match" and actual in {_normal(v) for v in rule.get("aliases", [])})
+                _quantity(expected, rule.get("units", {"": 1}), rule.get("default_unit", ""))
+                if min(_number(rule.get("abs_tol", 0)), _number(rule.get("rel_tol", 0))) < 0:
+                    raise ValueError("negative tolerance")
+        except DecimalException as exc:
+            raise ValueError("invalid quantity") from exc
+    elif kind == "set_match":
+        members = _set_members(expected)
+        options = _set_members(rule["options"]) if "options" in rule else members
+        if members is _INVALID or options is _INVALID or not members <= options:
+            raise ValueError("invalid reference set")
+    elif kind == "schema_match":
+        from jsonschema import Draft202012Validator
+        from referencing import Registry
+        from referencing.exceptions import Unresolvable
 
-
-def _schema(response, expected, rule):
-    from jsonschema import Draft202012Validator
-    from referencing import Registry
-    from referencing.exceptions import Unresolvable
-
-    schema = rule.get("schema")
-    if not isinstance(schema, dict) or not isinstance(response, dict) or not isinstance(expected, dict):
-        return _INVALID
-    try:
-        if not Draft202012Validator(schema, registry=Registry()).is_valid(response):
-            return _INVALID
-    except Unresolvable:
-        return _INVALID
-    checks = [_compare({}, response.get(key), expected.get(key), field)
-              for key, field in rule.get("fields", {}).items()]
-    if _INVALID in checks:
-        return _INVALID
-    return all(checks)
+        schema = rule.get("schema")
+        if not isinstance(schema, dict) or not isinstance(expected, dict):
+            raise ValueError("invalid structured reference")
+        try:
+            if not Draft202012Validator(schema, registry=Registry()).is_valid(expected):
+                raise ValueError("reference does not match schema")
+        except Unresolvable as exc:
+            raise ValueError("unresolved reference") from exc
+        for key, field in rule.get("fields", {}).items():
+            validate_reference(expected[key], field)
+    elif _normal(expected) is _INVALID:
+        raise ValueError("invalid reference")
 
 
 def _citations(output, golden):
@@ -140,18 +113,3 @@ def evidence_metrics(output, golden, observed_retrieval):
     evidence, citation_hit = _citations(output, golden)
     return {"evidence_status": evidence, "citation_hit": citation_hit,
             "retrieval_hit": observed_retrieval if isinstance(observed_retrieval, bool) else None}
-
-
-def verify(task, final_output, golden, rules, *, observed_retrieval=None):
-    """Score answer and evidence independently. Only the controller supplies observed retrieval."""
-    if not isinstance(final_output, dict):
-        final_output = {}
-    if rules.get("kind") not in RULE_NAMES:
-        raise ValueError("unknown frozen scorer")
-    matches = _compare(task, final_output.get("answer"), golden["answer"], rules)
-    correct = matches is True
-    reason = "INVALID_FORMAT" if matches is _INVALID else "MATCH" if correct else "WRONG_ANSWER"
-    return {
-        "score": int(correct), "pass": correct, "reason_code": reason,
-        "rule_version": RULE_VERSION, **evidence_metrics(final_output, golden, observed_retrieval),
-    }

@@ -33,10 +33,24 @@ from src.bench_cli.artifacts import manifest_digest
 from src.bench_cli.transport import CliError
 from src.kb_core.identity import agent_identity, digest
 from src.kb_core.llm_judge import JUDGE_VERSION, JudgeUnavailable
-from src.kb_core.verifier import RULE_VERSION, verify
+from src.kb_core.verifier import evidence_metrics, validate_reference
 
 
-def test_pi_bundle_updates_existing_board_without_trusting_client_score(tmp_path, monkeypatch):
+@pytest.fixture(autouse=True)
+def offline_gateway(request, monkeypatch):
+    if request.node.name == "test_online_demo950_live":
+        return
+    monkeypatch.setenv("VERIFY_LM_MODEL", "fixture-judge")
+    monkeypatch.setenv("VERIFY_LM_BASE_URL", "https://judge.invalid/v1")
+    monkeypatch.setenv("VERIFY_LM_API_KEY", "judge-secret")
+
+    def judge(config, task, answer, golden, rules):
+        return {"pass": answer == golden["answer"]}
+
+    monkeypatch.setattr("app.evaluation_worker.judge", judge)
+
+
+def test_pi_bundle_keeps_legacy_board_separate_without_trusting_client_score(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{(tmp_path / 'evaluation.db').as_posix()}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -48,7 +62,6 @@ def test_pi_bundle_updates_existing_board_without_trusting_client_score(tmp_path
     monkeypatch.setitem(app.dependency_overrides, get_db, test_db)
     monkeypatch.setattr("app.api._cache", {})
     monkeypatch.setenv("KB_API_TOKEN", "test-evaluation-token")
-    monkeypatch.setenv("KB_EVAL_INLINE_SCORING", "1")
     monkeypatch.setenv("KB_ARTIFACT_ROOT", str(tmp_path / "objects"))
     token = {"X-Api-Token": "test-evaluation-token"}
     client = TestClient(app)
@@ -95,7 +108,9 @@ def test_pi_bundle_updates_existing_board_without_trusting_client_score(tmp_path
     assert client.post("/api/v2/submissions/validate", headers=token, json=reference).json()["valid"]
     submitted = client.post("/api/v2/submissions", headers=token, json=reference)
     assert submitted.status_code == 202, submitted.text
-    result = submitted.json()
+    assert submitted.json()["status"] == "pending"
+    assert run_once("score", session_factory=sessions)
+    result = client.post("/api/v2/submissions", headers=token, json=reference).json()
     assert result["passed"] == 0
     assert result["total"] == 30
     assert result["review_status"] == "pending"
@@ -117,8 +132,10 @@ def test_pi_bundle_updates_existing_board_without_trusting_client_score(tmp_path
     assert admin.post(review_path, headers={"Origin": "http://untrusted.test"}, json=review).status_code == 403
     assert admin.post(review_path, headers=origin, json=review).status_code == 200
     entries = client.get("/api/v1/leaderboard").json()["entries"]
-    row, = [entry for entry in entries if entry["id"] == result["submission_id"]]
-    assert (row["model"], row["harness"], row["overall"]) == ("fixture/deepseek-v4.1-flash", "PI", 0)
+    assert all(entry["id"] != result["submission_id"] for entry in entries)
+    board, = client.get("/api/v2/leaderboards").json()["items"]
+    row, = client.get(f"/api/v2/leaderboards/{board['board_id']}/entries").json()["items"]
+    assert row["assessment_set_id"] == receipt["assessment_set_id"]
     engine.dispose()
 
 
@@ -139,7 +156,6 @@ def evaluation_store(tmp_path, monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_db, test_db)
     monkeypatch.setattr("app.api._cache", {})
     monkeypatch.setenv("KB_ARTIFACT_ROOT", str(tmp_path / "objects"))
-    monkeypatch.delenv("KB_EVAL_INLINE_SCORING", raising=False)
     monkeypatch.setenv("KB_EVAL_TOKENS", json.dumps({
         "owner-test": {"tenant": "a", "actor": "owner", "scopes": ["*"]},
         "reader-test": {"tenant": "a", "actor": "reader", "scopes": ["dataset:read", "eval:read"]},
@@ -242,7 +258,7 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatc
     ], visibility="hidden")
     assert client.get(hidden).status_code == 404
     assert client.get(hidden, headers={"Authorization": "Bearer other-tenant"}).status_code == 404
-    assert client.get(hidden, headers=auth).json()["profiles"] == [{"profile": "certified", "modes": ["managed"]}]
+    assert client.get(hidden, headers=auth).json()["profiles"] == []
     assert client.get(hidden + "/manifest", headers=auth).status_code == 404
     assert client.get(hidden + "/tasks", headers=auth).status_code == 404
     overlap = "/api/v2/datasets/overlap-test@fixture"
@@ -252,19 +268,9 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatc
     assert client.post(overlap + "/tasks/bulk", headers=auth, json={"tasks": [_task(1)]}).status_code == 200
     rejected = client.post(overlap + "/publish", headers=auth)
     assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "DATASET_OVERLAP"
-    with monkeypatch.context() as deployment:
-        deployment.setenv("KB_DEPLOYMENT_MODE", "single")
-        denied = client.post("/api/v2/evaluations/plan", headers=auth, json={
-            "dataset": "private-test@fixture", "profile": "certified", "execution_mode": "managed",
-            "agent_config": _pi_config(),
-        })
-        assert denied.status_code == 503 and denied.json()["error"]["code"] == "CERTIFIED_ISOLATION_REQUIRED"
-    preview = _plan(client, auth, "private-test@fixture", "managed", "certified", dry_run=True)
-    assert "tasks" not in preview and "task_coverage" not in preview
-    assert preview["admission"] == {"ready": False, "reason_code": "CERTIFIED_RUNNER_UNAVAILABLE"}
     certified = {"dataset": "private-test@fixture", "profile": "certified", "execution_mode": "managed",
                  "agent_config": _pi_config()}
-    assert client.post("/api/v2/evaluations/plan", headers=auth, json=certified).status_code == 503
+    assert client.post("/api/v2/evaluations/plan", headers=auth, json=certified).status_code == 403
     assert client.post("/api/v2/evaluations/plan", headers={"Authorization": "Bearer uncertified-test"},
                        json={**certified, "dry_run": True}).status_code == 403
     with sessions() as db:
@@ -450,7 +456,7 @@ def test_partial_submission_queues_scores_and_keeps_reviewed_assessment(evaluati
     assert client.get("/api/v2/submissions", params=search, headers=read_only).status_code == 403
     assert client.post(f"/api/v2/submissions/{identifier}/review", headers=auth, json=review).status_code == 409
     rescore = client.post(f"/api/v2/submissions/{identifier}/rescore", headers=auth,
-                          json={"verifier_version": "knowledge-objective/1"})
+                          json={"verifier_version": JUDGE_VERSION})
     assert rescore.status_code == 202 and run_once("score", session_factory=sessions)
     current = client.get(reply.headers["Location"], headers=auth).json()
     assert current["reviewed_set_id"] == base_set and current["assessment_set_id"] != base_set
@@ -706,7 +712,7 @@ def test_regression_gate_pins_baseline_score_and_fails_closed(evaluation_store):
 
     with sessions() as db:
         submission = db.query(EvaluationSubmission).filter_by(evaluation_id=base).one().id
-    revised = client.post(f"/api/v2/submissions/{submission}/rescore", headers=auth, json={"verifier_version": RULE_VERSION})
+    revised = client.post(f"/api/v2/submissions/{submission}/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION})
     assert revised.status_code == 202 and run_once("score", session_factory=sessions)
     assert client.get(f"/api/v2/evaluations/{base}/results", headers=auth).json()["assessment_set_id"] != baseline_score
     assert comparison(tolerated)["base"]["assessment_set_id"] == baseline_score
@@ -762,7 +768,7 @@ def test_comparison_pages_changes_for_public_assessment_revisions(evaluation_sto
 
     with sessions() as db:
         submission = db.query(EvaluationSubmission).filter_by(evaluation_id=runs[1]).one().id
-    revised = client.post(f"/api/v2/submissions/{submission}/rescore", headers=auth, json={"verifier_version": RULE_VERSION})
+    revised = client.post(f"/api/v2/submissions/{submission}/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION})
     assert revised.status_code == 202 and run_once("score", session_factory=sessions)
     stale = client.get(path, headers=auth, params={**query, "cursor": cursor})
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "COMPARISON_CURSOR_STALE"
@@ -1152,7 +1158,7 @@ def test_frozen_knowledge_measures_retrieval_independently_of_citations(evaluati
     failed = client.get(f"/api/v2/evaluations/{changed['evaluation_id']}/results", headers=auth).json()
     assert failed["status"] == "failed" and failed["summary"]["retrieval"]["observed"] == 0
     corpus.unlink()
-    rescored = client.post(f"{path}/rescore", headers=auth, json={"verifier_version": "knowledge-objective/1"})
+    rescored = client.post(f"{path}/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION})
     assert rescored.status_code == 202 and run_once("score", session_factory=sessions)
     rescored_view = client.get(path, headers=auth).json()
     assert rescored_view["assessment_set_id"] != score_set
@@ -1356,7 +1362,7 @@ def test_queue_limit_releases_closed_jobs_and_preserves_replay(evaluation_store,
     assert run_once("score", session_factory=sessions)
 
     rescore_path = f"{upload_path}/{queued.json()['submission_id']}/rescore"
-    payload = {"verifier_version": "knowledge-objective/1"}
+    payload = {"verifier_version": JUDGE_VERSION}
     requested = client.post(rescore_path, headers={**auth, "Idempotency-Key": "rescore-once"}, json=payload)
     assert requested.status_code == 202
     replayed = client.post(rescore_path, headers={**auth, "Idempotency-Key": "rescore-once"}, json=payload)
@@ -1523,28 +1529,35 @@ def test_evaluation_report_preserves_coverage_and_protects_trace(evaluation_stor
         job = db.query(EvaluationJob).filter_by(kind="score_artifact", status="queued").one()
         job.try_limit = 0
     assert run_once("score", session_factory=sessions)
-    assert report(broken)["scoring_status"] == "failed"
+    assert report(broken)["scoring_status"] == "manual_review"
 
 
-def test_config_identity_and_objective_rule_boundaries():
+def test_config_identity():
     config = _pi_config()
     config["harness"]["tools"] = ["b", "a"]
     same = {**config, "harness": {**config["harness"], "tools": ["a", "b", "a"]}, "notes": "display only"}
     assert agent_identity(config) == agent_identity(same)
     assert agent_identity(config) != agent_identity({**config, "harness": {**config["harness"], "skills": ["b", "a"]}})
-    aliases = {"kind": "alias_match", "aliases": ["ＮＥＵＴＲＡＬ"]}
-    assert verify({}, {"answer": " neutral "}, {"answer": "n"}, aliases)["pass"]
+
+
+def test_reference_validation_and_evidence_are_independent():
     numeric = {"kind": "numeric_match", "units": {"m": 1, "cm": "0.01"}, "default_unit": "m", "abs_tol": "0.1"}
-    assert verify({}, {"answer": "90 cm"}, {"answer": 1}, numeric)["pass"]
-    assert not verify({}, {"answer": "89 cm"}, {"answer": 1}, numeric)["pass"]
-    assert verify({}, {"answer": ["x", "x"]}, {"answer": ["x"]}, {"kind": "set_match"})["reason_code"] == "INVALID_FORMAT"
+    validate_reference("90 cm", numeric)
+    with pytest.raises(ValueError):
+        validate_reference("90 kg", numeric)
+    with pytest.raises(ValueError):
+        validate_reference(1, {**numeric, "abs_tol": -1})
+    with pytest.raises(ValueError):
+        validate_reference(["x", "x"], {"kind": "set_match"})
     golden = {"answer": {"ok": True}, "citations": ["source#1"]}
     structured = {"kind": "schema_match", "schema": {"type": "object", "required": ["ok"]},
                   "fields": {"ok": {"kind": "exact_match"}}}
-    assert verify({}, {"answer": {"ok": True}}, golden, structured)["evidence_status"] == "missing"
-    wrong = verify({}, {"answer": {"ok": False}, "citations": ["source#1"]}, golden, structured)
-    assert not wrong["pass"] and wrong["citation_hit"] and wrong["retrieval_hit"] is None
-
+    validate_reference(golden["answer"], structured)
+    with pytest.raises(ValueError):
+        validate_reference({}, structured)
+    assert evidence_metrics({}, golden, None)["evidence_status"] == "missing"
+    evidence = evidence_metrics({"answer": {"ok": False}, "citations": ["source#1"]}, golden, None)
+    assert evidence["citation_hit"] and evidence["retrieval_hit"] is None
 
 
 def test_score_publication_survives_remote_success_and_local_failure(evaluation_store, tmp_path, monkeypatch):
@@ -1593,10 +1606,6 @@ def test_score_publication_survives_remote_success_and_local_failure(evaluation_
 @pytest.fixture
 def online_store(evaluation_store, monkeypatch):
     client, auth, sessions = evaluation_store
-    monkeypatch.setenv("KB_JUDGE_MODE", "online")
-    monkeypatch.setenv("VERIFY_LM_MODEL", "fixture-judge")
-    monkeypatch.setenv("VERIFY_LM_BASE_URL", "https://judge.invalid/v1")
-    monkeypatch.setenv("VERIFY_LM_API_KEY", "judge-secret")
     _publish(client, auth, "semantic", [_task(1), _task(2)])
     return client, auth, sessions
 
@@ -1622,7 +1631,6 @@ def _expire_score(sessions):
 
 def test_online_resume_and_immutable_review(online_store, monkeypatch):
     client, auth, sessions = online_store
-    monkeypatch.setenv("KB_EVAL_INLINE_SCORING", "1")
     path, plan = _online_submission(client, auth)
     called = []
 
@@ -1653,7 +1661,7 @@ def test_online_resume_and_immutable_review(online_store, monkeypatch):
     assert client.post(path + "/review", headers=auth, json=review).status_code == 200
     boards = client.get("/api/v2/leaderboards", headers=auth).json()["items"]
     assert boards[0]["verifier_digest"] == plan["verifier_digest"]
-    assert client.post(path + "/rescore", headers=auth, json={"verifier_version": RULE_VERSION}).status_code == 422
+    assert client.post(path + "/rescore", headers=auth, json={"verifier_version": "knowledge-objective/1"}).status_code == 422
     assert client.post(path + "/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION}).status_code == 202
     assert run_once("score", session_factory=sessions)
     rescored = client.get(path, headers=auth).json()
@@ -1775,7 +1783,6 @@ def test_online_demo950_live(evaluation_store, monkeypatch):
     from app.dataset_service import DEMO, demo_bank
 
     client, auth, sessions = evaluation_store
-    monkeypatch.setenv("KB_JUDGE_MODE", "online")
     plan = _plan(client, auth, DEMO, "external")
     expected = {}
     rows = []
@@ -1818,11 +1825,16 @@ def test_online_mixed_formats_and_legacy_plan_isolation(online_store, monkeypatc
         _task(5),
     ]
     _publish(client, auth, "mixed", tasks)
-    with monkeypatch.context() as legacy:
-        legacy.setenv("KB_JUDGE_MODE", "objective")
-        old = _plan(client, auth, "mixed@fixture", "external")
+    replay_headers = {**auth, "Idempotency-Key": "retired-plan"}
+    old = _plan(client, replay_headers, "mixed@fixture", "external")
+    with sessions.begin() as db:
+        record = db.get(EvaluationPlan, old["plan_id"])
+        record.snapshot = {k: v for k, v in record.snapshot.items() if k != "judge"}
+    replay = client.post("/api/v2/evaluations/plan", headers=replay_headers, json={
+        "dataset": "mixed@fixture", "profile": "full", "execution_mode": "external", "agent_config": _pi_config(),
+    })
+    assert replay.status_code == 409 and replay.json()["error"]["code"] == "PLAN_RETIRED"
     current = _plan(client, auth, "mixed@fixture", "external")
-    assert old["verifier_digest"] != current["verifier_digest"]
     answers = ["I choose A.", "Both options.", "One.", {"ok": True}, "It is answer-5."]
     rows = [{"task_id": task["id"], "repeat_index": 1, "status": "completed", "output": {"answer": text}}
             for task, text in zip(tasks, answers)]
@@ -1833,13 +1845,13 @@ def test_online_mixed_formats_and_legacy_plan_isolation(online_store, monkeypatc
         return {"pass": True}
 
     monkeypatch.setattr("app.evaluation_worker.judge", judge)
-    for plan in (old, current):
-        reference = _upload(client, auth, plan, rows)
-        response = client.post("/api/v2/submissions", headers=auth, json=reference)
-        assert run_once("score", session_factory=sessions)
-        summary = client.get(response.headers["Location"], headers=auth).json()["summary"]
-        if plan is old:
-            assert observed == [] and "judge" not in summary
-        else:
-            assert summary["passed"] == 5
+    reference = _upload(client, auth, current, rows)
+    response = client.post("/api/v2/submissions", headers=auth, json=reference)
+    assert run_once("score", session_factory=sessions)
+    summary = client.get(response.headers["Location"], headers=auth).json()["summary"]
+    assert summary["passed"] == 5
+    retired = client.post("/api/v2/submission-uploads", headers=auth, json={
+        "plan_id": old["plan_id"], "manifest_digest": "a" * 64, "size": 1, "sha256": "a" * 64, "content_type": "application/zip",
+    })
+    assert retired.status_code == 409 and retired.json()["error"]["code"] == "PLAN_RETIRED"
     assert observed == [(task.get("format", "short_answer"), text) for task, text in zip(tasks, answers)]
