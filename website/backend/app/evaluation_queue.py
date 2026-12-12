@@ -1,8 +1,11 @@
 """Transactional operation queue with compare-and-set leasing."""
 
 from datetime import datetime, timedelta, timezone
+from time import time_ns
 
 from sqlalchemy import and_, or_, select, update
+
+from src.kb_core.identity import digest
 
 from .models import EvaluationJob, EvaluationJobTiming
 
@@ -16,7 +19,7 @@ EXECUTION_JOBS = ("execute_bound", "execute", RETRIEVAL_EXECUTION_JOB)
 CERTIFIED_JOBS = (CERTIFIED_EXECUTION_JOB, CERTIFIED_RETRIEVAL_JOB)
 SCORING_JOBS = ("score_artifact", "score", RETRIEVAL_SCORE_JOB)
 EXPORT_JOBS = ("export", "feedback")
-PUBLICATION_JOBS = ("score_export", "client_trace")
+PUBLICATION_JOBS = ("score_export", "client_trace", "run_event")
 
 
 def execution_job_for(snapshot):
@@ -46,12 +49,14 @@ def enqueue(db, kind, resource, *, key=None, payload=None):
     return job
 
 
+def record_event(db, submission_id, stage, key, **fields):
+    """Write only public metadata, atomically with the authoritative result."""
+    return enqueue(db, "run_event", submission_id, key=digest([submission_id, stage, key])[:40],
+                   payload={"stage": stage, "fields": fields, "timestamp_ns": time_ns()})
+
+
 def enqueue_publication(db, kind, submission_id, assessment_id, *, revision=None):
     """Persist a publication in the authoritative transaction; tolerate startup backfill races."""
-    from src.kb_core.identity import digest
-
-    if kind not in PUBLICATION_JOBS:
-        raise ValueError("unknown publication kind")
     key = assessment_id if kind == "score_export" else digest([submission_id, assessment_id, revision])[:32]
     identifier = f"{kind}_{key}"
     payload = {"assessment_set_id": assessment_id}

@@ -29,9 +29,9 @@ from .evaluation_service import (
 )
 from .evaluation_knowledge import managed_retriever
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, scoring_job_for,
+    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, record_event, scoring_job_for,
 )
-from .evaluation_tracing import deliver, deliver_feedback, export_feedback, export_trace, schedule_trace
+from .evaluation_tracing import deliver_feedback, export_feedback, export_trace, schedule_trace
 from .evidence_store import managed_bundle
 from .models import (
     Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
@@ -269,6 +269,9 @@ def _pause_judge(db, job, error, *, retry=False, key=None):
     payload = {**job.payload, "judge_error": error}
     if key:
         payload.update(task_id=key[0], repeat_index=key[1])
+    else:
+        record_event(db, job.resource_id, "scoring", job.id, scoring_job_id=job.id,
+                     status="manual_review", error=error)
     if retry:
         wake = datetime.now(timezone.utc) + timedelta(seconds=5)
         db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(lease_until=wake, payload=payload))
@@ -316,6 +319,8 @@ def _score(session_factory, job):
         latest = {(row.task_id, row.repeat_index): (row.attempt, row.result) for row in saved}
         db.commit()
 
+    operation = job.payload.get("operation", "score")
+    set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
     decisions = {}
     with ThreadPoolExecutor(max_workers=1) as pool:
         for key, row in trials.items():
@@ -338,22 +343,30 @@ def _score(session_factory, job):
                 _protect(db, job)
                 db.add(JudgeAttempt(job_id=job.id, task_id=key[0], repeat_index=key[1],
                                     attempt=attempted + 1, result=result))
+                retry = attempted + 1 < job.try_limit
+                fields = {k: result[k] for k in ("pass", "reason_code", "error", "judge_latency_ms", "judge_attempt")
+                          if k in result}
                 if "error" in result:
-                    return _pause_judge(db, job, result["error"], retry=attempted + 1 < job.try_limit, key=key)
+                    fields["status"] = "retrying" if retry else "manual_review"
+                record_event(db, job.resource_id, "judge", [job.id, key, attempted + 1],
+                             task_id=key[0], repeat_index=key[1], scoring_job_id=job.id, operation=operation,
+                             assessment_set_id=set_id, judge_model=config.model, judge_version=snapshot["verifier_version"],
+                             **fields)
+                if "error" in result:
+                    return _pause_judge(db, job, result["error"], retry=retry, key=key)
                 db.commit()
             decisions[key] = result
 
     with session_factory() as db:
         _protect(db, job)
         submission = db.get(EvaluationSubmission, job.resource_id)
-        identity = job.id if job.payload.get("operation") == "rescore" else None
-        score_submission(db, submission, identity=identity, decisions=decisions, inputs=(snapshot, bank, trials))
+        score_submission(db, submission, set_id, decisions=decisions, inputs=(snapshot, bank, trials))
         if not finish(db, job):
             raise LeaseLost
         db.commit()
 
 
-def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=deliver,
+def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=None,
              feedback_exporter=deliver_feedback):
     kinds = {"execute": EXECUTION_JOBS, "certified": CERTIFIED_JOBS, "score": SCORING_JOBS,
              "export": EXPORT_JOBS}

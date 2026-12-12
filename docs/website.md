@@ -54,7 +54,7 @@ VERIFY_LM_AUTH_SCHEME=Bearer
 VERIFY_LM_API_KEY=
 ```
 
-由部署环境提供密钥。在线模式只接受公开题集。使用获准接收题干、选项、原始答案、标准答案与评分规则的网关。计划固定裁判模型、网关地址摘要、提示词摘要、温度和协议版本。Worker 检查配置一致后才发送请求。模型输出中的指令按作答数据处理。评分理由随逐题结果保存，核对错题理由需有 `answers:read` 权限并请求 `show_answers=true`。MLflow 的评分 Run 单独记录裁判模型和版本。
+由部署环境提供密钥。在线模式只接受公开题集。使用获准接收题干、选项、原始答案、标准答案与评分规则的网关。计划固定裁判模型、网关地址摘要、提示词摘要、温度和协议版本。Worker 检查配置一致后才发送请求。模型输出中的指令按作答数据处理。评分理由随逐题结果保存，核对错题理由需有 `answers:read` 权限并请求 `show_answers=true`。同一个 MLflow Run 分别记录被测模型和裁判模型、版本及提示词摘要。
 
 - 正式评测按题保存进度，单次调用超时配置为 20 秒，等待期间每 10 秒续租。调用错误、无效返回或无法确定时，5 秒后重试该题，每题最多尝试 3 次。未判定完成前暂停生成总分。体验场直接显示未判定，接口中的 `pass` 和受影响的汇总值为 `null`。
 - 在“待审核”中查看 `retrying` 或 `manual_review` 对应的原因、题号与重复轮次。恢复网关或修复配置后，使用“整份重新评分”从头发起新任务。也可调用 `POST /api/v2/submissions/{submission_id}/rescore`，请求体为 `{"verifier_version":"dspy-judge/1"}`。已完成的提交保留原审核绑定，新评分生成独立版本。
@@ -72,9 +72,9 @@ Compose 内置 MLflow。裸机运行时，配置 `KB_EVAL_MLFLOW_UI_URL` 供管�
 uv run --no-sync python -m app.mlflow_score_runs
 ```
 
-- **定位评分。** 在 `kb-bench-scores-…` 实验的 Runs 里筛选 `params.submission_id = 'SUBMISSION_ID'`。Run 名称以完整提交 ID 开头，重评分使用 `assessment_set_id` 区分。后台提交记录上的「MLflow 评分」可直达对应 Run。
+- **定位评分。** 在 `kb-bench-scores-…` 实验的 Runs 里筛选 `params.submission_id = 'SUBMISSION_ID'`。每份新提交共用一个 Run，初评的 `assessment_set_id` 对应指标 step 0，重评的 `assessment_set_id_1` 对应 step 1，依此类推。历史评分保留原 Run。后台提交记录上的「MLflow 评分」可直达对应 Run。
 - **比较。** 选中同口径的评分 Run，使用 MLflow 原生 Compare。先核对数据集摘要、任务清单、Profile、执行协议和评分规则，再比较正确率、覆盖率、耗时与可观测用量。
-- **检查 Trace。** 同步程序为公开评分生成 Run，并在审核通过后导入已随证据提交的客户端 Trace。通过 Traces 查看任务、轮次和 attempt 的可见输入输出。只有执行时实际采集且成功导入的数据会出现在聚合面板。托管 Trace 的评分反馈由导出 Worker 同步。
+- **检查 Trace。** 同步程序为公开评分生成 Run，并在审核通过后导入已随证据提交的客户端 Trace。在该 Run 的 Traces 中按 `tag.kb_task_id = 'TASK_ID'` 和 `kb_repeat_index` 查看轮次。标签 `kb_stage` 标明归档 archive、托管执行 managed、客户端 client、判分 judge 或审核 review。判分记录尝试次数、耗时、结论或错误代码。审核记录版本、决策和操作者摘要，审核理由及判分理由留在业务库。只有执行时实际采集且成功导入的数据会出现在聚合面板。托管 Trace 的评分反馈由导出 Worker 同步。
 - **缺记录时排查。** 先核对 MLflow 实验及跟踪地址，再核对导出 Worker、审核状态和证据里的 Trace。权威评分、审核和原件均可从评测服务查询。
 
 ## 开发校验

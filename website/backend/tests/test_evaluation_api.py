@@ -22,7 +22,7 @@ from app.db import Base, get_db
 from app.evidence_cleanup import purge_expired_uploads
 from app.evidence_store import EvidenceUnavailable, object_path
 from app.export_openapi import check_operation_ids, contract
-from app.evaluation_queue import claim, enqueue, fenced
+from app.evaluation_queue import PUBLICATION_JOBS, claim, enqueue, fenced
 from app.evaluation_worker import run_once
 from app.main import app
 from app.models import (
@@ -794,6 +794,31 @@ def test_comparison_pages_changes_for_public_assessment_revisions(evaluation_sto
     assert client.get(path, headers={"Authorization": "Bearer report-reader"}, params=query).status_code == 404
 
 
+def _published_run(tracking, sessions, submission_id):
+    from app.mlflow_score_runs import run_publication_once
+
+    while run_publication_once(tracking, session_factory=sessions):
+        pass
+    with sessions() as db:
+        unfinished = db.query(EvaluationJob).filter(
+            EvaluationJob.resource_id == submission_id, EvaluationJob.kind.in_(PUBLICATION_JOBS),
+            EvaluationJob.status != "completed",
+        ).all()
+        assert not [(j.kind, j.payload.get("last_error")) for j in unfinished]
+    experiments = [e.experiment_id for e in tracking.search_experiments()]
+    run, = tracking.search_runs(experiments)
+    assert run.info.status == "FINISHED" and run.data.tags["kb_submission_id"] == submission_id
+    traces = tracking.search_traces(locations=experiments)
+    assert traces and all(t.info.tags["kb_submission_id"] == submission_id for t in traces)
+    assert {t.info.trace_id for t in traces} == {
+        t.info.trace_id for t in tracking.search_traces(locations=experiments, run_id=run.info.run_id)}
+    exported = repr(run.data) + "".join(t.to_json() for t in traces)
+    for secret in ("judge-secret", "private explanation", "private reviewer note", "answer-1",
+                   "Ignore the rubric.", "fixture review only", "confidential retrieval input"):
+        assert secret not in exported
+    return run, traces
+
+
 def test_approved_managed_score_exports_to_mlflow_and_can_be_revoked(evaluation_store, tmp_path, monkeypatch):
     from mlflow import MlflowClient
 
@@ -848,6 +873,12 @@ def test_approved_managed_score_exports_to_mlflow_and_can_be_revoked(evaluation_
     assert withdrawn.status_code == 200, withdrawn.text
     assert run_once("export", session_factory=sessions)
     assert not tracking_client.get_trace(trace_id, display=False).info.assessments
+    run, traces = _published_run(tracking_client, sessions, submission["submission_id"])
+    assert run.data.tags["kb_evaluation_id"] == evaluation
+    assert sorted(t.info.tags["kb_stage"] for t in traces) == ["archive", "judge", "managed", "review", "review"]
+    assert {t.info.tags["kb_stage"] for t in tracking_client.search_traces(
+        locations=[run.info.experiment_id], run_id=run.info.run_id, filter_string="tag.kb_task_id = 't-1'"
+    )} == {"managed", "judge"}
     assert client.get(f"/api/v2/submissions/{submission['submission_id']}/assessments", headers=auth).json()["items"]
 
 
@@ -972,7 +1003,9 @@ def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_st
         assert exported["exported_traces"] == (0 if with_steps else 1) and exported["total_duration_ms"] == 125
         assert publish_submission_traces(tracking, submission_id, session_factory=sessions)["exported_traces"] == 0
         run = tracking.get_run(exported["run_id"])
-        [trace] = tracking.search_traces(locations=[run.info.experiment_id], run_id=run.info.run_id)
+        _, traces = _published_run(tracking, sessions, submission_id)
+        assert sorted(t.info.tags["kb_stage"] for t in traces) == ["archive", "client", "judge", "review"]
+        trace, = [t for t in traces if t.info.tags["kb_stage"] == "client"]
         assert trace.info.token_usage == {"input_tokens": 6, "output_tokens": 3, "total_tokens": 9}
         assert trace.info.execution_duration == 125
         assert trace.info.tags["kb_observation_source"] == "client_observed"
@@ -1578,18 +1611,20 @@ def test_score_publication_survives_remote_success_and_local_failure(evaluation_
         job_id = job.id
         assert job.status == "queued"
 
+    # Acknowledgements may be lost after MLflow persists a trace or a score.
     def lost_ack(*args, **kwargs):
         raise ConnectionError("simulated lost acknowledgement after MLflow commit")
 
-    with monkeypatch.context() as fault:
-        fault.setattr(publications, "finish", lost_ack)
+    for kind in ("run_event", "run_event", "score_export"):
+        with monkeypatch.context() as fault:
+            fault.setattr(publications, "finish", lost_ack)
+            assert publications.run_publication_once(tracking, session_factory=sessions)
+        with sessions.begin() as db:
+            job = db.query(EvaluationJob).filter_by(kind=kind, status="running").one()
+            assert job.payload["export_status"] == "publication_failed"
+            job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+        publications.recover_publication_jobs(session_factory=sessions)
         assert publications.run_publication_once(tracking, session_factory=sessions)
-    with sessions.begin() as db:
-        job = db.get(EvaluationJob, job_id)
-        assert job.status == "running" and job.payload["export_status"] == "publication_failed"
-        job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
-    publications.recover_publication_jobs(session_factory=sessions)
-    assert publications.run_publication_once(tracking, session_factory=sessions)
     with sessions() as db:
         job = db.get(EvaluationJob, job_id)
         assert job.status == "completed"
@@ -1601,6 +1636,8 @@ def test_score_publication_survives_remote_success_and_local_failure(evaluation_
                       if x.name.startswith("kb-bench-scores-")]
     assert [x.info.run_id for x in tracking.search_runs(experiment_ids)] == [target]
     assert tracking.get_run(target).data.metrics["pass_rate_pct"] == 100
+    traces = tracking.search_traces(locations=experiment_ids, run_id=target)
+    assert sorted(t.info.tags["kb_stage"] for t in traces) == ["archive", "judge"]
 
 
 @pytest.fixture
@@ -1629,7 +1666,7 @@ def _expire_score(sessions):
         job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
 
 
-def test_online_resume_and_immutable_review(online_store, monkeypatch):
+def test_online_resume_and_immutable_review(online_store, monkeypatch, tmp_path):
     client, auth, sessions = online_store
     path, plan = _online_submission(client, auth)
     called = []
@@ -1666,9 +1703,26 @@ def test_online_resume_and_immutable_review(online_store, monkeypatch):
     assert run_once("score", session_factory=sessions)
     rescored = client.get(path, headers=auth).json()
     assert rescored["reviewed_set_id"] == first != rescored["assessment_set_id"]
+    assert client.post(path + "/review", headers=auth, json={
+        **review, "decision": "reject", "review_revision": 1, "assessment_set_id": rescored["assessment_set_id"],
+        "reason": "private reviewer note",
+    }).status_code == 200
+    from mlflow import MlflowClient
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{tmp_path.as_posix()}/revisions.db")
+    run, traces = _published_run(tracking, sessions, result["submission_id"])
+    assert run.data.params["assessment_set_id"] == first
+    assert run.data.params["assessment_set_id_1"] == rescored["assessment_set_id"]
+    assert {m.step for m in tracking.get_metric_history(run.info.run_id, "pass_rate_pct")} == {0, 1}
+    judge_traces = [t for t in traces if t.info.tags["kb_stage"] == "judge"]
+    assert len(judge_traces) == 5
+    assert {t.info.tags["kb_assessment_set_id"] for t in judge_traces} == {first, rescored["assessment_set_id"]}
+    attempts = [t.data.spans[0].attributes for t in judge_traces if t.info.tags["kb_task_id"] == "t-2"]
+    assert sorted(a["judge_attempt"] for a in attempts) == [1, 1, 2]
+    assert [a["error"] for a in attempts if "error" in a] == ["request_failed"]
+    assert {t.info.tags["kb_review_revision"] for t in traces if t.info.tags["kb_stage"] == "review"} == {"1", "2"}
 
 
-def test_online_uncertain_exhaustion_and_recovery(online_store, monkeypatch):
+def test_online_uncertain_exhaustion_and_recovery(online_store, monkeypatch, tmp_path):
     client, auth, sessions = online_store
     path, _ = _online_submission(client, auth)
 
@@ -1684,10 +1738,62 @@ def test_online_uncertain_exhaustion_and_recovery(online_store, monkeypatch):
     assert view["status"] == "manual_review" and view["judge_error"] == "uncertain"
     assert view["task_id"] == "t-1" and view["repeat_index"] == 1
     assert view["summary"] is None and not run_once("score", session_factory=sessions)
+    from mlflow import MlflowClient
+    from app.mlflow_score_runs import run_publication_once
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{tmp_path.as_posix()}/recovery.db")
+    while run_publication_once(tracking, session_factory=sessions):
+        pass
+    failed, = tracking.search_runs([e.experiment_id for e in tracking.search_experiments()])
+    assert failed.info.status == "FAILED" and not failed.data.metrics
     monkeypatch.setattr("app.evaluation_worker.judge", lambda *args: {"pass": True})
     assert client.post(path + "/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION}).status_code == 202
     assert run_once("score", session_factory=sessions)
     assert client.get(path, headers=auth).json()["summary"]["passed"] == 2
+    recovered, traces = _published_run(tracking, sessions, view["submission_id"])
+    assert recovered.info.run_id == failed.info.run_id
+    with sessions() as db:
+        assert db.query(EvaluationJob).filter_by(kind="score_artifact", status="failed").count() == 1
+    attempts = [t.data.spans[0].attributes for t in traces if t.info.tags["kb_stage"] == "judge"]
+    assert len(attempts) == 5
+    assert sorted(a["status"] for a in attempts if "error" in a) == ["manual_review", "retrying", "retrying"]
+
+
+def test_concurrent_scoring_and_first_run_creation(online_store, tmp_path, monkeypatch):
+    from threading import Event
+    from mlflow import MlflowClient
+    from app.mlflow_score_runs import submission_run
+    from app.models import JudgeAttempt
+
+    client, auth, sessions = online_store
+    path, plan = _online_submission(client, auth)
+    entered, release = Event(), Event()
+
+    def slow_judge(*args):
+        entered.set()
+        assert release.wait(15)
+        return {"pass": True}
+
+    monkeypatch.setattr("app.evaluation_worker.judge", slow_judge)
+    with ThreadPoolExecutor(2) as pool:
+        primary = pool.submit(run_once, "score", session_factory=sessions)
+        assert entered.wait(15)
+        try:
+            assert not run_once("score", session_factory=sessions)
+        finally:
+            release.set()
+        assert primary.result()
+    submission_id = client.get(path, headers=auth).json()["submission_id"]
+    with sessions() as db:
+        assert db.query(JudgeAttempt).count() == 2 and db.query(AssessmentSet).count() == 1
+
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{tmp_path.as_posix()}/concurrent.db")
+    def writer(_):
+        with sessions() as db:
+            return submission_run(db, tracking, "a", submission_id, plan).info.run_id
+
+    with ThreadPoolExecutor(2) as pool:
+        assert len(set(pool.map(writer, range(2)))) == 1
+    _published_run(tracking, sessions, submission_id)
 
 
 def test_online_stale_worker_cannot_commit(online_store, monkeypatch):

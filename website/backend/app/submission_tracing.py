@@ -50,11 +50,9 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
     task, repeat = trial
     attempt = row.get("execution_attempt", 1)
     export_id = digest([submission_id, artifact_digest, task, repeat, attempt])
-    previous = client.search_traces(locations=[run.experiment_id], run_id=run.run_id, include_spans=False,
-                                    filter_string=f"tag.kb_export_id = '{export_id}'", max_results=2)
-    if previous:
-        if len(previous) != 1:
-            raise RuntimeError("Duplicate traces for one exported attempt")
+    from .mlflow_score_runs import existing_trace
+
+    if existing_trace(client, run, export_id):
         return False
 
     attributes = {"task_id": task, "repeat_index": repeat, "execution_attempt": attempt,
@@ -65,6 +63,7 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
                               inputs=steps[0]["inputs"] if steps else None,
                               start_time_ns=window[0], experiment_id=run.experiment_id, run_id=run.run_id,
                               tags={"kb_export_id": export_id, "kb_submission_id": submission_id,
+                                    "kb_stage": "client", "kb_task_id": task, "kb_repeat_index": str(repeat),
                                     "kb_observation_source": "client_observed"})
     for step in steps:
         name, kind = SPAN_KINDS[step["kind"]]

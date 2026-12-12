@@ -22,7 +22,7 @@ from .dataset_service import DEMO, audit, bytes_digest as _digest, dataset_recor
 from .evaluation_auth import Principal, fail as _fail, owns
 from .evaluation_knowledge import observed_retrieval
 from .evaluation_pricing import attempt_costs
-from .evaluation_queue import enqueue_publication
+from .evaluation_queue import enqueue_publication, record_event
 from .evidence_store import EvidenceUnavailable, bundle_duration_ms, read_object, seal_object
 from .models import Assessment, AssessmentSet, Evaluation, EvaluationPlan, EvaluationSubmission, EvaluationTrial
 from .models import EvidenceUpload, SubmissionArtifact, TrialAttempt
@@ -130,6 +130,7 @@ def archive_submission(db, submission, archive, manifest):
         digest = seal_object(submission.tenant, archive)
     except EvidenceUnavailable:
         _fail(503, "ARTIFACT_STORE_UNAVAILABLE", "证据原件暂时无法封存")
+    record_event(db, submission.id, "archive", digest, source=submission.source, sha256=digest, size=len(archive))
     db.add(SubmissionArtifact(
         submission_id=submission.id, tenant=submission.tenant, sha256=digest,
         size=len(archive), manifest=manifest,
@@ -277,14 +278,13 @@ def score_summary(outcomes, submitted):
     return summary
 
 
-def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, verifier_digest, identity=None):
-    set_id = _identifier("asmt", identity or submission_id)
-    db.add(AssessmentSet(id=set_id, submission_id=submission_id, verifier_digest=verifier_digest,
-                         rules_digest=rules_digest, summary=summary))
+def store_assessments(db, submission_id, set_id, snapshot, outcomes, summary):
+    db.add(AssessmentSet(id=set_id, submission_id=submission_id, verifier_digest=snapshot["verifier_digest"],
+                         rules_digest=snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"],
+                         summary=summary))
     db.flush()
     db.add_all([Assessment(assessment_set_id=set_id, task_id=task, repeat_index=repeat, outcome=outcome)
                 for (task, repeat), outcome in outcomes.items()])
-    return set_id
 
 
 def scoring_inputs(db, submission):
@@ -306,7 +306,7 @@ def scoring_inputs(db, submission):
     return snapshot, _frozen_bank(db, snapshot), trial_rows
 
 
-def score_submission(db, submission, *, decisions, inputs, identity=None):
+def score_submission(db, submission, set_id, *, decisions, inputs):
     snapshot, bank, trial_rows = inputs
     upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
     artifact = db.get(SubmissionArtifact, submission.id)
@@ -317,15 +317,12 @@ def score_submission(db, submission, *, decisions, inputs, identity=None):
     summary["judge"] = snapshot["judge"]
     if submission.evaluation_id is None:
         summary["total_duration_ms"] = bundle_duration_ms(trial_rows.values(), summary["total"])
-    set_id = store_assessments(db, submission.id, outcomes, summary,
-                               snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"], identity=identity,
-                               verifier_digest=snapshot["verifier_digest"])
-    if snapshot["visibility"] == "public":
-        enqueue_publication(db, "score_export", submission.id, set_id)
+    store_assessments(db, submission.id, set_id, snapshot, outcomes, summary)
+    enqueue_publication(db, "score_export", submission.id, set_id)
     assessment = {"submission_id": submission.id, "assessment_set_id": set_id, "plan_id": submission.plan_id,
                   "status": "scored", "review_status": submission.review_status,
                   "score_source": submission.trust_level, **summary}
-    if not identity:
+    if submission.scoring_status != "scored":
         if upload:
             upload.assessment = assessment
         submission.scoring_status = "scored"
