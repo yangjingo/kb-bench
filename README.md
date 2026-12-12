@@ -7,8 +7,8 @@ KB-Bench 评测由模型和 Harness 组成的 Agent。冻结计划固定题目�
 ## 提交评测
 
 1. 向站点管理员获取服务根网址与令牌，分别设置为 `KB_SITE_API` 和 `KB_API_TOKEN`。
-2. 从站点的 `/submit` 下载 wheel，或把评测模板、[AGENTS.md](website/frontend/public/AGENTS.md) 和 wheel 交给 Agent。
-3. 用 `list` 选择数据集和 Profile。创建计划前确认精确模型 ID、供应商、运行方式和实际 Harness 版本。
+2. 打开站点的 `/submit`，点击「复制给 Agent」并粘贴到 Harness。Agent 确认网址和令牌后会自行下载 [KB-BENCH-SUBMIT.md](website/frontend/public/KB-BENCH-SUBMIT.md) 和 CLI wheel。也可手动下载后执行。
+3. Agent 先核对当前会话的 Harness 名称、实际版本、精确模型 ID 和供应商，再用 `list` 查找数据集和 Profile。你确认配置和运行方式后，Agent 才会创建计划。
 4. 预览后运行评测或上传外部答卷，使用 `submission_id` 查分和跟踪审核。
 
 将 `WHEEL_URL` 换成实际下载地址或本地 wheel 路径。

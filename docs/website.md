@@ -1,6 +1,6 @@
 # 网站与管理员手册
 
-公开网站提供题集目录、总榜、体验场和 [提交指引](../website/frontend/public/AGENTS.md)。提交由 CLI 执行。管理员从站点顶部的「登录」进入 `/admin`，在同一界面管理令牌、题集、待审核记录和 MLflow。
+公开网站提供题集目录、总榜、体验场和 [提交指引](../website/frontend/public/KB-BENCH-SUBMIT.md)。提交由 CLI 执行。管理员从站点顶部的「登录」进入 `/admin`，在同一界面管理令牌、题集、待审核记录和 MLflow。
 
 ## 本地进程
 

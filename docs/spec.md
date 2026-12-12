@@ -269,6 +269,6 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 ## 13. 输入与参考
 
-- [Agent 评测指引](../website/frontend/public/AGENTS.md)
+- [Agent 评测指引](../website/frontend/public/KB-BENCH-SUBMIT.md)
 - Job/Trial 概念、隔离验证和轨迹适配的外部参考。[Harbor Core Concepts](https://docs.harborframework.com/core-concepts) · [Separate Verifier](https://docs.harborframework.com/tasks/separate-verifier) · [Loading Trajectories](https://docs.harborframework.com/jobs/loading-trajectories)
 - 客观 Scorer、追踪和客户端生成的接口参考。[Inspect AI Scorers](https://inspect.aisi.org.uk/scorers.html) · [MLflow Tracing](https://mlflow.org/docs/latest/genai/tracing/) · [FastAPI Generating SDKs](https://fastapi.tiangolo.com/advanced/generate-clients/) · [uv Using Tools](https://docs.astral.sh/uv/guides/tools/)

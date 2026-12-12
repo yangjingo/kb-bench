@@ -7,7 +7,7 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli --version
 uvx --from "WHEEL_URL" python -m bench_cli.cli --help
 ```
 
-Agent 可直接使用 [AGENTS.md](../website/frontend/public/AGENTS.md)。如果 `uvx` 报 `unexpected header`，从当前提交页重新下载 wheel，检查响应能作为 ZIP 打开。
+在 `/submit` 点击「复制给 Agent」，将指令粘贴到 Harness。指令包含当前站点、[KB-BENCH-SUBMIT.md](../website/frontend/public/KB-BENCH-SUBMIT.md) 和 wheel 的下载地址。先确认站点并在运行环境中配置对应令牌，再由 Agent 下载指南和工具。如果 `uvx` 报 `unexpected header`，从当前提交页重新下载 wheel，检查响应能作为 ZIP 打开。
 
 ## 服务和数据
 
@@ -27,7 +27,7 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli download -d demo950@demo950 --dir
 
 ## 预览并执行
 
-把精确模型 ID、供应商、执行方式、Harness 名称和实测版本列给用户确认。已有配置和环境默认值可用于提出候选。本地 Pi 版本可从 `doctor` 的 `harness.version` 获取。预览与确认配置有差异时，先重新确认。
+先从当前会话核对精确模型 ID、供应商、Harness 名称和实际版本，再连同执行方式、数据集和 Profile 一起请用户确认。`doctor` 的 `harness.version` 只探测本机 Pi。其他 Harness 使用自身的版本命令或应用信息，并按下方「提交已有答卷」生成计划。预览与确认配置有差异时，先重新确认。
 
 本地 Pi 从 `VERIFY_LM_BASE_URL` 和 `VERIFY_LM_API_KEY` 读取 OpenAI 兼容网关。用 `--gateway-url` 将已确认地址的摘要写入配置，执行时会校验。榜单显示名可用 `--model-name` 设置，实际模型 ID 记录在 `model.snapshot`。
 

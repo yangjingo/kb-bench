@@ -235,7 +235,9 @@ def _upload(client, auth, plan, rows, *, traces=()):
 def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatch):
     client, auth, sessions = evaluation_store
     public = _publish(client, auth, "knowledge-test", [_task(1), _task(2)])
-    assert {entry["profile"] for entry in client.get(public).json()["profiles"]} == {"smoke", "capability", "full"}
+    profiles = client.get(public).json()["profiles"]
+    assert {entry["profile"] for entry in profiles} == {"smoke", "capability", "full"}
+    assert all("external" in entry["modes"] for entry in profiles)
     manifest = client.get(public + "/manifest").json()
     frozen = client.get(manifest["download_urls"]["evalset.jsonl"]).content
     assert manifest_digest(manifest["manifest"]) == manifest["manifest_digest"]
