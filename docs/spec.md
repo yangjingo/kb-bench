@@ -52,7 +52,7 @@ Compose 使用一个应用容器，由 FastAPI 同源托管 React 和 CLI wheel�
 flowchart TB
     CLI["Python CLI"] --> API["Python API"]
     WEB["TypeScript Web"] --> API
-    API --> DB["PostgreSQL<br/>Plans · Queue · Scores"]
+    API --> DB["SQLite<br/>Plans · Queue · Scores"]
     DB --> W["Evaluation Worker"]
     subgraph AG["Agent under test"]
         direction LR
@@ -79,16 +79,16 @@ flowchart TB
     style KB fill:#FAFAF7,stroke:#4A4338,stroke-dasharray:5 4
 ```
 
-*图 1。控制面固定评测条件，Worker 独立运行 Model + Harness，Verifier 用私有资料核验答案。虚线框表示 Harness 内可选组件。MLflow 接收脱敏追踪，正式成绩保存在 PostgreSQL。*
+*图 1。控制面固定评测条件，Worker 独立运行 Model + Harness，Verifier 用私有资料核验答案。虚线框表示 Harness 内可选组件。MLflow 接收脱敏追踪，正式成绩保存在 SQLite 业务库。*
 
 | 边界 | 建议落点 |
 |---|---|
 | Core | 纯 Python 协议、配置解析、计划与评分规则。CLI、Server、Worker 共享协议包。Core 无 FastAPI、MLflow、数据库或 Harness 执行依赖。 |
-| Server | Python 3.12、FastAPI、Pydantic v2。持有鉴权、版本注册、计划、证据提交、审核与榜单读模型。SQLAlchemy 2 / Alembic 管 PostgreSQL 迁移。 |
+| Server | Python 3.12、FastAPI、Pydantic v2。持有鉴权、版本注册、计划、证据提交、审核与榜单读模型。SQLAlchemy 2 访问 SQLite，保留 Alembic 迁移脚本。 |
 | CLI | 通过 `uvx` 运行 wheel 内的 `bench_cli.cli`。核心实现使用 argparse 和 urllib。`eval --execute` 调用本地或托管运行器，依赖按部署路径安装。支持独立分发 wheel 和离线 wheelhouse。 |
-| Worker | 与 Server 共仓库、独立进程和身份。首期用 PostgreSQL 作业表领任务，评测运行与评分使用不同任务类型和权限，受控 Agent 进程与评分进程隔离。外部 Harness 通过已注册的 subprocess、HTTP 或容器适配器接入，按配置声明输出和资源限额。 |
+| Worker | API 和独立 Worker 共用 SQLite 作业表。执行、评分和导出分别领取对应类型的任务。SQLite 文件由同机进程共享，进程间没有数据库角色隔离。外部 Harness 通过已注册的 subprocess、HTTP 或容器适配器接入，按配置声明输出和资源限额。 |
 | Web | React + TypeScript + Vite。通过 FastAPI 生成的 OpenAPI 构建 TS SDK，CI 固定 operation ID、检测破坏性变更及生成差异。前端通过 Server 获取报告和授权 trace 引用。 |
-| 存储 | PostgreSQL 保存计划、索引、权威分数与审计。本地预览可用 SQLite。当前封存产物位于共享文件卷，按租户和 SHA-256 寻址。MLflow 用于实验检索和排错。 |
+| 存储 | SQLite 业务库保存计划、索引、权威分数与审计。MLflow 使用另一个 SQLite 文件保存跟踪数据。当前封存产物位于共享文件卷，按租户和 SHA-256 寻址。MLflow 用于实验检索和排错。 |
 
 将 Evaluation 和作业写入同一事务。Worker 领取时写入租约、心跳与递增 fencing token，失租后可回收。只有当前 token 能提交终态，过期 Worker 无法覆盖结果。以数据库唯一键去重 Trial 终态与 Assessment，产物先按摘要保存并校验，再事务写引用。重领任务不承诺外部模型调用 exactly once，记录重复调用消耗，按计划判断是否还能发布。取消先记 `cancel_requested`，停止领取后续 Trial，终止或回收运行中的进程。租约、队列时延、失败率和导出积压单独监控。积压或隔离需求超过数据库作业表能力时再评估专用调度。
 
@@ -265,7 +265,7 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 本轮将重复的命令注册、参数、分页、结果查询、等待与错误输出合并。入口文件也承接了合并后的异常处理，合计统计包含这部分职责。文件和跨文件口径均达到 20% 净减量。
 
-本轮本地回归通过 CLI 31 项、后端 SQLite 63 项、独立 PostgreSQL 评测 24 项，以及 OpenAPI 一致性和干净 wheel 的 uvx 入口检查。该记录覆盖服务层与 CLI 重构，整体发布仍按本节的端到端及运行恢复条件验收。
+当时的本地回归通过 CLI 31 项、后端 SQLite 63 项、独立 PostgreSQL 评测 24 项，以及 OpenAPI 一致性和干净 wheel 的 uvx 入口检查。该记录覆盖服务层与 CLI 重构，整体发布仍按本节的端到端及运行恢复条件验收。
 
 ## 13. 输入与参考
 

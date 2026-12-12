@@ -14,7 +14,6 @@ export no_proxy="$NO_PROXY"
 # VERIFY_LM_BASE_URL、VERIFY_LM_API_KEY、VERIFY_LM_AUTH_SCHEME 配置竞技场网关。
 # KB_MODEL_DSV41、KB_MODEL_GLM51、KB_MODEL_QWEN4、KB_MODEL_MINIMAX、KB_MODEL_KIMI 指定竞技场模型。
 # SYNTH_LM_BASE_URL、SYNTH_LM_API_KEY、SYNTH_LM_AUTH_SCHEME 配置第二个网关。
-# KB_DATABASE_URL 与 KB_EXECUTE_DATABASE_URL、KB_SCORE_DATABASE_URL、KB_EXPORT_DATABASE_URL 指向同一个 PostgreSQL。
 # VERIFY_LM_MODEL 指定公开题集裁判。
 export KB_ADMIN_USERNAME="${KB_ADMIN_USERNAME:-admin}"
 export KB_ADMIN_PASSWORD="${KB_ADMIN_PASSWORD:-admin123}"
@@ -31,14 +30,7 @@ export VERIFY_LM_MODEL="${VERIFY_LM_MODEL:-volcengine/deepseek-v4.1-flash}"
 worker() {
     local role="$1"
     shift
-    if [[ "${KB_WORKER_DATABASE_MODE:-sqlite}" == postgresql ]]; then
-        case "$role" in
-            execute) export KB_DATABASE_URL="$KB_EXECUTE_DATABASE_URL" ;;
-            score) export KB_DATABASE_URL="$KB_SCORE_DATABASE_URL" ;;
-            export) export KB_DATABASE_URL="$KB_EXPORT_DATABASE_URL" ;;
-        esac
-    fi
-    unset KB_EXECUTE_DATABASE_URL KB_SCORE_DATABASE_URL KB_EXPORT_DATABASE_URL KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
+    unset KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
     if [[ "$role" != execute && "$role" != score ]]; then
         unset VERIFY_LM_API_KEY
     fi
@@ -70,25 +62,14 @@ fi
 
 # 初始化数据库和管理员，已有管理员密码不会被覆盖。
 mkdir -p /app/data/{artifacts,mlflow-artifacts,pi,xdg,dsh} /run/kb-bench
-if [[ -n "${KB_DATABASE_URL:-}" ]]; then
-    : "${KB_EXECUTE_DATABASE_URL:?Set the execution database role}"
-    : "${KB_SCORE_DATABASE_URL:?Set the scoring database role}"
-    : "${KB_EXPORT_DATABASE_URL:?Set the export database role}"
-    export KB_WORKER_DATABASE_MODE=postgresql
-    python -m alembic upgrade head
-else
-    export KB_WORKER_DATABASE_MODE=sqlite
-    [[ -f "$KB_DB" ]] || python seed.py
-fi
+[[ -f "$KB_DB" ]] || python seed.py
 
 if [[ -n "${KB_ADMIN_PASSWORD:-}" ]]; then
     python -c 'import os; from app.db import SessionLocal; from app.auth import set_admin_password; from app.models import AdminAccount; u=os.environ.get("KB_ADMIN_USERNAME") or "admin"; t=os.environ.get("KB_ADMIN_TENANT") or "local"; db=SessionLocal(); account=db.get(AdminAccount,u); set_admin_password(db,u,t,os.environ["KB_ADMIN_PASSWORD"]) if account is None else None; db.close()'
 fi
 unset KB_ADMIN_PASSWORD
 
-for role in execute score export; do
-    (worker "$role" --check)
-done
+python -m app.evaluation_worker export --check
 
 # 为 MLflow 代理生成登录文件，不在日志中输出密码。
 username="$KB_MLFLOW_ADMIN_USERNAME"
@@ -128,15 +109,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 
-start api env -u KB_EXECUTE_DATABASE_URL -u KB_SCORE_DATABASE_URL -u KB_EXPORT_DATABASE_URL \
-    python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+start api python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 for role in execute score export; do
     start "$role" bash /app/start.sh worker "$role"
 done
 
 # MLflow 和认证代理不需要评测数据库及模型密钥。
-without_secrets=(env -u KB_DATABASE_URL -u KB_EXECUTE_DATABASE_URL -u KB_SCORE_DATABASE_URL
-    -u KB_EXPORT_DATABASE_URL -u KB_API_TOKEN -u KB_EVAL_TOKENS -u VERIFY_LM_API_KEY
+without_secrets=(env -u KB_DB -u KB_API_TOKEN -u KB_EVAL_TOKENS -u VERIFY_LM_API_KEY
     -u SYNTH_LM_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u DEEPSEEK_API_KEY -u OPENAI_API_KEY)
 start mlflow "${without_secrets[@]}" python -m mlflow server --host 127.0.0.1 --port 8502 --workers 1 \
     --backend-store-uri "${KB_MLFLOW_BACKEND_STORE_URI:-sqlite:////app/data/mlflow-evaluation.db}" \

@@ -241,7 +241,7 @@ def read_run(db, evaluation_id, principal, *, scope="eval:read", write=False):
 def create_evaluation(body: RunRequest, request: Request, response: Response, db=Depends(get_db),
                       principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "eval:run")
-    limits = lock_admission(db, principal.tenant)
+    limits = lock_admission(db)
     key = f"{principal.identity}:{idempotency_key}" if idempotency_key else None
     evaluation_id = _identifier("eval", key)
     run = db.get(Evaluation, evaluation_id)

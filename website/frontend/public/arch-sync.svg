@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 562.5" lang="zh-CN">
   <title>KB-Bench 数据同步与服务架构图</title>
-  <desc>评测计划冻结后由 CLI 或受控 Worker 执行。答卷通过摘要校验后封存，独立评分保留评分版本，审核按规则决定发布。执行尝试的脱敏记录异步导出至 MLflow，评分与审核记录存入 PostgreSQL。</desc>
+  <desc>评测计划冻结后由 CLI 或受控 Worker 执行。答卷通过摘要校验后封存，独立评分保留评分版本，审核按规则决定发布。执行尝试的脱敏记录异步导出至 MLflow，评分与审核记录存入 SQLite。</desc>
   <defs>
     <marker id="advance" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M2 1l6 4-6 4" fill="none" stroke="#8F4522" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -62,7 +62,7 @@
   </g>
   <g transform="translate(512 399)">
     <rect class="card" width="464" height="126" rx="10"/>
-    <text class="title" x="20" y="51">PostgreSQL 评测记录</text>
+    <text class="title" x="20" y="51">SQLite 评测记录</text>
     <text class="detail" x="20" y="86">保存评测计划、评分版本与审核记录，供榜单查询</text>
   </g>
 </svg>

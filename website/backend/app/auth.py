@@ -79,9 +79,8 @@ def _new_hash(password):
     return salt, _password_hash(password, salt)
 
 
-def _lock_account(db, username):
-    return db.scalar(select(AdminAccount).where(AdminAccount.username == username)
-                     .with_for_update().execution_options(populate_existing=True))
+def _load_account(db, username):
+    return db.get(AdminAccount, username, populate_existing=True)
 
 
 @contextmanager
@@ -114,7 +113,7 @@ def set_admin_password(db, username, tenant, password, *, reset=False):
         raise ValueError("管理员用户名和租户只能包含字母、数字、点、下划线或连字符，最多 64 字符")
     if not 1 <= len(password) <= PASSWORD_MAX_LENGTH:
         raise ValueError(f"管理员密码不能为空，最多 {PASSWORD_MAX_LENGTH} 个字符")
-    account = _lock_account(db, username)
+    account = _load_account(db, username)
     if account and not reset:
         raise ValueError("管理员已存在。重设密码时使用 --reset")
     if account and account.tenant != tenant:
@@ -186,7 +185,7 @@ def admin_login(body: LoginRequest, request: Request, response: Response, db: Se
     if not secure and origin.hostname not in {"localhost", "127.0.0.1", "::1"}:
         auth_error(403, "HTTPS_REQUIRED", "管理员登录需要 HTTPS")
     with _password_attempt():
-        account = _lock_account(db, body.username)
+        account = _load_account(db, body.username)
         now = datetime.now(timezone.utc)
         if not _check_password(db, account, body.password, now):
             auth_error(401, "INVALID_CREDENTIALS", "用户名或密码错误")
@@ -221,7 +220,7 @@ def _clear_session_cookie(response, origin):
 def admin_change_password(body: ChangePasswordRequest, request: Request, response: Response,
                           admin: AdminAccount = Depends(require_admin), db: Session = Depends(get_db)):
     with _password_attempt():
-        account = _lock_account(db, admin.username)
+        account = _load_account(db, admin.username)
         if account is None:
             auth_error(401, "ADMIN_LOGIN_REQUIRED", "请先登录管理后台")
         if not _check_password(db, account, body.current_password, datetime.now(timezone.utc)):

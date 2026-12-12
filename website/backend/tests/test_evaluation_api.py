@@ -141,11 +141,7 @@ def test_pi_bundle_keeps_legacy_board_separate_without_trusting_client_score(tmp
 
 @pytest.fixture
 def evaluation_store(tmp_path, monkeypatch):
-    url = os.getenv("KB_TEST_DATABASE_URL", f"sqlite:///{(tmp_path / 'registry.db').as_posix()}")
-    engine = create_engine(url)
-    if engine.dialect.name == "postgresql":
-        assert engine.url.database == "kb_bench_test", "KB_TEST_DATABASE_URL must use an isolated test database"
-        Base.metadata.drop_all(engine)
+    engine = create_engine(f"sqlite:///{(tmp_path / 'registry.db').as_posix()}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
 

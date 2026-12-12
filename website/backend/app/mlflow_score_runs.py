@@ -10,7 +10,7 @@ import os
 import time
 from math import isfinite
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from src.kb_core.identity import digest
 
@@ -100,11 +100,7 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
         return run
     # Execution, Judge and review workers can race on the first event only.
     with db.bind.begin() as lock:
-        if lock.dialect.name == "postgresql":
-            lock.execute(text("SELECT pg_advisory_xact_lock(:key)"),
-                         {"key": int.from_bytes(bytes.fromhex(key[:16]), "big", signed=True)})
-        else:
-            lock.exec_driver_sql("BEGIN IMMEDIATE")
+        lock.exec_driver_sql("BEGIN IMMEDIATE")
         run = _lookup(client, experiment, key)
         if run:
             return run
@@ -193,9 +189,7 @@ def sync_judgements(db, client, run, submission_id, *, trace_id=None):
     """Join completed score versions to trial traces, whichever arrived last."""
     from mlflow import log_feedback, set_tracking_uri
     from mlflow.entities import AssessmentSource
-    from .evaluation_tracing import lock_review
 
-    lock_review(db, submission_id)
     versions = _versions(db, submission_id)
     if not versions:
         return
@@ -226,7 +220,7 @@ def sync_judgements(db, client, run, submission_id, *, trace_id=None):
 
 
 def publish_scores(client, published=None, *, session_factory=SessionLocal):
-    """Reconcile scores from PostgreSQL without re-running any evaluation."""
+    """Reconcile scores from SQLite without re-running any evaluation."""
     published = set() if published is None else published
     statement = (select(AssessmentSet.id).join(EvaluationSubmission).join(EvaluationPlan)
                  .where(EvaluationPlan.snapshot["visibility"].as_string() == "public")

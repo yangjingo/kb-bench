@@ -22,7 +22,7 @@ from .evaluation_service import (
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import SCORING_JOBS, enqueue, enqueue_publication, record_event, scoring_job_for, submission_scoring_status
-from .evaluation_tracing import lock_review, schedule_review_feedback
+from .evaluation_tracing import schedule_review_feedback
 from .evidence_store import EvidenceUnavailable, archived_bundle_duration_ms, complete_duration_ms
 from .models import (
     Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, Submission, SubmissionArtifact,
@@ -252,7 +252,6 @@ def _review_result(event):
 def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
            principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:review")
-    lock_review(db, submission_id)
     row = _submission(db, submission_id, principal)
     if not body.reason.strip():
         fail(422, "REASON_REQUIRED", "审核需要有效理由")
@@ -301,7 +300,7 @@ def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
 def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
             principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:review")
-    limits = lock_admission(db, principal.tenant)
+    limits = lock_admission(db)
     row = _submission(db, submission_id, principal)
     snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
     require_online_plan(snapshot)

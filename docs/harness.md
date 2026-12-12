@@ -27,4 +27,4 @@ Pi 和注册运行器共用 `runner_io.py` 管理进程、超时、心跳和输�
 
 带证据的任务引用知识快照。Worker 从 `KB_EVAL_KNOWLEDGE_ROOT/<tenant-sha256>/<snapshot-sha256>.jsonl` 读取冻结语料，每行包含 `id` 和 `text`。配置 `harness.knowledge` 的 `snapshot`、`index_snapshot` 和 `retrieval`，执行端将命中片段作为 `knowledge_context` 提供给运行器。评分端独立核验实际交付片段与答案引用。
 
-[部署受控及认证 Worker](../docker/README.md#postgresql-与评测隔离) · [独立评分与追踪规格](spec.md)
+[单机部署与数据保存](../docker/README.md#数据保存与迁移) · [独立评分与追踪规格](spec.md)

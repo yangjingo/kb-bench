@@ -4,7 +4,9 @@
 
 ## 本地进程
 
-先按 [README](../README.md#本地预览) 启动 API 和前端。各后端终端都设置 `PYTHONPATH` 为仓库根目录，并在 `website/backend` 执行命令。使用 SQLite 时，各进程读取同一 `KB_DB`，默认是后端目录的 `kb.db`。使用 PostgreSQL 时，各进程连接同一数据库并分配各自的角色。
+先按 [README](../README.md#本地预览) 启动 API 和前端。各后端终端都设置 `PYTHONPATH` 为仓库根目录，并在 `website/backend` 执行命令。API 和三个 Worker 在同一台主机上读写同一个 SQLite 文件，默认使用后端目录下的 `kb.db`。自定义位置时，为所有进程设置相同的 `KB_DB` 绝对路径。MLflow 使用独立的跟踪数据库。备份时暂停写入，保存两个库、封存证据和 MLflow 制品。
+
+旧版使用 PostgreSQL 的部署应先保留原版本和备份。新版不提供跨库迁移，检测到旧业务连接配置时会停止启动。仅清除连接配置不会迁移数据。
 
 ```sh
 uv run --no-sync python -m app.auth admin --tenant local
@@ -20,7 +22,7 @@ uv run --no-sync python -m app.evaluation_worker score
 uv run --no-sync python -m app.evaluation_worker export
 ```
 
-本地 Pi 或外部答卷上传需要评分 Worker。托管执行另需执行 Worker。导出 Worker 负责受控追踪和审核反馈。生产部署、角色和归档见 [服务部署](../docker/README.md)。
+本地 Pi 或外部答卷上传需要评分 Worker。托管执行另需执行 Worker。导出 Worker 负责受控追踪和审核反馈。单机部署和归档见 [服务部署](../docker/README.md)。
 
 ## 签发令牌
 
@@ -45,7 +47,7 @@ uv run --no-sync python -m app.evaluation_worker export
 
 ## 公开题集在线判分
 
-公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用现有网关配置，未单独指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。升级前请先处理完旧队列，安装后端锁定依赖并重启这两个进程。PostgreSQL 部署先运行 `alembic upgrade head`，再用 `app.worker_roles` 重新授予 score 角色权限。SQLite 在 API 启动时创建逐题记录表。
+公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用现有网关配置，未单独指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。升级前请先处理完旧队列，安装后端锁定依赖并重启这两个进程。API 启动时创建缺失的表。使用 Alembic 管理的库请先在备份上验证 `alembic upgrade head`。未使用 Alembic 的已有库不要直接执行初始建表迁移。
 
 ```dotenv
 VERIFY_LM_BASE_URL=https://gateway.example.org/v1
@@ -60,7 +62,7 @@ VERIFY_LM_API_KEY=
 - 在“待审核”中查看 `retrying` 或 `manual_review` 对应的原因、题号与重复轮次。恢复网关或修复配置后，使用“整份重新评分”从头发起新任务。也可调用 `POST /api/v2/submissions/{submission_id}/rescore`，请求体为 `{"verifier_version":"dspy-judge/1"}`。已完成的提交保留原审核绑定，新评分生成独立版本。
 - 新成绩通过审核后进入按评分摘要分组的 v2 榜单。首页和公开总榜保留 v1 历史成绩。旧计划仅供查询，不能继续上传、执行或重评。要重新评测请创建新计划，使用新的幂等键。
 
-**可选真实网关验收**　在后端目录使用上述环境，并设置仓库根目录为 `PYTHONPATH`。仅为本次测试设置 `KB_TEST_LIVE_JUDGE=1`，清除 `KB_TEST_DATABASE_URL` 以使用临时 SQLite，然后运行 `uv run --no-sync python -m pytest tests/test_evaluation_api.py::test_online_demo950_live -q`。测试使用 demo950 的 30 道公开题和带解释的构造答卷，逐题核对预设的 24 对、6 错。通常产生 30 次裁判请求。默认测试跳过真实网关。
+**可选真实网关验收**　在后端目录使用上述环境，并设置仓库根目录为 `PYTHONPATH`。仅为本次测试设置 `KB_TEST_LIVE_JUDGE=1`，然后运行 `uv run --no-sync python -m pytest tests/test_evaluation_api.py::test_online_demo950_live -q`。测试使用 demo950 的 30 道公开题和带解释的构造答卷，逐题核对预设的 24 对、6 错。通常产生 30 次裁判请求。默认测试跳过真实网关。
 
 ## MLflow 评分与追踪
 
@@ -76,7 +78,7 @@ uv run --no-sync python -m app.mlflow_score_runs
 - **比较。** 选中同口径的评分 Run，使用 MLflow 原生 Compare。先核对数据集摘要、任务清单、Profile、执行协议和评分规则，再比较正确率、覆盖率、耗时与可观测用量。
 - **查看逐题结果。** Evaluate 按任务与轮次展示作答。筛选 `tag.kb_task_id = 'TASK_ID'` 和 `tag.kb_repeat_index = '1'`。Input 为公开题干与选项，Output 为模型回答或执行失败状态。`kb_stage` 区分托管执行（managed）和客户端提交（client）。初评和重评在同一条 Trace 上显示为 `kb_judge_v1`、`kb_judge_v2` 等，审核通过的托管评分另有可撤销的 `kb_bench_approved_score`。
 - **核对证据。** 客户端答卷审核通过后才可导入。仅提供答卷的行标记为 `submitted_answer`，不计入实测轨迹覆盖率。托管重试摘要保存在根 Span 的 `prior_attempts`，详细步骤保留在封存证据中。Run 的 Artifacts 下按 `events/archive`、`events/judge`、`events/scoring` 和 `events/review` 查归档、判分尝试、评分故障和审核修订。判分与审核理由保留在评测服务中。
-- **升级。** 使用独立 PostgreSQL 角色时重新应用导出角色授权，使其能读取公开题目列。旧 Run 不会自动重写。
+- **升级。** 旧 Run 不会自动重写。
 - **缺记录时排查。** 先核对 MLflow 实验及跟踪地址，再核对导出 Worker、审核状态和证据里的 Trace。权威评分、审核和原件均可从评测服务查询。
 
 ## 开发校验

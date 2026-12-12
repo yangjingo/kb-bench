@@ -16,8 +16,6 @@ def recover(db):
         .where(EvaluationJob.kind == SCORING_JOBS[1], EvaluationSubmission.scoring_status.in_(("pending", "failed")),
                ~assessed)
     )
-    if db.bind.dialect.name == "postgresql":
-        statement = statement.with_for_update(of=(EvaluationJob, EvaluationSubmission))
     recovered = []
     for job, submission in db.execute(statement):
         if job.payload.get("operation") == "rescore":
