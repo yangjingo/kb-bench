@@ -6,13 +6,15 @@
 
 ## 1. 构建镜像
 
-使用 Node.js 25 构建 `kb-bench:latest` 应用镜像。
+使用 `node:25-bookworm-slim` 构建 `kb-bench:latest` 应用镜像。
 
 ```bash
 docker build -f docker/Dockerfile -t kb-bench:latest .
 ```
 
-镜像构建时安装 Python、uv、Nginx 和 OpenSSL，并按锁文件安装应用依赖。
+APT（含安全更新）、pip 和 uv 默认使用清华镜像站。前端和评测工具使用 npmmirror。前端安装时统一替换锁文件中的下载主机，保留版本和完整性校验。需要使用内部 npm 仓库时，可通过 `--build-arg NPM_REGISTRY=...` 指定地址。
+
+运行镜像保留 Python、Node.js、Nginx、OpenSSL 和 curl。uv、python3-venv、前端构建依赖和 npm 下载缓存只用于构建。Pi、OpenCode、DSH 和 Claude Code 一起安装，安装命令失败时构建会停止。容器回归测试在断网环境下逐一检查四个工具能否启动。
 
 ## 2. 配置
 

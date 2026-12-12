@@ -1,24 +1,29 @@
-# 使用 Node.js 25 构建 KB-Bench 镜像。
-FROM node:25 AS base
-ARG HTTP_PROXY HTTPS_PROXY NO_PROXY NPM_REGISTRY
-ENV PATH=/opt/kb-tools/bin:$PATH NPM_CONFIG_UPDATE_NOTIFIER=false
+FROM node:25-bookworm-slim AS base
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY NPM_CONFIG_UPDATE_NOTIFIER=false
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates nginx-light openssl curl libatomic1 libstdc++6 \
-    && rm -rf /var/lib/apt/lists/* \
-    && python3 -m venv /opt/kb-tools \
-    && /opt/kb-tools/bin/pip install --no-cache-dir uv==0.11.2
+# slim 尚未安装系统 CA，首次访问 HTTPS 镜像使用 Node 自带的根证书。
+RUN node -p 'require("node:tls").rootCertificates.join("\n")' > /tmp/ca.crt \
+    && sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt update \
+    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt install -y --no-install-recommends python3 ca-certificates nginx openssl curl \
+    && rm -rf /var/lib/apt/lists/* /tmp/ca.crt
 
 FROM base AS build
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+ENV PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+    UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+    && python3 -m venv /opt/kb-tools \
+    && /opt/kb-tools/bin/pip install --no-cache-dir uv==0.11.2
+ENV PATH=/opt/kb-tools/bin:$PATH
 WORKDIR /build/backend
 COPY website/backend/pyproject.toml website/backend/uv.lock ./
 RUN uv sync --frozen --no-dev --group server
 
 WORKDIR /build/frontend
 COPY website/frontend/package.json website/frontend/package-lock.json ./
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi \
-    && npm ci --no-audit --no-fund
+RUN npm ci --replace-registry-host=always --no-audit --no-fund
 
 WORKDIR /build/cli
 COPY pyproject.toml ./
@@ -32,14 +37,11 @@ COPY website/frontend/public ./public
 RUN npm run build
 
 FROM base AS runtime
-ENV PATH=/opt/venv/bin:/opt/kb-tools/bin:$PATH PYTHONPATH=/app
-COPY --from=build /opt/venv /opt/venv
+RUN npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent opencode-ai @deepseek-ai/dsh @anthropic-ai/claude-code \
+    && rm -rf /root/.npm
 
-RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi; \
-    command -v pi >/dev/null || npm i -g --ignore-scripts @earendil-works/pi-coding-agent || true; \
-    command -v opencode >/dev/null || npm i -g opencode-ai || true; \
-    command -v dsh >/dev/null || npm i -g @deepseek-ai/dsh || true; \
-    command -v claude >/dev/null || npm i -g @anthropic-ai/claude-code || true
+ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app
+COPY --from=build /opt/venv /opt/venv
 
 WORKDIR /app
 RUN mkdir -p /app/data \
