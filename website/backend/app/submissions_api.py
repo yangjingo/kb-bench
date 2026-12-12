@@ -123,9 +123,15 @@ def _submission(db, submission_id, principal):
 
 def _view(db, row):
     latest = latest_assessment(db, row)
+    details = {}
+    if row.scoring_status in {"retrying", "manual_review"}:
+        payload = db.scalar(select(EvaluationJob.payload).where(
+            EvaluationJob.resource_id == row.id, EvaluationJob.kind.in_(SCORING_JOBS)
+        ).order_by(EvaluationJob.created_at.desc()).limit(1)) or {}
+        details = {k: payload[k] for k in ("judge_error", "task_id", "repeat_index") if k in payload}
     return {
-        "submission_id": row.id, "plan_id": row.plan_id, "evaluation_id": row.evaluation_id,
-        "status": row.scoring_status, "score_source": row.trust_level, "source": row.source,
+        **details, "submission_id": row.id, "plan_id": row.plan_id, "evaluation_id": row.evaluation_id,
+        "status": submission_scoring_status(db, row), "score_source": row.trust_level, "source": row.source,
         "review_status": row.review_status, "review_revision": row.review_revision,
         "reviewed_set_id": row.reviewed_set_id, "assessment_set_id": latest.id if latest else None,
         "summary": latest.summary if latest else None,
@@ -211,6 +217,9 @@ def assessments(submission_id: str, response: Response, assessment_set_id: str =
                             .order_by(Assessment.task_id, Assessment.repeat_index))
         items = [{"task_id": item.task_id, "repeat_index": item.repeat_index, **item.outcome} for item in scores
                  if not (failed_only or show_answers) or not item.outcome["pass"]]
+    if not show_answers:
+        for item in items:
+            item.pop("reason", None)
     if show_answers and items:
         artifact = db.get(SubmissionArtifact, row.id)
         if not artifact or artifact.tenant != row.tenant:
@@ -291,20 +300,29 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
     require(principal, "submission:review")
     limits = lock_admission(db, principal.tenant)
     row = _submission(db, submission_id, principal)
-    if body.verifier_version != RULE_VERSION:
+    snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
+    if body.verifier_version != snapshot.get("judge", {}).get("version", RULE_VERSION):
         fail(422, "VERIFIER_NOT_APPROVED", "该 Verifier 版本未注册")
-    if row.scoring_status != "scored":
-        fail(409, "ASSESSMENT_PENDING", "需要已封存的作答和一次完整评分")
     request_key = f"{principal.identity}:rescore:{row.id}:{idempotency_key}" if idempotency_key else None
     job_key = _identifier("rescore", request_key)
-    kind = scoring_job_for(db.get(EvaluationPlan, row.plan_id).snapshot)
+    kind = scoring_job_for(snapshot)
     job_id = f"{kind}_{job_key}"
     job = db.get(EvaluationJob, job_id)
     if job is None and request_key is not None:
         job = db.get(EvaluationJob, f"{SCORING_JOBS[1]}_{job_key}")
     if job is None:
+        recovering = row.scoring_status == "manual_review" and "judge" in snapshot
+        if row.scoring_status != "scored" and not recovering:
+            fail(409, "ASSESSMENT_PENDING", "需要已封存的作答和一次完整评分")
         require_queue_capacity(db, principal.tenant, limits)
-        job = enqueue(db, kind, row.id, key=job_key, payload={"operation": "rescore", **body.model_dump()})
+        if recovering:
+            changed = db.execute(update(EvaluationSubmission).where(
+                EvaluationSubmission.id == row.id, EvaluationSubmission.scoring_status == "manual_review",
+            ).values(scoring_status="pending"))
+            if not changed.rowcount:
+                fail(409, "ASSESSMENT_PENDING", "已有评分任务")
+        operation = "retry" if recovering else "rescore"
+        job = enqueue(db, kind, row.id, key=job_key, payload={"operation": operation, **body.model_dump()})
         audit(db, principal, row.id, "submission.rescore_requested", job_id=job_id)
         try:
             db.commit()

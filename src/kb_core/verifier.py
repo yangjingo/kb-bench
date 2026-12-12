@@ -136,6 +136,12 @@ def _citations(output, golden):
     return ("matched" if hit else "out_of_scope"), hit
 
 
+def evidence_metrics(output, golden, observed_retrieval):
+    evidence, citation_hit = _citations(output, golden)
+    return {"evidence_status": evidence, "citation_hit": citation_hit,
+            "retrieval_hit": observed_retrieval if isinstance(observed_retrieval, bool) else None}
+
+
 def verify(task, final_output, golden, rules, *, observed_retrieval=None):
     """Score answer and evidence independently. Only the controller supplies observed retrieval."""
     if not isinstance(final_output, dict):
@@ -143,11 +149,9 @@ def verify(task, final_output, golden, rules, *, observed_retrieval=None):
     if rules.get("kind") not in RULE_NAMES:
         raise ValueError("unknown frozen scorer")
     matches = _compare(task, final_output.get("answer"), golden["answer"], rules)
-    evidence, citation_hit = _citations(final_output, golden)
     correct = matches is True
     reason = "INVALID_FORMAT" if matches is _INVALID else "MATCH" if correct else "WRONG_ANSWER"
     return {
         "score": int(correct), "pass": correct, "reason_code": reason,
-        "rule_version": RULE_VERSION, "evidence_status": evidence, "citation_hit": citation_hit,
-        "retrieval_hit": observed_retrieval if isinstance(observed_retrieval, bool) else None,
+        "rule_version": RULE_VERSION, **evidence_metrics(final_output, golden, observed_retrieval),
     }

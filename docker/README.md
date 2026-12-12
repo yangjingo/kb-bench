@@ -38,7 +38,9 @@ KB_MLFLOW_ADMIN_PASSWORD=kb-admin123
 VERIFY_LM_BASE_URL=
 VERIFY_LM_API_KEY=
 KB_MODEL_DSV41=
-# 预留模型判定参数
+# 公开题集的可选在线裁判
+KB_JUDGE_MODE=objective
+VERIFY_LM_AUTH_SCHEME=Bearer
 VERIFY_LM_MODEL=
 SYNTH_LM_BASE_URL=
 SYNTH_LM_API_KEY=
@@ -91,6 +93,6 @@ docker compose -f docker/docker-compose.yml stop
 
 旧部署的 kb-data 继续复用。旧 pi-agent、xdg 卷的内容分别复制到 kb-data 的 pi/、xdg/ 后再启用新版。迁移时同时保存 PostgreSQL dump、数据卷和对应代码版本，迁移步骤见 [SPEC](../docs/spec.md)。
 
-竞技场共用 `VERIFY_LM_BASE_URL` 和 `VERIFY_LM_API_KEY`，各 `KB_MODEL_*` 对应具体模型 ID。`SYNTH_LM_*` 支持独立网关。`VERIFY_LM_MODEL` 是 Judge 模型配置占位，当前权威评分仍使用客观规则，尚未接入远端语义 Judge。
+竞技场共用 `VERIFY_LM_BASE_URL` 和 `VERIFY_LM_API_KEY`，各 `KB_MODEL_*` 对应具体模型 ID。`SYNTH_LM_*` 支持独立网关。`VERIFY_LM_MODEL` 指定裁判模型。启用 `KB_JUDGE_MODE=online` 前请完成[公开题集在线判分配置](../docs/website.md#公开题集在线判分)。
 
 默认单容器支持受信知识评测，隐藏集认证仍使用独立隔离部署。评分和审核是权威记录，MLflow 导出由同一 export Worker 通过持久化队列处理。

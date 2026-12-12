@@ -31,3 +31,24 @@ def test_unusable_dspy_verdict_never_becomes_wrong_answer(verdict):
     config = JudgeConfig("https://judge.invalid/v1", "test-secret", "judge-model")
     with patch.dict(sys.modules, {"dspy": fake_dspy(verdict)}), pytest.raises(JudgeUnavailable):
         judge(config, {}, {}, {}, {})
+
+
+def test_request_timeout_is_sanitized():
+    config = JudgeConfig("https://judge.invalid/v1", "judge-secret", "model")
+    stub = fake_dspy("correct")
+
+    def timeout(*args):
+        raise TimeoutError(config.api_key)
+
+    stub.Predict = timeout
+    with patch.dict(sys.modules, {"dspy": stub}), pytest.raises(JudgeUnavailable, match="request_failed") as failure:
+        judge(config, {}, "option B", {}, {})
+    assert config.api_key not in str(failure.value) and config.api_key not in repr(config)
+
+
+def test_judge_redacts_reason_and_handles_empty_answer():
+    config = JudgeConfig("https://judge.invalid/v1", "judge-secret", "model")
+    with patch.dict(sys.modules, {"dspy": fake_dspy("incorrect", "sensitive judge-secret")}):
+        result = judge(config, {}, "answer", {}, {})
+        assert result["pass"] is False and config.api_key not in str(result)
+        assert judge(config, {}, " ", {}, {})["reason_code"] == "EMPTY_ANSWER"

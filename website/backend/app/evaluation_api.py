@@ -15,6 +15,7 @@ from src.kb_core.bundle import QUERY_FIELDS
 from src.harness.certified_runner import certified_binding
 from src.harness.subprocess_runner import binding_for
 from src.kb_core.identity import agent_identity, digest, public_config
+from src.kb_core.llm_judge import JUDGE_VERSION, JudgeConfig, JudgeUnavailable
 from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION
 from src.kb_core.errors import BenchmarkError
 
@@ -180,6 +181,9 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     if info["status"] != "frozen":
         _fail(409, "DATASET_NOT_FROZEN", "新计划需要可用的冻结版本")
     hidden = info["visibility"] == "hidden"
+    judge_mode = os.getenv("KB_JUDGE_MODE", "objective")
+    if judge_mode == "online" and info["visibility"] != "public":
+        _fail(403, "JUDGE_VISIBILITY_DENIED", "在线裁判仅支持公开题集")
     if hidden and os.environ.get("KB_DEPLOYMENT_MODE") == "single":
         require(principal, "certified:run")
         _fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器仅支持公开受信评测；认证执行需要隔离部署")
@@ -251,6 +255,14 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         "expires_at": (datetime.now(timezone.utc) + PLAN_TTL).isoformat(),
         "task_coverage": scope, "tenant": principal.tenant, "actor": principal.actor,
     }
+    if judge_mode == "online":
+        try:
+            binding = JudgeConfig.from_env().binding()
+        except JudgeUnavailable:
+            _fail(503, "JUDGE_NOT_CONFIGURED", "请检查在线裁判模型与网关配置")
+        snapshot.update(judge=binding, verifier_version=JUDGE_VERSION, verifier_digest=digest(binding))
+    elif judge_mode != "objective":
+        _fail(503, "INVALID_JUDGE_MODE", "未知裁判模式")
     if pricing:
         snapshot["pricing"] = pricing
     if token_limit is not None:
@@ -379,7 +391,7 @@ def submit(reference: BundleReference, request: Request, response: Response, db=
            principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:write")
     inline = os.environ.get("KB_EVAL_INLINE_SCORING") == "1"
-    limits = None if inline else lock_admission(db, principal.tenant)
+    limits = lock_admission(db, principal.tenant)
     upload, snapshot = _load_bundle(db, reference, principal, lock=True)
     submission_id = _identifier("sub", upload.id)
     request_key = None
@@ -410,7 +422,7 @@ def submit(reference: BundleReference, request: Request, response: Response, db=
         archive_submission(db, submission, archive, manifest)
         db.flush()
         upload.archive = None
-        if inline:
+        if inline and "judge" not in snapshot:
             assessment = score_submission(db, submission)
         else:
             enqueue(db, SCORING_JOBS[0], submission.id)

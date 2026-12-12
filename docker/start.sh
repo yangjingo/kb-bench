@@ -15,7 +15,7 @@ export no_proxy="$NO_PROXY"
 # KB_MODEL_DSV41、KB_MODEL_GLM51、KB_MODEL_QWEN4、KB_MODEL_MINIMAX、KB_MODEL_KIMI 指定竞技场模型。
 # SYNTH_LM_BASE_URL、SYNTH_LM_API_KEY、SYNTH_LM_AUTH_SCHEME 配置第二个网关。
 # KB_DATABASE_URL 与 KB_EXECUTE_DATABASE_URL、KB_SCORE_DATABASE_URL、KB_EXPORT_DATABASE_URL 指向同一个 PostgreSQL。
-# VERIFY_LM_MODEL 为远端 Judge 的模型占位，当前权威评分仍使用客观规则。
+# KB_JUDGE_MODE=online 时 VERIFY_LM_MODEL 指定公开题集裁判。
 export KB_ADMIN_USERNAME="${KB_ADMIN_USERNAME:-admin}"
 export KB_ADMIN_PASSWORD="${KB_ADMIN_PASSWORD:-admin123}"
 export KB_ADMIN_TENANT="${KB_ADMIN_TENANT:-local}"
@@ -39,8 +39,11 @@ worker() {
         esac
     fi
     unset KB_EXECUTE_DATABASE_URL KB_SCORE_DATABASE_URL KB_EXPORT_DATABASE_URL KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
+    if [[ "$role" != execute && ( "$role" != score || "${KB_JUDGE_MODE:-objective}" != online ) ]]; then
+        unset VERIFY_LM_API_KEY
+    fi
     if [[ "$role" != execute ]]; then
-        unset VERIFY_LM_API_KEY SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
+        unset SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
     fi
     exec python -m app.evaluation_worker "$role" "$@"
 }

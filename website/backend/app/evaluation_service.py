@@ -17,7 +17,7 @@ from sqlalchemy import select
 from src.kb_core.bundle import BUNDLE_CONTEXT_FIELDS, answer_content_digest, manifest_digest, manifest_files
 from src.kb_core.certification import has_certified_proof
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
-from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION, verify
+from src.kb_core.verifier import RULE_DIGEST, RULE_VERSION, evidence_metrics, verify
 
 from .dataset_service import DEMO, audit, bytes_digest as _digest, dataset_record, demo_bank, scoring_rules_digest, trusted_bank
 from .evaluation_auth import Principal, fail as _fail, owns
@@ -208,17 +208,23 @@ def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
     return manifest, trials
 
 
-def score_trials(snapshot, bank, trials, *, managed_retrieval=False):
+def score_trials(snapshot, bank, trials, *, managed_retrieval=False, decisions=None):
     outcomes = {}
     binding = snapshot.get("retrieval_binding") if managed_retrieval else None
     for key in expected_trials(snapshot):
         row = trials.get(key)
         public, golden, rules = bank[key[0]]
         retrieval_hit = observed_retrieval(binding, row, golden) if binding and row else None
-        result = {"pass": False, "score": 0, "reason_code": "MISSING", "rule_version": RULE_VERSION,
+        result = {"pass": False, "score": 0, "reason_code": "MISSING",
+                  "rule_version": snapshot.get("verifier_version", RULE_VERSION),
                   "evidence_status": "unobserved", "citation_hit": None, "retrieval_hit": retrieval_hit}
         status = row["status"] if row else "missing"
-        if status == "completed":
+        if status == "completed" and "judge" in snapshot:
+            decision = decisions[key]
+            result.update(evidence_metrics(row["output"], golden, retrieval_hit))
+            result.update(decision, score=int(decision["pass"]),
+                          reason_code=decision.get("reason_code", "MATCH" if decision["pass"] else "WRONG_ANSWER"))
+        elif status == "completed":
             try:
                 result = verify(public, row["output"], golden, rules, observed_retrieval=retrieval_hit)
             except (ValueError, KeyError, TypeError):
@@ -273,9 +279,9 @@ def score_summary(outcomes, submitted):
     return summary
 
 
-def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, identity=None):
+def store_assessments(db, submission_id, outcomes, summary, rules_digest, *, identity=None, verifier_digest=RULE_DIGEST):
     set_id = _identifier("asmt", identity or submission_id)
-    db.add(AssessmentSet(id=set_id, submission_id=submission_id, verifier_digest=RULE_DIGEST,
+    db.add(AssessmentSet(id=set_id, submission_id=submission_id, verifier_digest=verifier_digest,
                          rules_digest=rules_digest, summary=summary))
     db.flush()
     db.add_all([Assessment(assessment_set_id=set_id, task_id=task, repeat_index=repeat, outcome=outcome)
@@ -303,7 +309,7 @@ def _project_demo(db, submission_id, snapshot, outcomes, summary):
     return True
 
 
-def score_submission(db, submission, *, identity=None):
+def scoring_inputs(db, submission):
     snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
     upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
     artifact = db.get(SubmissionArtifact, submission.id)
@@ -319,11 +325,19 @@ def score_submission(db, submission, *, identity=None):
     else:
         rows = db.query(EvaluationTrial).filter_by(evaluation_id=submission.evaluation_id)
         trial_rows = {(row.task_id, row.repeat_index): row.outcome for row in rows if row.outcome is not None}
-    bank = _frozen_bank(db, snapshot)
-    outcomes = score_trials(snapshot, bank, trial_rows, managed_retrieval=(
+    return snapshot, _frozen_bank(db, snapshot), trial_rows
+
+
+def score_submission(db, submission, *, identity=None, decisions=None, inputs=None):
+    snapshot, bank, trial_rows = inputs or scoring_inputs(db, submission)
+    upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
+    artifact = db.get(SubmissionArtifact, submission.id)
+    outcomes = score_trials(snapshot, bank, trial_rows, decisions=decisions, managed_retrieval=(
         submission.source == "managed" and bool(submission.evaluation_id) and artifact is not None
     ))
     summary = score_summary(outcomes, len(trial_rows))
+    if "judge" in snapshot:
+        summary["judge"] = snapshot["judge"]
     if submission.evaluation_id is None:
         summary["total_duration_ms"] = bundle_duration_ms(trial_rows.values(), summary["total"])
     if (not identity and submission.source == "managed" and submission.evaluation_id and artifact
@@ -332,7 +346,8 @@ def score_submission(db, submission, *, identity=None):
         if run.status == "completed":
             submission.trust_level = "certified"
     set_id = store_assessments(db, submission.id, outcomes, summary,
-                               snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"], identity=identity)
+                               snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"], identity=identity,
+                               verifier_digest=snapshot["verifier_digest"] if "judge" in snapshot else RULE_DIGEST)
     if snapshot["visibility"] == "public":
         enqueue_publication(db, "score_export", submission.id, set_id)
     assessment = {"submission_id": submission.id, "assessment_set_id": set_id, "plan_id": submission.plan_id,
@@ -341,7 +356,8 @@ def score_submission(db, submission, *, identity=None):
     if not identity:
         if upload:
             upload.assessment = assessment
-        _project_demo(db, submission.id, snapshot, outcomes, summary)
+        if "judge" not in snapshot:
+            _project_demo(db, submission.id, snapshot, outcomes, summary)
         submission.scoring_status = "scored"
     actor = Principal(submission.tenant, submission.actor, frozenset())
     audit(db, actor, submission.id, "submission.scored", assessment_set_id=set_id)

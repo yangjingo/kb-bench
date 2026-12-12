@@ -610,7 +610,7 @@ def _wait(api, evaluation, result, timeout, *, progress=False):
 def _wait_for_status(api, path, result, timeout, identity, *, completed, failed_code, label, progress=False,
                      status_field="status"):
     deadline = time.monotonic() + timeout
-    failed = {"failed", "cancelled"}
+    failed = {"failed", "cancelled", "manual_review"}
     last_status = None
     while True:
         status = result["status"] if result.get("status") in failed else result.get(status_field)

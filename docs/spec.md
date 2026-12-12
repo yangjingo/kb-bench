@@ -11,7 +11,7 @@
 
 KB-Bench 记录更换 Model 或 Harness 后的能力变化、作答覆盖和执行用时。AgentConfig 是实验对象，冻结的 Evaluation Plan 是实验条件，Assessment 是可审计的评分结果，榜单是这些记录的派生读模型。
 
-首期实现 Knowledge 的客观题与证据核验。Coding 与算子评测共享 Task、Trial、Artifact、Verifier 契约，后续增加分别基于测试与硬件环境的适配器。不同 track 各自冻结口径。开放式语义裁判、MCP、任意用户提供的可执行评分器、跨 track 总分暂不属于首期。正式档的隐藏集准入单独验收，先跑通公开集闭环。
+首期实现 Knowledge 的客观题与证据核验。Coding 与算子评测共享 Task、Trial、Artifact、Verifier 契约，后续增加分别基于测试与硬件环境的适配器。不同 track 各自冻结口径。MCP、任意用户提供的可执行评分器、跨 track 总分暂不属于首期。正式档的隐藏集准入单独验收，先跑通公开集闭环。
 
 ## 2. CLI 工作流
 
@@ -125,7 +125,7 @@ traces/           optional, ATIF or allowlisted native export
 
 上传先做体积、文件数、JSONL、版本、路径与内容摘要检查，再校验计划成员关系和 Trial 唯一性。外部束经鉴权以后先验再固化。unknown/duplicate Trial 拒收，缺失 Trial 按覆盖规则计入，外部自报 `infra_error` 无权重开预算。拒收或重试均不产生半成品榜单。`client_assessment`、外部引用和外部费用可留作诊断并标明来源。`difficulty`、`question_type` 从冻结数据反查。
 
-Verifier 接口为 `verify(task, final_output, golden, rules) → assessment`。输入确定且规则有版本，输出 `score/pass/reason_code/rule_version/evidence_status`。Verifier 无模型调用、无外网、无 Harness 私有状态。执行进程提交评分产物，可信评分进程按计划隔离读取 Golden。首期 reason code 例如 `MATCH`、`WRONG_ANSWER`、`INVALID_FORMAT`、`INVALID_CITATION`，判分与证据分别有结果。
+Verifier 接口为 `verify(task, final_output, golden, rules) → assessment`。输入确定且规则有版本，输出 `score/pass/reason_code/rule_version/evidence_status`。默认客观规则在本地执行。公开集可选用 [DSPy 在线判分](website.md#公开题集在线判分)，此时仅由服务端将作答和评分所需字段交给裁判，证据与引用继续独立校验。执行进程提交评分产物，可信评分进程按计划隔离读取 Golden。首期 reason code 例如 `MATCH`、`WRONG_ANSWER`、`INVALID_FORMAT`、`INVALID_CITATION`，判分与证据分别有结果。
 
 | 规则 | 判定 |
 |---|---|
@@ -248,7 +248,7 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 **当前交付范围。** 公开 Demo950 覆盖目录、冻结计划、证据上传、服务端评分、管理员审核和总榜。受控运行、隐藏集隔离、租约恢复和迁移由测试夹具覆盖。复测入口为 [CLI 测试](../tests/test_cli.py)、[后端测试](../website/backend/tests/) 和 [浏览器测试](../website/frontend/tests/)。
 
-**待验收。** 正式冻结题库、固定模型快照、目标集群的容量和备份恢复、生产 HTTPS 上传及 MLflow 直接访问权限。远端语义 Judger 尚未接入权威评分。重评使用当前 Verifier 规则。正式制品仓库及保留策略随目标环境确定。当前 Compose 的基础镜像和同步进程配置见 [服务部署](../docker/README.md)。
+**待验收。** 正式冻结题库、固定模型快照、目标集群的容量和备份恢复、生产 HTTPS 上传及 MLflow 直接访问权限。在线裁判的重评沿用计划冻结的模型与协议，隐藏集禁止使用在线裁判。正式制品仓库及保留策略随目标环境确定。当前 Compose 的基础镜像和同步进程配置见 [服务部署](../docker/README.md)。
 
 ### 架构收敛复测
 

@@ -107,6 +107,9 @@ def _publish(db, client, score, submission, snapshot, experiments):
         "harness": harness["name"], "harness_revision": harness["revision"], "score_source": submission.trust_level,
         "submission_id": submission.id, "assessment_set_id": score.id, "evaluation_id": submission.evaluation_id or "",
     }
+    if judge := score.summary.get("judge"):
+        for field in ("model", "version", "gateway_digest", "prompt_digest"):
+            params[f"judge_{field}"] = judge[field]
     if matches:
         run = matches[0]
         if run.data.tags.get("kb_submission_id") != submission.id:

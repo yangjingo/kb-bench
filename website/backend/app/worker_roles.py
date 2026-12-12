@@ -25,6 +25,7 @@ _GRANTS = {
         "GRANT SELECT (dataset_id, task_id, position, public) ON TABLE public.dataset_tasks TO {role}",
     ),
     "score": (
+        "GRANT SELECT, INSERT ON TABLE public.judge_attempts TO {role}",
         "GRANT INSERT ON TABLE public.evaluation_jobs TO {role}",
         "GRANT SELECT ON TABLE public.evaluation_plans, public.evaluations, public.evaluation_trials, public.dataset_versions, "
         "public.dataset_tasks, public.submission_artifacts TO {role}",

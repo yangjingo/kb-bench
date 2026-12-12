@@ -107,7 +107,7 @@ export interface Bank {
 
 export interface SampleAnswer {
   text: string;
-  pass: boolean;
+  pass: boolean | null;
   judge: string;
   latency_s: number;
   error?: boolean;
@@ -127,8 +127,8 @@ export interface SampleItem {
 
 export interface SampleResponse {
   count: number;
-  summary: Record<string, string>;
-  stats?: Record<string, { pass: string; tokens: number; avg_latency_s: number }>;
+  summary: Record<string, string | null>;
+  stats?: Record<string, { pass: string | null; tokens: number; avg_latency_s: number }>;
   model_labels: Record<string, string>;
   items: SampleItem[];
 }
@@ -149,7 +149,7 @@ export interface ComboAnswer {
   text: string;
   latency_s: number;
   error?: string;
-  pass: boolean;
+  pass: boolean | null;
   judge: string;
   usage?: Usage | null;
 }
@@ -158,7 +158,7 @@ export interface ArenaAnswer {
   combo: string; // 模型 key（dsv41 | glm51 | qwen4 | minimax | kimi），揭晓时显示
   text: string;
   latency_s: number;
-  pass: boolean;
+  pass: boolean | null;
   judge: string;
   error?: boolean;
   usage?: Usage | null;

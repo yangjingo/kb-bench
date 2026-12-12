@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import os
 import random
 import secrets
 
@@ -15,7 +16,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from src.kb_core.playground_judge import judge
+from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable, judge
+from src.kb_core.playground_judge import judge as legacy_judge
 
 from . import models, schemas
 from .auth import require_admin, require_local_admin, secret_digest
@@ -129,9 +131,26 @@ def playground_bank(db: Session = Depends(get_db)):
     }
 
 
+def _judge_answer(question, text):
+    mode = os.getenv("KB_JUDGE_MODE", "objective")
+    if mode == "objective":
+        return legacy_judge(question["ref"], text)
+    if mode != "online":
+        return None, "invalid_configuration"
+    task = {"question": question["q"], "options": question.get("options", []),
+            "format": question.get("format")}
+    golden = {"answer": question.get("answer_labels") or question["ref"]}
+    rules = {"kind": "set_match" if task["format"] == "multi" else "exact_match"}
+    try:
+        result = judge(JudgeConfig.from_env(), task, text, golden, rules)
+    except JudgeUnavailable as error:
+        return None, str(error)
+    return result["pass"], result["judge_version"]
+
+
 @router.post("/playground/sample")
 def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
-    """从题库真实随机抽 n 题 → 双真实模型并行作答 → 确定性判定。"""
+    """从题库真实随机抽 n 题 → 双真实模型并行作答 → 按站点配置判定。"""
     bank = _content(db, "question_bank") or []
     if not bank:
         raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
@@ -151,6 +170,7 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
 
     items = []
     per_model_pass = {mk: 0 for mk in model_keys}
+    unresolved = set()
     per_model_tokens = {mk: 0 for mk in model_keys}
     per_model_latency = {mk: 0.0 for mk in model_keys}
     for q in picked:
@@ -160,7 +180,9 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
             if r.get("error"):
                 entry_answers[mk] = {"text": f"调用失败：{r['error']}", "pass": False, "judge": "error", "latency_s": r["latency_s"], "error": True}
                 continue
-            passed, how = judge(q["ref"], r["text"])
+            passed, how = _judge_answer(q, r["text"])
+            if passed is None:
+                unresolved.add(mk)
             per_model_pass[mk] += 1 if passed else 0
             usage = r.get("usage") or {}
             per_model_tokens[mk] += usage.get("total_tokens", 0)
@@ -171,12 +193,13 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
             "q": q["q"], "ref": q["ref"], "evidence": q["evidence_text"],
             "answers": entry_answers,
         })
+    summary = {mk: None if mk in unresolved else f"{p}/{len(items)}" for mk, p in per_model_pass.items()}
     return {
         "count": len(items),
-        "summary": {mk: f"{p}/{len(items)}" for mk, p in per_model_pass.items()},
+        "summary": summary,
         "stats": {
             mk: {
-                "pass": f"{per_model_pass[mk]}/{len(items)}",
+                "pass": summary[mk],
                 "tokens": per_model_tokens[mk],
                 "avg_latency_s": round(per_model_latency[mk] / len(items), 2),
             }
@@ -204,7 +227,7 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
     if r.get("error"):
         passed, how = False, "error"
     else:
-        passed, how = judge(q["ref"], r["text"])
+        passed, how = _judge_answer(q, r["text"])
     return {
         "question": {
             "id": q["id"], "level": q["level"], "type": q["type"],
@@ -286,7 +309,7 @@ def playground_arena(db: Session = Depends(get_db)):
         _, r = next(x for x in res if x[0] == model_key)
         if r.get("error"):
             return {"combo": model_key, "text": f"调用失败：{r['error']}", "latency_s": r["latency_s"], "pass": False, "judge": "error", "usage": None, "error": True}
-        passed, how = judge(q["ref"], r["text"])
+        passed, how = _judge_answer(q, r["text"])
         return {"combo": model_key, "text": r["text"], "latency_s": r["latency_s"], "pass": passed, "judge": how, "usage": r.get("usage")}
 
     return {
