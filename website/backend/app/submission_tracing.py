@@ -16,7 +16,7 @@ from src.kb_core.tracing import SPAN_KINDS
 
 from .db import SessionLocal
 from .evaluation_service import BundleReference, _bundle_rows, load_artifact
-from .evaluation_tracing import lock_review, trace_secrets, trial_io
+from .evaluation_tracing import trace_secrets, trial_io
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 
@@ -94,7 +94,6 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
 
     set_tracking_uri(client.tracking_uri)
     with session_factory.begin() as db:
-        lock_review(db, submission_id)
         submission = db.get(EvaluationSubmission, submission_id)
         if expected_revision is not None and (submission is None or submission.review_revision != expected_revision
                 or submission.reviewed_set_id != expected_assessment_id or submission.review_status != "verified"):

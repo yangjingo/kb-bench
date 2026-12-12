@@ -27,18 +27,6 @@ jobs:
 
   contract:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: kb_ci
-          POSTGRES_PASSWORD: kb_ci_test
-          POSTGRES_DB: kb_bench_test
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U kb_ci -d kb_bench_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,12 +44,6 @@ jobs:
           uv sync --locked --dev --python 3.12
           uv run --no-sync python -m pytest tests -q
           uv run --no-sync python -m app.export_openapi ../frontend/src/api/evaluation.openapi.json --check
-      - name: Verify concurrent admissions and scoring on PostgreSQL
-        working-directory: website/backend
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-          KB_TEST_DATABASE_URL: postgresql+pg8000://kb_ci:kb_ci_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/kb_bench_test
-        run: uv run --no-sync python -m pytest tests/test_evaluation_api.py -q
       - name: Check compatibility against the base contract
         shell: bash
         env:

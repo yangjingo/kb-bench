@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from time import time_ns
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.dialects.sqlite import insert
 
 from src.kb_core.identity import digest
 
@@ -62,10 +63,6 @@ def enqueue_publication(db, kind, submission_id, assessment_id, *, revision=None
     payload = {"assessment_set_id": assessment_id}
     if revision is not None:
         payload["review_revision"] = revision
-    if db.bind.dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert
-    else:
-        from sqlalchemy.dialects.sqlite import insert
     db.execute(insert(EvaluationJob).values(
         id=identifier, kind=kind, resource_id=submission_id, payload=payload,
         status="queued", fence=0, try_limit=3, created_at=datetime.now(timezone.utc),
@@ -97,8 +94,6 @@ def claim(db, kinds, *, now=None, lease_seconds=LEASE_SECONDS):
         select(EvaluationJob.id).where(EvaluationJob.kind.in_(kinds), _claimable(now))
         .order_by(EvaluationJob.created_at, EvaluationJob.id).limit(1)
     )
-    if db.bind.dialect.name == "postgresql":
-        statement = statement.with_for_update(skip_locked=True)
     identifier = db.scalar(statement)
     if identifier is None:
         return None

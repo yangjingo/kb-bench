@@ -4,10 +4,8 @@ from dataclasses import dataclass
 import os
 import sqlite3
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import OperationalError
-
-from src.kb_core.identity import digest
 
 from .evaluation_auth import fail
 from .evaluation_queue import CERTIFIED_JOBS, EXECUTION_JOBS, SCORING_JOBS
@@ -50,26 +48,18 @@ def _busy(limits, code, message):
     fail(429, code, message, headers={"Retry-After": str(limits.retry_after)})
 
 
-def lock_admission(db, tenant):
+def lock_admission(db):
     """Start before reads so concurrent requests see a current queue count."""
     limits = queue_limits()
     if limits.global_jobs is None and limits.tenant_jobs is None:
         return None
-    dialect = db.bind.dialect.name
-    if dialect == "postgresql":
-        scope = ["global"] if limits.global_jobs is not None else ["tenant", tenant]
-        key = int.from_bytes(bytes.fromhex(digest(["evaluation-admission", scope])[:16]), "big", signed=True)
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-    elif dialect == "sqlite":
-        try:
-            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        except OperationalError as error:
-            code = getattr(error.orig, "sqlite_errorcode", 0) & 0xff
-            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise
-            _busy(limits, "EVALUATION_QUEUE_BUSY", "评测队列繁忙，请稍后重试")
-    else:
-        raise RuntimeError(f"Queue admission does not support {dialect}")
+    try:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as error:
+        code = getattr(error.orig, "sqlite_errorcode", 0) & 0xff
+        if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        _busy(limits, "EVALUATION_QUEUE_BUSY", "评测队列繁忙，请稍后重试")
     return limits
 
 

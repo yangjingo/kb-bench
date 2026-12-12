@@ -318,7 +318,7 @@ async def receive_evidence(upload_id: str, request: Request, x_kb_upload_key: st
             _fail(413, "BUNDLE_TOO_LARGE", "证据束超过已声明的文件大小")
     if len(payload) != row.request_data["size"] or _digest(payload) != row.request_data["sha256"]:
         _fail(409, "UPLOAD_DIGEST_MISMATCH", "上传证据束的大小或摘要不符")
-    row = db.get(EvidenceUpload, upload_id, with_for_update=True, populate_existing=True)
+    row = db.get(EvidenceUpload, upload_id, populate_existing=True)
     if row is None or expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
         _fail(409, "UPLOAD_EXPIRED", "上传槽已过期")
     if row.archive is None and not row.assessment:
@@ -327,9 +327,9 @@ async def receive_evidence(upload_id: str, request: Request, x_kb_upload_key: st
     return Response(status_code=204)
 
 
-def _load_bundle(db, reference, principal, *, lock=False):
+def _load_bundle(db, reference, principal):
     snapshot = _owned_plan(db, reference.plan_id, principal, write=True)
-    upload = db.get(EvidenceUpload, reference.upload_id, with_for_update=lock)
+    upload = db.get(EvidenceUpload, reference.upload_id)
     if (upload is None or (upload.archive is None and not upload.assessment) or not owns(principal, upload.request_data)
             or upload.request_data.get("actor", "local") != principal.actor):
         _fail(404, "BUNDLE_NOT_FOUND", "评测计划或上传证据束不存在")
@@ -358,8 +358,8 @@ def validate(reference: BundleReference, db=Depends(get_db), principal=Depends(a
 def submit(reference: BundleReference, request: Request, response: Response, db=Depends(get_db),
            principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:write")
-    limits = lock_admission(db, principal.tenant)
-    upload, snapshot = _load_bundle(db, reference, principal, lock=True)
+    limits = lock_admission(db)
+    upload, snapshot = _load_bundle(db, reference, principal)
     submission_id = _identifier("sub", upload.id)
     request_key = None
     if idempotency_key:

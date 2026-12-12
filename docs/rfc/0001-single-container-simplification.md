@@ -1,6 +1,6 @@
 # RFC 0001 · KB-Bench 默认单容器部署
 
-- 状态　实施中，完整运行验收待完成
+- 状态　历史设计。数据库与 CI 范围按 [Issue #7](https://github.com/yangjingo/kb-bench/issues/7) 收窄，当前部署步骤见[部署手册](../../docker/README.md)。
 - 日期　2026-12-10
 - 基线　[master @ `1e88d6e`（北京时间 21:36）][base]
 

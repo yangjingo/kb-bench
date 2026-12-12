@@ -4,6 +4,7 @@
 """
 
 import os
+import sqlite3
 import subprocess
 import sys
 import uuid
@@ -27,7 +28,7 @@ def _isolated_site(tmp_path_factory):
     url = f"sqlite:///{database.as_posix()}"
     backend = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-m", "seed"], cwd=backend, check=True,
-                   env={**os.environ, "KB_DATABASE_URL": url}, capture_output=True)
+                   env={**os.environ, "KB_DB": str(database)}, capture_output=True)
     engine = create_engine(url)
     sessions = sessionmaker(bind=engine)
     with sessions() as db:
@@ -43,6 +44,36 @@ def _isolated_site(tmp_path_factory):
         isolated.setenv("KB_API_TOKEN", "dev-token")
         yield
     engine.dispose()
+
+
+def test_sqlite_upgrade_and_worker_restart(tmp_path):
+    database = tmp_path / "upgrade.db"
+    env = {**os.environ, "KB_DB": str(database)}
+
+    def run(*args):
+        subprocess.run([sys.executable, "-m", *args], check=True, env=env,
+                       cwd=Path(__file__).resolve().parents[1])
+
+    run("alembic", "upgrade", "20261210_05")
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO submission_token_usage(token_digest, used) VALUES ('fixture', 2)")
+    run("alembic", "upgrade", "head")
+    for worker in ("execute", "score", "export"):
+        run("app.evaluation_worker", worker, "--check")
+    run("alembic", "upgrade", "head")
+    with sqlite3.connect(database) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert db.execute("SELECT used FROM submission_token_usage WHERE token_digest='fixture'").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM judge_attempts").fetchone() == (0,)
+
+
+def test_legacy_connection_cannot_initialize_a_different_database(tmp_path):
+    database = tmp_path / "unintended.db"
+    result = subprocess.run([sys.executable, "-m", "seed"], cwd=Path(__file__).resolve().parents[1],
+                            env={**os.environ, "KB_DB": str(database), "KB_DATABASE_URL": "legacy://private-host"},
+                            capture_output=True)
+    assert result.returncode != 0 and b"KB_DB" in result.stderr
+    assert b"private-host" not in result.stderr and not database.exists()
 
 
 TOKEN = {"X-Api-Token": "dev-token"}

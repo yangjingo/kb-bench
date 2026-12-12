@@ -17,7 +17,11 @@ cleanup() {
 trap cleanup EXIT
 test "$("${compose[@]}" config --services)" = web
 bash -n docker/start.sh
-docker build -f docker/Dockerfile -t kb-bench:latest .
+export KB_IMAGE=kb-bench:runtime-test
+docker build -f docker/Dockerfile -t "$KB_IMAGE" .
+docker run --rm --network none "$KB_IMAGE" bash -ec '
+    for cli in pi opencode dsh claude; do timeout 30 "$cli" --version; done
+'
 "${compose[@]}" up -d --wait --wait-timeout 240
 test "$("${compose[@]}" ps -q | wc -l)" -eq 1
 for endpoint in /health /api/2.0/mlflow/experiments/search /api/2.0/mlflow-artifacts/artifacts/; do
@@ -27,7 +31,7 @@ done
 container="$("${compose[@]}" ps -q web)"
 before="$(docker inspect -f '{{.RestartCount}}' "$container")"
 pid="$("${compose[@]}" exec -T web awk '$1 == "mlflow" {print $2}' /run/kb-bench/processes | tr -d '\r')"
-"${compose[@]}" exec -T web kill -TERM "$pid"
+"${compose[@]}" exec -T web bash -c 'kill -TERM "$1"' _ "$pid"
 for _ in $(seq 1 120); do
     after="$(docker inspect -f '{{.RestartCount}}' "$container")"
     if (( after > before )) && "${compose[@]}" exec -T web bash /app/start.sh --check; then

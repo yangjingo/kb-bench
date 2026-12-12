@@ -11,7 +11,6 @@ dependencies = [
   "mlflow-skinny>=3.18,<4",
   "alembic>=1.13",
   "jsonschema>=4.18",
-  "pg8000>=1.31",
   "python-dotenv>=1.0",
   "dspy>=2.6,<4",
 ]

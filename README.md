@@ -20,6 +20,10 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli list
 
 公开数据集可直接列出和下载。创建计划、提交和读取私有评分使用管理员签发的令牌。
 
+## Docker 部署
+
+镜像使用 Node.js 25，先安装 uv，再由 uv 安装 Python 3.11 并创建虚拟环境。**构建时需要传入 HTTP 和 HTTPS 代理**，以下载 uv 和 Python。请在仓库根目录按 [Docker 构建说明](docker/README.md#1-构建镜像) 执行。
+
 ## 本地预览
 
 准备 uv、Python 3.10+ 和 Node.js 25。先在仓库根构建 wheel，再构建前端。

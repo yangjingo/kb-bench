@@ -88,18 +88,7 @@ def healthz() -> dict:
 @app.on_event("startup")
 def _create_tables() -> None:
     queue_limits()
-    if engine.dialect.name == "sqlite":
-        Base.metadata.create_all(engine)
-        return
-    from alembic.config import Config
-    from alembic.runtime.migration import MigrationContext
-    from alembic.script import ScriptDirectory
-
-    config = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
-    expected = ScriptDirectory.from_config(config).get_heads()
-    with engine.connect() as connection:
-        if sorted(MigrationContext.configure(connection).get_current_heads()) != sorted(expected):
-            raise RuntimeError("Apply the backend Alembic migrations before starting PostgreSQL mode")
+    Base.metadata.create_all(engine)
 
 
 @app.on_event("startup")

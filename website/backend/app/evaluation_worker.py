@@ -37,7 +37,6 @@ from .models import (
     Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
     TrialAttempt,
 )
-from .worker_roles import check_worker_database
 
 
 log = logging.getLogger(__name__)
@@ -400,7 +399,7 @@ def main():
     parser.add_argument("kind", choices=("execute", "certified", "score", "export"))
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument("--once", action="store_true")
-    startup.add_argument("--check", action="store_true", help="Check the database and role without claiming jobs")
+    startup.add_argument("--check", action="store_true", help="Check the SQLite queue without claiming jobs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.kind == "execute":
@@ -408,17 +407,12 @@ def main():
     elif args.kind == "score":
         load_env_file(only={"KB_MODEL_DSV41", "VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY",
                             "VERIFY_LM_AUTH_SCHEME", "VERIFY_LM_MODEL"})
-    mode = os.environ.get("KB_WORKER_DATABASE_MODE")
-    if mode is not None or args.check:
-        role = "execute" if args.kind == "certified" else args.kind
-        try:
-            check_worker_database(role, engine.dialect.name if mode is None else mode or "sqlite")
-        except ValueError as failure:
-            parser.exit(2, f"{failure}\n")
-        except SQLAlchemyError:
-            parser.exit(2, f"{role} Worker could not validate the database connection and schema\n")
     if args.check:
-        engine.dispose()
+        try:
+            with engine.connect() as connection:
+                connection.execute(select(EvaluationJob.id).limit(0))
+        except SQLAlchemyError:
+            parser.exit(2, "Cannot read the SQLite evaluation queue. Check KB_DB and start the API first.\n")
         return
     tracking_uri = os.environ.get("KB_EVAL_MLFLOW_TRACKING_URI")
     tracking_client = None

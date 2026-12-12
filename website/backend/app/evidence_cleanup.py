@@ -15,8 +15,6 @@ def purge_expired_uploads(db, *, now=None, limit=200):
         select(EvidenceUpload).where(EvidenceUpload.request_data["expires_at"].as_string() <= cutoff, ~used)
         .order_by(EvidenceUpload.request_data["expires_at"].as_string()).limit(limit)
     )
-    if db.bind.dialect.name == "postgresql":
-        candidates = candidates.with_for_update(skip_locked=True)
     removed = 0
     for row in db.scalars(candidates):
         if not row.assessment:

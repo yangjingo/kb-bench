@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from src.kb_core.bundle import task_prompt
 from src.kb_core.identity import digest
@@ -33,12 +33,6 @@ def trial_io(task, row):
     if isinstance(answer, str):
         answer = {"messages": [{"role": "assistant", "content": answer}]}
     return trace_payload([question, answer], trace_secrets())
-
-
-def lock_review(db, submission_id):
-    if db.bind.dialect.name == "postgresql":
-        key = int.from_bytes(bytes.fromhex(digest(["review-feedback", submission_id])[:16]), "big", signed=True)
-        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
 def schedule_trace(db, trial_id, attempt, detail):
@@ -216,7 +210,6 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
             return
         queue_row = db.get(EvaluationJob, job.id)
         payload = queue_row.payload
-        lock_review(db, payload["submission"])
         submission = db.get(EvaluationSubmission, payload["submission"])
         revision = payload["review_revision"]
         if submission.review_revision != revision or submission.reviewed_set_id != payload["assessment_set"]:
