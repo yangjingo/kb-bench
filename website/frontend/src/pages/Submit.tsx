@@ -1,5 +1,5 @@
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import CodeBlock from "../components/CodeBlock";
+import CodeBlock, { CopyButton } from "../components/CodeBlock";
 
 declare const __KB_CLI_WHEEL__: string;
 
@@ -13,7 +13,7 @@ harness:
   revision: HARNESS_VERSION
   adapter: subprocess`;
 const result = '{"task_id":"TASK_ID","repeat_index":1,"execution_attempt":1,"status":"completed","output":{"answer":"OPTION_ID","citations":[]}}';
-const agentGuide = "/AGENTS.md";
+const agentGuide = "/KB-BENCH-SUBMIT.md";
 const wheelDownload = __KB_CLI_WHEEL__ ? `/downloads/${__KB_CLI_WHEEL__}` : undefined;
 const CLI = 'uvx --from "WHEEL_URL" python -m bench_cli.cli';
 const sections = [
@@ -31,21 +31,27 @@ export default function Submit() {
     return <Navigate to={`/leaderboard?evaluation=${encodeURIComponent(evaluation)}#evaluation-report`} replace />;
   }
 
+  const site = window.location.origin;
   const agentPrompt = [
-    "请读取我提供的 AGENTS.md，按指引执行评测并提交。缺少前置条件时先请我补齐，收到后再发起评测请求。",
-    "KB_SITE_API=[填入管理员提供的评测服务根网址]\nWHEEL_URL=[填入可访问的 wheel 地址或本地文件路径]\nKB_API_TOKEN 由我注入运行环境，请仅检查是否已配置。\n从 list 选择 DATASET_ID 和 Profile。公开数据集无需单独申请授权。",
-    "创建计划前，把精确模型 ID（含版本）、供应商、运行方式、Harness 名称和实际版本列给我确认。环境变量、已有配置和会话默认值仅作为候选。我已明确指定的完整配置，核对一致即可使用。预览发现差异时，重新确认后再执行。",
-    "评分完成后，按指引汇报 plan_id、submission_id、分数、覆盖率和审核状态，保留失败 Trial 和证据目录。",
+    `请先确认 KB-Bench 评测网址和令牌，再帮我执行评测并提交。\n当前评测站点 KB_SITE_API=${site}`,
+    "1. 若网址不可达或与已有配置不同，先问我正确的根网址。检查运行环境中的 KB_API_TOKEN。缺少令牌或不确定签发站点时，请我向管理员确认并在环境中配置好再继续。不要在聊天中索取或显示令牌。",
+    [
+      "2. 设置 KB_SITE_API，在新目录下载并阅读指南，再下载 CLI。下载不带令牌。若网址有变，两个链接都使用确认后的站点。",
+      `指南 ${site}${agentGuide}`,
+      wheelDownload ? `工具 ${site}${wheelDownload}` : "当前站点未提供 CLI wheel。请我向管理员获取对应的 wheel 文件后再继续。",
+    ].join("\n"),
+    "3. 先查当前会话实际使用的 Harness 名称和版本、模型 ID 和供应商。不要默认使用 Pi，也不要猜测。按指南运行 doctor 和 list，把探测结果、待补信息、运行方式、评测集和 Profile 一起列给我确认。",
+    "4. 等我确认后再创建计划。核对一致后逐题执行、提交并查分，有差异先暂停。保留证据和失败记录，汇报 plan_id、submission_id、分数、覆盖率和审核状态。",
   ].join("\n\n");
 
   return (
     <main className="submission">
       <header className="hero">
         <div className="wrap">
-          <h1>用 CLI <span className="grad">提交评测</span></h1>
-          <p className="sub">下载冻结数据，按计划组织答卷和证据，再用提交 ID 跟踪评分与审核。</p>
+          <h1>提交<span className="grad">评测</span></h1>
+          <p className="sub">把指令粘贴到当前 Harness。Agent 会先核对版本和模型，等你确认后再评测、提交和查分。</p>
           <div className="hero-ctas">
-            <a className="btn btn-primary" href="#submission-agent">查看评测模板</a>
+            <CopyButton className="btn btn-primary" text={agentPrompt} label="复制给 Agent" />
             <Link className="btn btn-ghost" to="/evalsets">浏览评测集</Link>
           </div>
         </div>
@@ -59,10 +65,10 @@ export default function Submit() {
         <div className="submission-guide">
           <section id="submission-agent" aria-labelledby="submission-agent-title" tabIndex={-1}>
             <h2 id="submission-agent-title">交给 Agent 执行</h2>
-            <p>向评测管理员获取<strong>评测服务地址</strong>（<code>KB_SITE_API</code>）和<strong>评测令牌</strong>（<code>KB_API_TOKEN</code>），再复制模板交给 Agent。</p>
-            <CodeBlock title="AGENTS 评测模板" code={agentPrompt} copyLabel="复制 AGENTS 模板" />
+            <p>向管理员确认<strong>评测网址</strong>（<code>KB_SITE_API</code>），将该站点签发的<strong>令牌</strong>（<code>KB_API_TOKEN</code>）配置到 Harness 运行环境。下方指令已带上当前网址，直接复制即可，无需填写令牌或上传附件。</p>
+            <CodeBlock title="KB-Bench 评测指令" code={agentPrompt} copyLabel="复制指令" />
             <div className="submission-downloads">
-              <a className="btn btn-ghost" href={agentGuide} download>下载 AGENTS.md</a>
+              <a className="btn btn-ghost" href={agentGuide} download>下载 KB-BENCH-SUBMIT.md</a>
               {wheelDownload && <a className="btn btn-ghost" href={wheelDownload} download>下载 CLI wheel</a>}
             </div>
           </section>
@@ -72,16 +78,16 @@ export default function Submit() {
             <p>在运行环境中设置 <code>KB_SITE_API</code> 和 <code>KB_API_TOKEN</code>，将 <code>WHEEL_URL</code> 替换为 wheel 地址或路径。从 <code>list</code> 返回的 <code>combinations</code> 中选择 <code>DATASET_ID</code> 和 <code>PROFILE</code>。公开数据集无需单独申请授权，下载文件只含作答输入。</p>
             <CodeBlock title="发现并下载数据" code={`${CLI} list
 ${CLI} download -d DATASET_ID --dir ./dataset`} />
-            <h3>用本机 Pi 运行并提交</h3>
-            <p>先确认精确模型 ID、供应商、OpenAI 兼容网关和实际 Pi 版本。通过环境配置 <code>VERIFY_LM_BASE_URL</code> 和 <code>VERIFY_LM_API_KEY</code>。核对 <code>evaluation_target</code> 和运行配置与确认结果一致后，再加 <code>--execute</code> 执行。</p>
-            <CodeBlock title="本地执行和查分" code={`${CLI} init-agent --model "MODEL_ID" --provider "PROVIDER" --gateway-url "GATEWAY_URL"
+            <h3>使用当前 Harness 作答</h3>
+            <p>先从当前会话核对 Harness 名称、实际版本、供应商和模型 ID，向用户确认后填写 <code>agent.yaml</code>。用 <code>--plan-file</code> 保存冻结计划，按 <code>expected_trials</code> 核对题目和轮次。</p>
+            <CodeBlock title="agent.yaml" code={config} />
+            <CodeBlock title="创建外部答卷计划" code={`${CLI} eval -c agent.yaml -d DATASET_ID --profile PROFILE --plan-file plan.json`} />
+            <details>
+              <summary>使用本机 Pi 自动运行并提交</summary>
+              <p>仅选择 Pi 时，确认精确模型 ID、供应商、OpenAI 兼容网关和实际 Pi 版本。通过环境配置 <code>VERIFY_LM_BASE_URL</code> 和 <code>VERIFY_LM_API_KEY</code>。核对 <code>evaluation_target</code> 和运行配置与确认结果一致后，再加 <code>--execute</code> 执行。</p>
+              <CodeBlock title="本地执行和查分" code={`${CLI} init-agent --model "MODEL_ID" --provider "PROVIDER" --gateway-url "GATEWAY_URL"
 ${CLI} eval -d DATASET_ID --profile PROFILE
 ${CLI} eval -d DATASET_ID --profile PROFILE --execute --out-dir ./bundle`} />
-            <details>
-              <summary>准备外部答卷</summary>
-              <p>提供真实运行配置，用 <code>--plan-file</code> 将冻结计划写成 UTF-8 文件。用 <code>data.expected_trials</code> 核对轮次。</p>
-              <CodeBlock title="agent.yaml" code={config} />
-              <CodeBlock title="创建外部答卷计划" code={`${CLI} eval -d DATASET_ID --profile PROFILE --plan-file plan.json`} />
             </details>
           </section>
 

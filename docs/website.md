@@ -1,6 +1,6 @@
 # 网站与管理员手册
 
-公开网站提供题集目录、总榜、体验场和 [提交指引](../website/frontend/public/AGENTS.md)。提交由 CLI 执行。管理员从站点顶部的「登录」进入 `/admin`，在同一界面管理令牌、题集、待审核记录和 MLflow。
+公开网站提供题集目录、总榜、体验场和 [提交指引](../website/frontend/public/KB-BENCH-SUBMIT.md)。提交由 CLI 执行。管理员从站点顶部的「登录」进入 `/admin`，在同一界面管理令牌、题集、待审核记录和 MLflow。
 
 ## 本地进程
 
@@ -68,11 +68,13 @@ VERIFY_LM_API_KEY=
 
 Compose 内置 MLflow。裸机运行时，配置 `KB_EVAL_MLFLOW_UI_URL` 供管理员打开界面，配置 `KB_EVAL_MLFLOW_TRACKING_URI` 供后台写入。评测站点的入口受管理员会话保护。部署方还需要在 MLflow 服务本身控制直接访问。
 
-导出 Worker 同步评分和已审核的客户端 Trace。可从 `website/backend` 执行一次独立补同步。
+导出 Worker 同步评分和已审核的客户端 Trace。也可从 `website/backend` 执行一次独立补同步，或加上 `--watch` 每 30 秒检查一次。
 
 ```sh
 uv run --no-sync python -m app.mlflow_score_runs
 ```
+
+对使用在线 Judge 的公开计划，客户端答卷审核通过后，即使没有 `traces/client.jsonl`，补同步也会从冻结计划和封存答卷还原逐题问答。重复执行会复用已有 Trace。旧计划仍需提供客户端轨迹文件才能通过此命令自动补录轨迹。
 
 - **定位评分。** 在 `kb-bench-scores-…` 实验的 Runs 里筛选 `params.submission_id = 'SUBMISSION_ID'`。每份新提交共用一个 Run，初评的 `assessment_set_id` 对应指标 step 0，重评的 `assessment_set_id_1` 对应 step 1，依此类推。历史评分保留原 Run。后台提交记录上的「MLflow 评分」可直达对应 Run。
 - **比较。** 选中同口径的评分 Run，使用 MLflow 原生 Compare。先核对数据集摘要、任务清单、Profile、执行协议和评分规则，再比较正确率、覆盖率、耗时与可观测用量。

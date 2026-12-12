@@ -69,7 +69,7 @@ def _dataset_profiles(status, visibility, task_count, *, has_regression=False):
     profiles = ["smoke", "capability", "full"]
     if has_regression:
         profiles.append("regression")
-    return [{"profile": profile, "modes": ["local", "managed"]} for profile in profiles]
+    return [{"profile": profile, "modes": ["local", "managed", "external"]} for profile in profiles]
 
 
 def _metadata(row):

@@ -1,4 +1,4 @@
-"""Export observed telemetry from an approved public submission's sealed evidence."""
+"""Export answers and observed telemetry from approved public submissions."""
 
 import io
 import logging
@@ -6,7 +6,7 @@ from datetime import timezone
 from zipfile import ZipFile
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
@@ -163,8 +163,10 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
 
 
 def publish_approved_client_traces(client, published, *, session_factory=SessionLocal):
+    # Judge plans can reconstruct each question and answer without a client trace file.
+    has_judge = func.json_type(EvaluationPlan.snapshot, "$.judge") == "object"
     statement = (
-        select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, SubmissionArtifact.manifest)
+        select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, has_judge, SubmissionArtifact.manifest)
         .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
         .join(EvaluationPlan, EvaluationPlan.id == EvaluationSubmission.plan_id)
         .where(EvaluationSubmission.evaluation_id.is_(None),
@@ -173,9 +175,9 @@ def publish_approved_client_traces(client, published, *, session_factory=Session
                EvaluationPlan.snapshot["visibility"].as_string() == "public")
     )
     with session_factory() as db:
-        pending = [(submission_id, assessment_id) for submission_id, assessment_id, manifest in db.execute(statement)
+        pending = [(submission_id, assessment_id) for submission_id, assessment_id, judged, manifest in db.execute(statement)
                    if (submission_id, assessment_id) not in published
-                   and any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"])]
+                   and (judged or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]))]
     total = 0
     for submission_id, assessment_id in pending:
         try:

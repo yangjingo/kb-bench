@@ -204,34 +204,37 @@ test.describe("其它页面交互", () => {
     await expect(table).toBeVisible();
     expect(await table.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(375);
     await page.goto("/submit");
-    await expect(page.getByRole("button", { name: "复制 AGENTS 模板" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "复制给 Agent" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 
   test("提交页提供完整 CLI 流程和可复制的命令", async ({ page, context, request }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.goto("/submit");
+    await page.goto("/submit?ref=private-test-value#submission-agent");
     const main = page.getByRole("main");
-    await expect(main.getByRole("heading", { name: "用 CLI 提交评测" })).toBeVisible();
+    await expect(main.getByRole("heading", { name: "提交评测", level: 1 })).toBeVisible();
     await expect(main.getByRole("link", { name: "浏览评测集" })).toHaveAttribute("href", "/evalsets");
     await expect(main.locator("#submission-setup, a[href='#submission-setup']")).toHaveCount(0);
     const instructions = main.locator("#submission-agent");
-    await expect(instructions.getByText(/向评测管理员获取评测服务地址.*KB_SITE_API.*KB_API_TOKEN/))
+    await expect(instructions.getByText(/向管理员确认评测网址.*KB_SITE_API.*KB_API_TOKEN/))
       .toBeVisible();
-    await instructions.getByRole("button", { name: "复制 AGENTS 模板" }).click();
+    await main.getByRole("button", { name: "复制给 Agent" }).click();
+    const promptFromHeader = await page.evaluate(() => navigator.clipboard.readText());
+    await instructions.getByRole("button", { name: "复制指令" }).click();
     await expect(instructions.getByRole("button", { name: "已复制" })).toBeVisible();
     const origin = new URL(page.url()).origin;
     const agentPrompt = await page.evaluate(() => navigator.clipboard.readText());
-    expect(agentPrompt).toContain("请读取我提供的 AGENTS.md");
-    expect(agentPrompt).not.toContain(origin);
-    expect(agentPrompt).toContain("KB_SITE_API=[填入管理员提供的评测服务根网址]");
-    expect(agentPrompt).toContain("KB_API_TOKEN 由我注入运行环境");
-    expect(agentPrompt).toContain("公开数据集无需单独申请授权");
-    expect(agentPrompt).toContain("Harness 名称和实际版本列给我确认");
-    expect(agentPrompt).toContain("环境变量、已有配置和会话默认值仅作为候选");
-    expect(agentPrompt).toContain("收到后再发起评测请求");
-    const guide = instructions.getByRole("link", { name: "下载 AGENTS.md" });
-    await expect(guide).toHaveAttribute("href", "/AGENTS.md");
+    expect(agentPrompt).toBe(promptFromHeader);
+    expect(agentPrompt).toContain(`KB_SITE_API=${origin}`);
+    expect(agentPrompt).toContain("KB_API_TOKEN");
+    expect(agentPrompt).not.toMatch(/private-test-value|#submission-agent|KB_API_TOKEN=|AGENTS\.md|\[填入/);
+    expect(agentPrompt).toContain("不要在聊天中索取或显示令牌");
+    expect(agentPrompt).toContain(`${origin}/KB-BENCH-SUBMIT.md`);
+    expect(agentPrompt.indexOf("KB_API_TOKEN")).toBeLessThan(agentPrompt.indexOf("/KB-BENCH-SUBMIT.md"));
+    expect(agentPrompt).toMatch(/先查当前会话.*Harness 名称和版本、模型 ID 和供应商.*列给我确认/);
+    expect(agentPrompt).toContain("等我确认后再创建计划");
+    const guide = instructions.getByRole("link", { name: "下载 KB-BENCH-SUBMIT.md" });
+    await expect(guide).toHaveAttribute("href", "/KB-BENCH-SUBMIT.md");
     const guideResponse = await request.get((await guide.getAttribute("href"))!);
     expect(guideResponse.ok()).toBeTruthy();
     const guideText = await guideResponse.text();
@@ -239,24 +242,30 @@ test.describe("其它页面交互", () => {
     for (const command of ["--version", "download", "eval", "submission"]) {
       expect(guideText).toContain(`${portableCli} ${command}`);
     }
-    expect(guideText).toContain("管理员发放的评测服务根网址");
+    expect(await (await request.get("/AGENTS.md")).text()).toBe(guideText);
+    expect(guideText).toContain("用户确认的评测服务根网址");
     expect(guideText).toContain("公开数据集无需单独申请授权");
-    expect(guideText).toContain("创建计划前，把候选配置发给用户确认");
-    expect(guideText).toContain("`harness.version` 或 `pi --version`");
+    expect(guideText).toMatch(/先识别当前 Harness 和模型[\s\S]*等用户明确确认后再创建计划[\s\S]*--plan-file/);
+    for (const cli of ["claude", "codex", "opencode", "dsh", "pi"]) {
+      expect(guideText).toContain(`${cli} --version`);
+    }
+    expect(guideText).toContain("只探测本机 Pi");
     expect(guideText).not.toContain("SERVICE_URL");
     expect(guideText).not.toContain("uv tool install");
     expect(guideText).toContain("bundle --trace-template trace.jsonl");
     for (const name of ["交给 Agent 执行", "下载冻结数据并创建计划", "组织逐题结果并提交", "查看进度并确认成功", "排查失败"]) {
       await expect(main.getByRole("heading", { name })).toBeVisible();
     }
-    expect(agentPrompt).toContain("WHEEL_URL=[填入可访问的 wheel 地址或本地文件路径]");
     const wheelLink = instructions.getByRole("link", { name: "下载 CLI wheel" });
     if (await wheelLink.count()) {
       const source = await wheelLink.getAttribute("href");
       expect(source).toMatch(/^\/downloads\/kb_bench-[\w.]+-py3-none-any\.whl$/);
+      expect(agentPrompt).toContain(`${origin}${source}`);
       const wheel = await request.get(source!);
       expect(wheel.ok()).toBeTruthy();
       expect((await wheel.body()).subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    } else {
+      expect(agentPrompt).toContain("当前站点未提供 CLI wheel");
     }
     const missingWheel = await request.get("/downloads/kb_bench-0.0.0-py3-none-any.whl");
     expect(missingWheel.status()).toBe(404);
@@ -270,7 +279,7 @@ test.describe("其它页面交互", () => {
     await expect(main.locator(".codeblock").filter({ hasText: "查询提交" }).locator("pre")).toContainText("submission SUBMISSION_ID --wait");
     const contents = main.getByRole("navigation", { name: "评测提交流程" });
     await contents.getByRole("link", { name: "查看评分进度" }).click();
-    await expect(page).toHaveURL(/\/submit#submission-progress$/);
+    await expect(page).toHaveURL(/\/submit\?ref=private-test-value#submission-progress$/);
     await expect(main.getByRole("heading", { name: "查看进度并确认成功" })).toBeInViewport();
     await page.reload();
     await expect(main.getByRole("heading", { name: "查看进度并确认成功" })).toBeInViewport();
