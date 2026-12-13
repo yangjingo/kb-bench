@@ -242,7 +242,7 @@ test.describe("其它页面交互", () => {
     for (const command of ["--version", "download", "eval", "submission"]) {
       expect(guideText).toContain(`${portableCli} ${command}`);
     }
-    expect(await (await request.get("/AGENTS.md")).text()).toBe(guideText);
+    expect((await request.get("/AGENTS.md")).status()).toBe(404);
     expect(guideText).toContain("用户确认的评测服务根网址");
     expect(guideText).toContain("公开数据集无需单独申请授权");
     expect(guideText).toMatch(/先识别当前 Harness 和模型[\s\S]*等用户明确确认后再创建计划[\s\S]*--plan-file/);
