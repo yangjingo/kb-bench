@@ -30,4 +30,4 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-harness = ["manifest.json", "dsh-volc.patch.yml"]
+harness = ["dsh-volc.patch.yml"]
