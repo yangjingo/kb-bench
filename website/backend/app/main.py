@@ -107,11 +107,9 @@ if os.path.isdir(DIST):
         """SPA 兜底：静态文件存在则返回，否则回 index.html（前端路由接管）。"""
         if full_path == "api" or full_path.startswith("api/"):
             raise StarletteHTTPException(status_code=404)
-        if full_path == "AGENTS.md":  # Previously shared submission guide URL.
-            full_path = "KB-BENCH-SUBMIT.md"
         fp = os.path.normpath(os.path.join(DIST, full_path))
         if fp.startswith(os.path.abspath(DIST) + os.sep) and os.path.isfile(fp):
             return FileResponse(fp)
-        if full_path == "downloads" or full_path.startswith("downloads/"):
+        if full_path.endswith(".md") or full_path == "downloads" or full_path.startswith("downloads/"):
             raise StarletteHTTPException(status_code=404)
         return FileResponse(os.path.join(DIST, "index.html"), headers={"Cache-Control": "no-store"})
