@@ -1,25 +1,32 @@
-FROM node:25-bookworm-slim AS base
-ARG NPM_REGISTRY=https://registry.npmmirror.com
-ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY NPM_CONFIG_UPDATE_NOTIFIER=false
+FROM node:25 AS base
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_STRICT_SSL=false
 
-# slim 尚未安装系统 CA，首次访问 HTTPS 镜像使用 Node 自带的根证书。
-RUN node -p 'require("node:tls").rootCertificates.join("\n")' > /tmp/ca.crt \
-    && sed -i 's|http://deb.debian.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt update \
-    && apt-get -o Acquire::https::CAInfo=/tmp/ca.crt install -y --no-install-recommends ca-certificates nginx openssl curl \
-    && rm -rf /var/lib/apt/lists/* /tmp/ca.crt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates nginx openssl curl \
+    && rm -rf /var/lib/apt/lists/*
 
 FROM base AS build
-RUN curl -fsSL https://astral.sh/uv/0.11.2/install.sh -o /tmp/install-uv.sh \
-    && UV_UNMANAGED_INSTALL=/usr/local/bin sh /tmp/install-uv.sh
-ENV UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
-    UV_PYTHON=3.11 UV_PYTHON_INSTALL_DIR=/opt/python \
-    UV_PROJECT_ENVIRONMENT=/opt/venv UV_LINK_MODE=copy
+RUN ARCH=$(uname -m) \
+    && curl -fSL -k "https://github.com/astral-sh/uv/releases/download/0.11.2/uv-${ARCH}-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz \
+    && tar -xzf /tmp/uv.tar.gz -C /tmp \
+    && mv "/tmp/uv-${ARCH}-unknown-linux-gnu/uv" /usr/local/bin/uv \
+    && rm -rf /tmp/uv*
+
+ENV UV_DEFAULT_INDEX=https://repo.huaweicloud.com/repository/pypi/simple \
+    UV_INSECURE_HOST="github.com release-assets.githubusercontent.com objects.githubusercontent.com repo.huaweicloud.com" \
+    UV_PYTHON=3.11 \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy
+
 RUN uv python install --no-bin "$UV_PYTHON"
 
 WORKDIR /build/backend
 COPY website/backend/pyproject.toml website/backend/uv.lock ./
-RUN uv sync --frozen --no-dev --group server
+RUN uv sync --no-dev --group server --default-index "$UV_DEFAULT_INDEX"
 
 WORKDIR /build/frontend
 COPY website/frontend/package.json website/frontend/package-lock.json ./

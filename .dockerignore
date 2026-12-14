@@ -17,6 +17,7 @@ mlartifacts/
 mlflow.db
 outputs/
 docs/
+docker/data/
 .dsh-home/
 .pi-agent/
 .xdg/

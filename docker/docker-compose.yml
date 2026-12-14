@@ -1,28 +1,37 @@
 name: kb-bench
 
 services:
-  web:
-    image: ${KB_IMAGE:-kb-bench:latest}
+  kb-bench:
+    image: ${KB_IMAGE:-kb-bench:v0.2.3}
+    container_name: ${KB_CONTAINER_NAME:-kb-bench}
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
+    working_dir: /app/website/backend
+    command: ["bash", "/app/start.sh"]
     env_file:
       - path: .env
         required: false
     environment:
+      PATH: /opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      PYTHONPATH: /app
       KB_DEPLOYMENT_MODE: single
       KB_EVAL_MLFLOW_UI_URL: "${KB_EVAL_MLFLOW_UI_URL:-http://127.0.0.1:${MLFLOW_PORT:-8501}/#/experiments}"
+      # 如需运行时代理，取消注释并在宿主机设置 https_proxy 和 no_proxy。
+      # http_proxy: "${https_proxy}"
+      # https_proxy: "${https_proxy}"
+      # HTTP_PROXY: "${https_proxy}"
+      # HTTPS_PROXY: "${https_proxy}"
+      # NO_PROXY: "${no_proxy}"
+      # no_proxy: "${no_proxy}"
     ports:
       - "${PORT:-8000}:8000"
-      - "127.0.0.1:${MLFLOW_PORT:-8501}:8501"
+      - "${MLFLOW_BIND_HOST:-0.0.0.0}:${MLFLOW_PORT:-8501}:8501"
     volumes:
-      - kb-data:/app/data
+      - ./data:/app/data
     healthcheck:
       test: ["CMD", "bash", "/app/start.sh", "--check"]
       interval: 15s
       timeout: 8s
       retries: 5
       start_period: 25s
-
-volumes:
-  kb-data:

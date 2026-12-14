@@ -22,7 +22,7 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli list
 
 ## Docker 部署
 
-镜像使用 Node.js 25，先安装 uv，再由 uv 安装 Python 3.11 并创建虚拟环境。**构建时需要传入 HTTP 和 HTTPS 代理**，以下载 uv 和 Python。请在仓库根目录按 [Docker 构建说明](docker/README.md#1-构建镜像) 执行。
+本地已有 `kb-bench:v0.2.3` 镜像时，在仓库根目录运行 `docker compose -f docker/docker-compose.yml up -d`。站点默认使用 8000 端口，MLflow 使用 8501 端口，数据保存在 `docker/data/`。 [部署与构建说明](docker/README.md)
 
 ## 本地预览
 
