@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from getpass import getpass
 from threading import BoundedSemaphore
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
@@ -180,10 +179,7 @@ def admin_session(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/login")
 def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
-    origin = urlsplit(_browser_origin(request))
-    secure = origin.scheme == "https"
-    if not secure and origin.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        auth_error(403, "HTTPS_REQUIRED", "管理员登录需要 HTTPS")
+    origin = _browser_origin(request)
     with _password_attempt():
         account = _load_account(db, body.username)
         now = datetime.now(timezone.utc)
@@ -198,7 +194,7 @@ def admin_login(body: LoginRequest, request: Request, response: Response, db: Se
                             expires_at=now + timedelta(seconds=SESSION_SECONDS)))
         db.commit()
     response.set_cookie(ADMIN_COOKIE, token, max_age=SESSION_SECONDS, path="/api",
-                        httponly=True, secure=secure, samesite="strict")
+                        httponly=True, secure=origin.startswith("https://"), samesite="strict")
     return {"user": _view(account)}
 
 

@@ -16,6 +16,8 @@ docker compose -f docker/docker-compose.yml logs -f kb-bench
 
 在 `docker/` 目录内执行时可简写为 `docker compose up -d` 和 `docker compose logs -f kb-bench`。Web 默认地址为 `http://127.0.0.1:8000`，管理页面为 `/admin`。MLflow 操作员入口为 `http://127.0.0.1:8501`。宿主机默认发布 8000 和 8501 端口。
 
+没有域名时，可以从可信网络访问 `http://服务器IP:8000/admin` 登录。HTTP 下管理员凭据和会话 Cookie 会以明文传输。
+
 ## 2. 构建镜像
 
 基础镜像使用 `node:25`，APT 使用 Debian 默认源。uv 0.11.2 从 GitHub Releases 下载，再安装 Python 3.11。后端通过华为云 PyPI 索引安装依赖，`uv sync` 会在构建阶段按该索引重新解析原有锁文件。前端和评测工具使用 npm 官方仓库，前端安装时统一替换锁文件中的下载主机，并保留版本和完整性校验。内部 npm 仓库可通过 `--build-arg NPM_REGISTRY=...` 指定。

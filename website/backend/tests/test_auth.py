@@ -67,6 +67,22 @@ def test_admin_session_gates_mlflow_and_pending(auth_store):
     assert other.get("/api/auth/tokens").status_code == 401
 
 
+def test_admin_login_over_http_on_server_ip(auth_store):
+    origin = "http://192.0.2.10:8000"
+    client = TestClient(app, base_url=origin)
+    credentials = {"username": "alpha", "password": PASSWORD}
+    rejected = client.post("/api/auth/login", headers={"Origin": ORIGIN}, json=credentials)
+    assert rejected.status_code == 403 and rejected.json()["error"]["code"] == "ORIGIN_REQUIRED"
+
+    login = client.post("/api/auth/login", headers={"Origin": origin}, json=credentials)
+    assert login.status_code == 200
+    assert all(flag in login.headers["set-cookie"] for flag in ("HttpOnly", "SameSite=strict"))
+    assert "Secure" not in login.headers["set-cookie"]
+    assert client.get("/api/auth/session").json() == {"user": {"username": "alpha", "tenant": "alpha"}}
+    assert client.post("/api/auth/logout", headers={"Origin": origin}).status_code == 200
+    assert client.get("/api/auth/session").json() == {"user": None}
+
+
 def test_admin_opens_only_own_submission_score_in_mlflow(auth_store, monkeypatch):
     with auth_store.begin() as db:
         db.add(EvaluationPlan(id="plan_fixture", request_digest="0" * 64, snapshot={"visibility": "public"}))
