@@ -44,7 +44,7 @@ COPY website/frontend/public ./public
 RUN npm run build
 
 FROM base AS runtime
-RUN npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent opencode-ai @deepseek-ai/dsh @anthropic-ai/claude-code \
+RUN npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent opencode-ai @anthropic-ai/claude-code \
     && rm -rf /root/.npm
 
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app

@@ -28,7 +28,7 @@ test "$("${compose[@]}" config --services)" = kb-bench
 bash -n docker/start.sh
 docker build -f docker/Dockerfile -t "$KB_IMAGE" .
 docker run --rm --network none "$KB_IMAGE" bash -ec '
-    for cli in pi opencode dsh claude; do timeout 30 "$cli" --version; done
+    for cli in pi opencode claude; do timeout 30 "$cli" --version; done
 '
 "${compose[@]}" up -d --wait --wait-timeout 240
 test "$("${compose[@]}" ps -q | wc -l)" -eq 1

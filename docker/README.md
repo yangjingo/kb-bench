@@ -64,6 +64,8 @@ docker compose exec -T kb-bench bash /app/start.sh --check-judge
 
 ## 3. 从源码构建镜像
 
+镜像预装 Pi、OpenCode 和 Claude Code。
+
 直连构建。
 
 ```bash
