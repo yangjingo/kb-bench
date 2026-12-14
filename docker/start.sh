@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# 模型网关由容器直连，清除 Docker 或宿主机注入的代理。
+unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+
 export KB_DB="${KB_DB:-/app/data/kb.db}"
 export KB_ARTIFACT_ROOT="${KB_ARTIFACT_ROOT:-/app/data/artifacts}"
+# 远程部署时，把默认地址换成浏览器访问 MLflow 的协议、主机和端口。
+KB_MLFLOW_PUBLIC_ORIGIN="${KB_MLFLOW_PUBLIC_ORIGIN:-http://127.0.0.1:${MLFLOW_PORT:-8501}}"
+export KB_EVAL_MLFLOW_UI_URL="${KB_EVAL_MLFLOW_UI_URL:-${KB_MLFLOW_PUBLIC_ORIGIN%/}/#/experiments}"
+export MLFLOW_SERVER_CORS_ALLOWED_ORIGINS="${MLFLOW_SERVER_CORS_ALLOWED_ORIGINS:-${KB_MLFLOW_PUBLIC_ORIGIN%/}}"
 export KB_EVAL_MLFLOW_TRACKING_URI="http://127.0.0.1:8502"
 export MLFLOW_TRACKING_URI="$KB_EVAL_MLFLOW_TRACKING_URI"
 export NO_PROXY="localhost,127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 
-# 以下参数通过 docker/.env 或容器环境变量配置。
-# KB_ADMIN_USERNAME、KB_ADMIN_PASSWORD、KB_ADMIN_TENANT 用于首次创建管理员。
-# KB_MLFLOW_ADMIN_USERNAME、KB_MLFLOW_ADMIN_PASSWORD 配置 MLflow 操作员。
-# VERIFY_LM_BASE_URL、VERIFY_LM_API_KEY、VERIFY_LM_AUTH_SCHEME 配置竞技场网关。
-# KB_MODEL_DSV41、KB_MODEL_GLM51、KB_MODEL_QWEN4、KB_MODEL_MINIMAX、KB_MODEL_KIMI 指定竞技场模型。
-# SYNTH_LM_BASE_URL、SYNTH_LM_API_KEY、SYNTH_LM_AUTH_SCHEME 配置第二个网关。
-# VERIFY_LM_MODEL 指定公开题集裁判。
+# 服务器配置。环境变量优先于这些默认值。
 export KB_ADMIN_USERNAME="${KB_ADMIN_USERNAME:-admin}"
 export KB_ADMIN_PASSWORD="${KB_ADMIN_PASSWORD:-admin123}"
 export KB_ADMIN_TENANT="${KB_ADMIN_TENANT:-local}"
@@ -27,46 +28,51 @@ export SYNTH_LM_BASE_URL="${SYNTH_LM_BASE_URL:-$VERIFY_LM_BASE_URL}"
 export SYNTH_LM_API_KEY="${SYNTH_LM_API_KEY:-xxxxxxx}"
 export VERIFY_LM_MODEL="${VERIFY_LM_MODEL:-volcengine/deepseek-v4.1-flash}"
 
-worker() {
-    local role="$1"
-    shift
-    unset KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
-    if [[ "$role" != execute && "$role" != score ]]; then
-        unset VERIFY_LM_API_KEY
-    fi
-    if [[ "$role" != execute ]]; then
-        unset SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
-    fi
-    exec python -m app.evaluation_worker "$role" "$@"
-}
-
-if [[ "${1:-}" == worker ]]; then
-    shift
-    worker "$@"
-fi
-
-# 查看各进程状态；健康检查还会检查三个 HTTP 服务。
-if [[ "${1:-}" == --status || "${1:-}" == --check ]]; then
-    while read -r name pid; do
-        kill -0 "$pid" 2>/dev/null || { echo "$name 已退出" >&2; exit 1; }
-        [[ "${1:-}" != --status ]] || echo "$name $pid"
-    done < /run/kb-bench/processes
-    if [[ "${1:-}" == --check ]]; then
+case "${1:-}" in
+    --check-judge) exec python -m app.judge_check ;;
+    worker)
+        role="$2"
+        shift 2
+        unset KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
+        if [[ "$role" != execute && "$role" != score ]]; then
+            unset VERIFY_LM_API_KEY
+        fi
+        if [[ "$role" != execute ]]; then
+            unset SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
+        fi
+        exec python -m app.evaluation_worker "$role" "$@"
+        ;;
+    --status|--check)
+        while read -r name pid; do
+            kill -0 "$pid" 2>/dev/null || { echo "$name 已退出" >&2; exit 1; }
+            [[ "$1" != --status ]] || echo "$name $pid"
+        done < /run/kb-bench/processes
+        if [[ "$1" == --status ]]; then
+            exit 0
+        fi
         [[ $(wc -l < /run/kb-bench/processes) -eq 6 ]]
         curl -fsS --noproxy '*' http://127.0.0.1:8000/healthz >/dev/null
         curl -fsS --noproxy '*' http://127.0.0.1:8502/health >/dev/null
         [[ "$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8501/health)" == 401 ]]
-    fi
-    exit
-fi
+        exit 0
+        ;;
+esac
 
 # 初始化数据库和管理员，已有管理员密码不会被覆盖。
 mkdir -p /app/data/{artifacts,mlflow-artifacts,pi,xdg,dsh} /run/kb-bench
 [[ -f "$KB_DB" ]] || python seed.py
 
-if [[ -n "${KB_ADMIN_PASSWORD:-}" ]]; then
-    python -c 'import os; from app.db import SessionLocal; from app.auth import set_admin_password; from app.models import AdminAccount; u=os.environ.get("KB_ADMIN_USERNAME") or "admin"; t=os.environ.get("KB_ADMIN_TENANT") or "local"; db=SessionLocal(); account=db.get(AdminAccount,u); set_admin_password(db,u,t,os.environ["KB_ADMIN_PASSWORD"]) if account is None else None; db.close()'
-fi
+python - <<'PY'
+from os import environ
+from app.auth import set_admin_password
+from app.db import SessionLocal
+from app.models import AdminAccount
+
+with SessionLocal() as db:
+    username = environ["KB_ADMIN_USERNAME"]
+    if db.get(AdminAccount, username) is None:
+        set_admin_password(db, username, environ["KB_ADMIN_TENANT"], environ["KB_ADMIN_PASSWORD"])
+PY
 unset KB_ADMIN_PASSWORD
 
 python -m app.evaluation_worker export --check
@@ -74,14 +80,13 @@ python -m app.evaluation_worker export --check
 # 为 MLflow 代理生成登录文件，不在日志中输出密码。
 username="$KB_MLFLOW_ADMIN_USERNAME"
 [[ "$username" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || { echo 'Invalid MLflow username' >&2; exit 1; }
-password_file=/app/data/.mlflow-admin-password
-printf '%s\n' "$KB_MLFLOW_ADMIN_PASSWORD" > "$password_file"
-chmod 600 "$password_file"
-password=$(<"$password_file")
+password="$KB_MLFLOW_ADMIN_PASSWORD"
 if (( ${#password} < 1 || ${#password} > 128 )) || [[ "$password" == *$'\r'* || "$password" == *$'\n'* ]]; then
     echo 'MLflow password must contain 1–128 characters without line breaks' >&2
     exit 1
 fi
+(umask 077; printf '%s\n' "$password" > /app/data/.mlflow-admin-password)
+chmod 600 /app/data/.mlflow-admin-password
 hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
 printf '%s:%s\n' "$username" "$hash" > /run/kb-bench/mlflow.htpasswd
 chmod 640 /run/kb-bench/mlflow.htpasswd

@@ -22,7 +22,24 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli list
 
 ## Docker 部署
 
-本地已有 `kb-bench:v0.2.3` 镜像时，在仓库根目录运行 `docker compose -f docker/docker-compose.yml up -d`。站点默认使用 8000 端口，MLflow 使用 8501 端口，数据保存在 `docker/data/`。 [部署与构建说明](docker/README.md)
+Compose 默认使用本地的 `kb-bench:v0.2.3` 镜像。站点使用 `8000` 端口，管理员入口为 `/admin`，MLflow 使用 `8501` 端口，数据保存在 `docker/data/`。服务器上的应用配置集中在 `docker/start.sh`，无需创建 `.env`。
+
+| `start.sh` 中的变量 | 配置说明 |
+| --- | --- |
+| `KB_MLFLOW_PUBLIC_ORIGIN` | 填浏览器访问 MLflow 的协议、主机和端口，例如 `http://192.0.2.10:8501`，将示例 IP 换成服务器 IP。该地址同时用于管理员跳转和 Trace 请求的来源校验。 |
+| `KB_ADMIN_USERNAME`、`KB_ADMIN_PASSWORD`、`KB_ADMIN_TENANT` | 首次创建的 KB-Bench 管理员账号、密码和租户。已有管理员的密码在后台修改。 |
+| `KB_MLFLOW_ADMIN_USERNAME`、`KB_MLFLOW_ADMIN_PASSWORD` | 登录 MLflow 的独立操作员账号和密码。 |
+| `VERIFY_LM_API_KEY` | Verify Judge 的网关密钥。若更换网关或裁判模型，同时调整 `VERIFY_LM_BASE_URL`、`VERIFY_LM_AUTH_SCHEME` 和 `VERIFY_LM_MODEL`。模型调用从容器直连。 |
+
+Compose 会只读挂载 `start.sh`。保存配置后，在仓库根目录运行下面的命令即可应用，无需为配置变更重建镜像。含实际密码或密钥的脚本仅保留在服务器，构建镜像使用仓库中的原始脚本。
+
+```bash
+cd docker
+docker compose up -d --force-recreate --wait
+docker compose exec -T kb-bench bash /app/start.sh --check
+```
+
+配置好 Verify Judge 后，执行 `docker compose exec -T kb-bench bash /app/start.sh --check-judge`。出现 `Verify Judge OK` 表示真实网关正确判定了一份正确答案和一份错误答案。此命令需要包含 `app.judge_check` 的镜像。 [镜像构建、裁判验收与数据迁移](docker/README.md)
 
 ## 本地预览
 

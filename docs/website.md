@@ -47,7 +47,9 @@ uv run --no-sync python -m app.evaluation_worker export
 
 ## 公开题集在线判分
 
-公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用现有网关配置，未单独指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。升级前请先处理完旧队列，安装后端锁定依赖并重启这两个进程。API 启动时创建缺失的表。使用 Alembic 管理的库请先在备份上验证 `alembic upgrade head`。未使用 Alembic 的已有库不要直接执行初始建表迁移。
+公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用网关配置。裸机进程在未指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。Compose 部署在服务器的 `docker/start.sh` 中设置网关、裁判模型和密钥。容器直连模型网关。[配置与验收 Verify Judge](../docker/README.md#配置与验收-verify-judge)
+
+升级前请先处理完旧队列，安装后端锁定依赖并重启 API 和 score Worker。API 启动时创建缺失的表。使用 Alembic 管理的库请先在备份上验证 `alembic upgrade head`。未使用 Alembic 的已有库不要直接执行初始建表迁移。
 
 ```dotenv
 VERIFY_LM_BASE_URL=https://gateway.example.org/v1
