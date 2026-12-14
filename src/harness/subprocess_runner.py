@@ -115,7 +115,7 @@ def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model
 
 
 @contextmanager
-def subprocess_session(plan, *, capture_trace=False):
+def subprocess_session(plan, *, capture_trace=False, gateway_env=None):
     config = plan["agent_config"]
     record, binding = binding_for(config)
     if plan.get("runner_binding") != binding:
@@ -128,6 +128,8 @@ def subprocess_session(plan, *, capture_trace=False):
         raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "无法读取已注册的运行器文件") from None
     env = {key: value for key, value in os.environ.items()
            if key.lower() in _SYSTEM_ENV or key in record["credential_env"]}
+    if gateway_env is not None:
+        env.update({key: gateway_env[key] for key in record["credential_env"] if key in gateway_env})
     seeds = plan.get("repeat_seeds", [])
     token_limit = plan.get("budget", {}).get("trial_token_limit")
     with TemporaryDirectory(prefix="kb-bench-runner-") as temporary:

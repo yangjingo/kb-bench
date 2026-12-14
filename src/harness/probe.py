@@ -62,6 +62,8 @@ def probe_all(
     harness_keys: list[str],
     harness_cli: dict[str, str] | None = None,
     force: bool = False,
+    *,
+    cache_key: str | None = None,
 ) -> dict:
     """全量探测（并行 + TTL 缓存）。
 
@@ -69,7 +71,7 @@ def probe_all(
     harness_keys: harness 键列表；harness_cli: key→cli 名（仅 cli 模式需要）
     """
     now = time.time()
-    if not force and _CACHE["data"] and now - _CACHE["at"] < TTL:
+    if not force and _CACHE["data"] and _CACHE.get("key") == cache_key and now - _CACHE["at"] < TTL:
         return _CACHE["data"]
     with ThreadPoolExecutor(max_workers=12) as ex:
         fm = {
@@ -97,6 +99,5 @@ def probe_all(
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "ttl": TTL,
     }
-    _CACHE["data"] = data
-    _CACHE["at"] = now
+    _CACHE.update(data=data, at=now, key=cache_key)
     return data

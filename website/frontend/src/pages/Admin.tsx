@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ClipboardCheck, Database, ExternalLink, Inbox, KeyRound, LockKeyhole, LogOut, RotateCw, Search, ShieldCheck } from "lucide-react";
+import { ClipboardCheck, Database, ExternalLink, Inbox, KeyRound, LockKeyhole, LogOut, RotateCw, Search, Settings, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   AdminApiError, adminApi, type DirectSubmission, type EvaluationToken, type ReviewSubmission,
 } from "../api/auth";
 import AdminDatasets from "../components/AdminDatasets";
+import AdminVerifyLM from "../components/AdminVerifyLM";
 import { useAuth } from "../components/AuthProvider";
 import "./Admin.css";
 
@@ -24,6 +25,7 @@ const adminViews = [
   { id: "pending", label: "待审核", icon: ClipboardCheck },
   { id: "datasets", label: "评测集", icon: Database },
   { id: "tokens", label: "评测令牌", icon: KeyRound },
+  { id: "verify-lm", label: "Verify LM", icon: Settings },
   { id: "password", label: "修改密码", icon: LockKeyhole },
 ] as const;
 
@@ -449,6 +451,8 @@ export default function Admin() {
 
   if (checking) return <main className="wrap section" role="status">正在确认登录状态</main>;
   if (!user) return <Login passwordChanged={passwordChanged} />;
+  const local = user.tenant === "local";
+  const activeView = view === "verify-lm" && !local ? "pending" : view;
 
   return (
     <main className="section admin">
@@ -464,8 +468,8 @@ export default function Admin() {
         </header>
         <div className="admin-shell">
           <nav className="admin-navigation" aria-label="管理功能">
-            {adminViews.map(({ id, icon: Icon, label }) => (
-              <button type="button" key={id} aria-pressed={view === id} onClick={() => { setError(""); setView(id); }}>
+            {adminViews.filter(({ id }) => id !== "verify-lm" || local).map(({ id, icon: Icon, label }) => (
+              <button type="button" key={id} aria-pressed={activeView === id} onClick={() => { setError(""); setView(id); }}>
                 <Icon size={18} aria-hidden="true" />{label}
               </button>
             ))}
@@ -475,10 +479,11 @@ export default function Admin() {
           </nav>
           <div className="admin-content">
             {error && <p role="alert" className="admin-error">{error}</p>}
-            {view === "tokens" && <TokenManager onError={onError} />}
-            {view === "datasets" && <AdminDatasets key={user.tenant} onError={onError} />}
-            {view === "pending" && <PendingManager local={user.tenant === "local"} onError={onError} />}
-            {view === "password" && <PasswordForm onError={onError} onSuccess={() => {
+            {activeView === "tokens" && <TokenManager onError={onError} />}
+            {activeView === "datasets" && <AdminDatasets key={user.tenant} onError={onError} />}
+            {activeView === "pending" && <PendingManager local={local} onError={onError} />}
+            {activeView === "verify-lm" && <AdminVerifyLM onError={onError} />}
+            {activeView === "password" && <PasswordForm onError={onError} onSuccess={() => {
               setView("pending");
               setPasswordChanged(true);
               invalidate();

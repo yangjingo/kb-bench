@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from src.kb_core.bundle import QUERY_FIELDS
 from src.harness.subprocess_runner import binding_for
 from src.kb_core.identity import agent_identity, digest, public_config
-from src.kb_core.llm_judge import JUDGE_VERSION, JudgeConfig, JudgeUnavailable
+from src.kb_core.llm_judge import JUDGE_VERSION, JudgeUnavailable
 from src.kb_core.errors import BenchmarkError
 
 from .dataset_service import (
@@ -33,6 +33,7 @@ from .evaluation_service import (
     comparison_differences, latest_assessment, require_online_plan, run_submission,
 )
 from .submission_quota import consume_submission_slot
+from .verify_lm import active_config
 
 router = APIRouter(prefix="/api/v2", generate_unique_id_function=operation_id)
 
@@ -217,7 +218,7 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     pricing = plan_pricing(config["model"])
     estimate, estimate_reason = estimated_cost(pricing, token_limit, expected, attempt_limit)
     try:
-        binding = JudgeConfig.from_env().binding()
+        binding = active_config(db).binding()
     except JudgeUnavailable:
         _fail(503, "JUDGE_NOT_CONFIGURED", "请检查在线裁判模型与网关配置")
     snapshot = {

@@ -25,6 +25,7 @@ from .services import harness_client as hc
 from .services import llm
 from .services import mlflow_service as mf
 from .submission_quota import consume_submission_slot
+from .verify_lm import online_config
 
 router = APIRouter(prefix="/api/v1")
 
@@ -129,13 +130,13 @@ def playground_bank(db: Session = Depends(get_db)):
     }
 
 
-def _judge_answer(question, text):
+def _judge_answer(config, question, text):
     task = {"question": question["q"], "options": question.get("options", []),
             "format": question.get("format")}
     golden = {"answer": question.get("answer_labels") or question["ref"]}
     rules = {"kind": "set_match" if task["format"] == "multi" else "exact_match"}
     try:
-        result = judge(JudgeConfig.from_env(), task, text, golden, rules)
+        result = judge(config, task, text, golden, rules)
     except JudgeUnavailable as error:
         return None, str(error)
     return result["pass"], result["judge_version"]
@@ -148,9 +149,11 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
     if not bank:
         raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
     picked = random.sample(bank, min(body.n, len(bank)))
+    gateway = online_config(db)
+    judge_config = gateway or JudgeConfig.from_env()
 
     def run(q: dict, model_key: str):
-        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"])
+        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"], gateway=gateway)
 
     results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=15) as ex:
@@ -173,7 +176,7 @@ def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
             if r.get("error"):
                 entry_answers[mk] = {"text": f"调用失败：{r['error']}", "pass": False, "judge": "error", "latency_s": r["latency_s"], "error": True}
                 continue
-            passed, how = _judge_answer(q, r["text"])
+            passed, how = _judge_answer(judge_config, q, r["text"])
             if passed is None:
                 unresolved.add(mk)
             per_model_pass[mk] += 1 if passed else 0
@@ -216,11 +219,12 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail=f"model must be one of {list(llm.MODELS)}")
     if not llm.MODELS[body.model].get("enabled"):
         raise HTTPException(status_code=422, detail=f"模型未接入/未上架：{body.model}")
-    r = llm.answer(body.model, body.harness, q["q"], q["evidence_text"])
+    gateway = online_config(db)
+    r = llm.answer(body.model, body.harness, q["q"], q["evidence_text"], gateway=gateway)
     if r.get("error"):
         passed, how = False, "error"
     else:
-        passed, how = _judge_answer(q, r["text"])
+        passed, how = _judge_answer(gateway or JudgeConfig.from_env(), q, r["text"])
     return {
         "question": {
             "id": q["id"], "level": q["level"], "type": q["type"],
@@ -260,10 +264,11 @@ def playground_chat(body: schemas.ChatIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail=f"harness must be one of {list(llm.HARNESS_PRESETS)}")
     if body.model not in llm.MODELS:
         raise HTTPException(status_code=422, detail=f"model must be one of {list(llm.MODELS)}")
+    gateway = online_config(db)
 
     def gen():
         try:
-            for ev in hc.stream_answer(body.model, body.harness, question_text, evidence_text):
+            for ev in hc.stream_answer(body.model, body.harness, question_text, evidence_text, gateway=gateway):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'text': str(e)[:200]}, ensure_ascii=False)}\n\n"
@@ -272,9 +277,9 @@ def playground_chat(body: schemas.ChatIn, db: Session = Depends(get_db)):
 
 
 @router.get("/playground/probe")
-def playground_probe(force: int = 0):
+def playground_probe(force: int = 0, db: Session = Depends(get_db)):
     """可达性探测矩阵：Model API / Harness CLI / 组合。force=1 跳过缓存。"""
-    return hc.probe_all(force=bool(force))
+    return hc.probe_all(force=bool(force), gateway=online_config(db))
 
 
 @router.post("/playground/arena")
@@ -284,9 +289,11 @@ def playground_arena(db: Session = Depends(get_db)):
     if not bank:
         raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
     q = random.choice(bank)
+    gateway = online_config(db)
+    judge_config = gateway or JudgeConfig.from_env()
 
     def run(model_key: str):
-        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"])
+        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"], gateway=gateway)
 
     enabled = llm.enabled_models()
     pair = [enabled[0], enabled[1]]  # 默认前两个已启用模型（DS41 FLASH / GLM5.3 FLASH）
@@ -302,7 +309,7 @@ def playground_arena(db: Session = Depends(get_db)):
         _, r = next(x for x in res if x[0] == model_key)
         if r.get("error"):
             return {"combo": model_key, "text": f"调用失败：{r['error']}", "latency_s": r["latency_s"], "pass": False, "judge": "error", "usage": None, "error": True}
-        passed, how = _judge_answer(q, r["text"])
+        passed, how = _judge_answer(judge_config, q, r["text"])
         return {"combo": model_key, "text": r["text"], "latency_s": r["latency_s"], "pass": passed, "judge": how, "usage": r.get("usage")}
 
     return {

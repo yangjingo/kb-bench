@@ -39,12 +39,13 @@ def _write_config(path: str, config: dict) -> None:
             os.unlink(temporary_path)
 
 
-def ensure_pi_agent_dir(models: list[dict], base_url: str = "") -> str:
+def ensure_pi_agent_dir(models: list[dict], base_url: str = "", *, directory: str | None = None) -> str:
     """生成 PI_CODING_AGENT_DIR/models.json（OpenAI 兼容 provider）。
 
     models: [{"id": <传给网关的模型 ID>, "label": ...}]
     """
-    os.makedirs(PI_AGENT_DIR, exist_ok=True)
+    directory = directory or PI_AGENT_DIR
+    os.makedirs(directory, exist_ok=True)
     base = base_url or os.environ.get(GATEWAY_ENV_BASE, "")
     entries = [
         {"id": m["id"], "name": m.get("label", m["id"]), "input": ["text"]}
@@ -61,9 +62,9 @@ def ensure_pi_agent_dir(models: list[dict], base_url: str = "") -> str:
             }
         },
     }
-    path = os.path.join(PI_AGENT_DIR, "models.json")
+    path = os.path.join(directory, "models.json")
     _write_config(path, cfg)
-    return PI_AGENT_DIR
+    return directory
 
 
 def ensure_opencode_config(models: list[dict]) -> str:

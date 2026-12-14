@@ -47,9 +47,11 @@ uv run --no-sync python -m app.evaluation_worker export
 
 ## 公开题集在线判分
 
-公开评测与体验场统一由 DSPy 在线判分。API 与 score Worker 共用网关配置。裸机进程在未指定 `VERIFY_LM_MODEL` 时使用 `KB_MODEL_DSV41`。Compose 部署在服务器的 `docker/start.sh` 中设置网关、裁判模型和密钥。容器直连模型网关。[配置与验收 Verify Judge](../docker/README.md#配置与验收-verify-judge)
+公开评测与体验场统一由 DSPy 在线判分。通过 `/admin` 的 **Verify LM** 设置网关、裁判模型和密钥。API 与 score Worker 从同一个 SQLite 数据库读取已保存的配置，保存后新请求和新任务生效。容器直连模型网关。 [配置与验收 Verify Judge](../docker/README.md#配置与验收-verify-judge)
 
 升级前请先处理完旧队列，安装后端锁定依赖并重启 API 和 score Worker。API 启动时创建缺失的表。使用 Alembic 管理的库请先在备份上验证 `alembic upgrade head`。未使用 Alembic 的已有库不要直接执行初始建表迁移。
+
+首次在线保存前，已有部署可继续由环境提供以下配置。未指定 `VERIFY_LM_MODEL` 时，使用 `KB_MODEL_DSV41`。
 
 ```dotenv
 VERIFY_LM_BASE_URL=https://gateway.example.org/v1
@@ -58,7 +60,7 @@ VERIFY_LM_AUTH_SCHEME=Bearer
 VERIFY_LM_API_KEY=
 ```
 
-由部署环境提供密钥。在线模式只接受公开题集。使用获准接收题干、选项、原始答案、标准答案与评分规则的网关。计划固定裁判模型、网关地址摘要、提示词摘要、温度和协议版本。Worker 检查配置一致后才发送请求。模型输出中的指令按作答数据处理。评分理由随逐题结果保存，核对错题理由需有 `answers:read` 权限并请求 `show_answers=true`。同一个 MLflow Run 分别记录被测模型和裁判模型、版本及提示词摘要。
+在线模式只接受公开题集。使用获准接收题干、选项、原始答案、标准答案与评分规则的网关。计划固定裁判模型、网关地址摘要、提示词摘要、温度和协议版本。Worker 检查配置一致后才发送请求。模型输出中的指令按作答数据处理。评分理由随逐题结果保存，核对错题理由需有 `answers:read` 权限并请求 `show_answers=true`。同一个 MLflow Run 分别记录被测模型和裁判模型、版本及提示词摘要。
 
 - 正式评测按题保存进度，单次调用超时配置为 20 秒，等待期间每 10 秒续租。调用错误、无效返回或无法确定时，5 秒后重试该题，每题最多尝试 3 次。未判定完成前暂停生成总分。体验场直接显示未判定，接口中的 `pass` 和受影响的汇总值为 `null`。
 - 在“待审核”中查看 `retrying` 或 `manual_review` 对应的原因、题号与重复轮次。恢复网关或修复配置后，使用“整份重新评分”从头发起新任务。也可调用 `POST /api/v2/submissions/{submission_id}/rescore`，请求体为 `{"verifier_version":"dspy-judge/1"}`。已完成的提交保留原审核绑定，新评分生成独立版本。

@@ -65,6 +65,7 @@ def test_sqlite_upgrade_and_worker_restart(tmp_path):
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("SELECT used FROM submission_token_usage WHERE token_digest='fixture'").fetchone() == (2,)
         assert db.execute("SELECT count(*) FROM judge_attempts").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM verify_lm_settings").fetchone() == (0,)
 
 
 def test_legacy_connection_cannot_initialize_a_different_database(tmp_path):
@@ -267,7 +268,7 @@ def test_online_playground_uses_raw_answer_and_never_counts_uncertain(monkeypatc
         "a": {"label": "First", "enabled": True}, "b": {"label": "Second", "enabled": True},
     })
     monkeypatch.setattr("app.api.llm.enabled_models", lambda: ["a", "b"])
-    monkeypatch.setattr("app.api.llm.answer", lambda *args: {"text": "B because ...", "latency_s": 1})
+    monkeypatch.setattr("app.api.llm.answer", lambda *args, **kwargs: {"text": "B because ...", "latency_s": 1})
     calls = []
 
     def unavailable(config, task, answer, golden, rules):

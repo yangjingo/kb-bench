@@ -79,9 +79,13 @@ def enabled_models() -> list[str]:
     return [k for k, v in MODELS.items() if v.get("enabled")]
 
 
-def _conn(model_key: str) -> dict:
+def model_connection(model_key: str, gateway=None) -> dict:
     cfg = MODELS.get(model_key, {})
     own = cfg.get("conn") or {}
+    if gateway is not None:
+        if own.get("base"):
+            return {"base": own["base"], "key": own.get("key") or "", "scheme": own.get("scheme") or "Bearer"}
+        return {"base": gateway.base_url, "key": gateway.api_key, "scheme": gateway.auth_scheme}
     return {
         "base": own.get("base") or GATEWAY["base"],
         "key": own.get("key") or GATEWAY["key"],
@@ -159,12 +163,14 @@ def _messages(harness: str, question: str, evidence: str) -> list[dict]:
     ]
 
 
-def answer(model_key: str, harness: str, question: str, evidence: str) -> dict:
+def answer(model_key: str, harness: str, question: str, evidence: str, *, gateway=None) -> dict:
     """非流式作答：{text, latency_s, usage, error?}。usage 来自响应 usage 字段，缺失则估算。"""
     cfg = MODELS.get(model_key)
     if not cfg or not cfg.get("enabled"):
         return {"text": "", "latency_s": 0.0, "usage": None, "error": f"模型未接入/未上架：{model_key}"}
-    conn = _conn(model_key)
+    conn = model_connection(model_key, gateway)
+    if not conn["base"] or not conn["key"]:
+        return {"text": "", "latency_s": 0.0, "usage": None, "error": "模型网关尚未配置"}
     messages = _messages(harness, question, evidence)
     payload = json.dumps({"model": cfg_model_id(model_key), "temperature": 0, "messages": messages}).encode()
     req = urllib.request.Request(
@@ -214,7 +220,7 @@ TOOLS = [
 ]
 
 
-def answer_stream(model_key: str, harness: str, question: str, evidence: str, with_tools: bool = True):
+def answer_stream(model_key: str, harness: str, question: str, evidence: str, with_tools: bool = True, *, gateway=None):
     """流式作答生成器（多轮工具循环）：yield {type, ...}。
 
     type: thinking / content / tool_calls（回合结束合并后的完整调用）/
@@ -228,7 +234,11 @@ def answer_stream(model_key: str, harness: str, question: str, evidence: str, wi
         yield {"type": "error", "text": f"模型未接入/未上架：{model_key}"}
         yield {"type": "done"}
         return
-    conn = _conn(model_key)
+    conn = model_connection(model_key, gateway)
+    if not conn["base"] or not conn["key"]:
+        yield {"type": "error", "text": "模型网关尚未配置"}
+        yield {"type": "done"}
+        return
     messages = _messages(harness, question, evidence)
     base_payload: dict = {
         "model": cfg_model_id(model_key),

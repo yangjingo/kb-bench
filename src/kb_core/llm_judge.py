@@ -46,7 +46,7 @@ class JudgeConfig:
             endpoint = checked_url(self.base_url)
         except BenchmarkError:
             raise JudgeUnavailable("invalid_configuration") from None
-        if not self.api_key.strip() or not self.model or endpoint.query or not self.auth_scheme:
+        if self.api_key.strip() in {"", "xxxxxxx"} or not self.model or endpoint.query or not self.auth_scheme:
             raise JudgeUnavailable("invalid_configuration")
         return {"model": self.model, "gateway_digest": digest(self.base_url),
                 "version": JUDGE_VERSION, "prompt_digest": JUDGE_PROMPT_DIGEST,

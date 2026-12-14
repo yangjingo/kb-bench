@@ -6,16 +6,32 @@
 import json
 import sys
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from app.db import Base, get_db
 from app.main import app
 from app.services import harness_client as hc
 from src.harness import cli_runner, probe, registry
 
-client = TestClient(app)
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'probe.db').as_posix()}")
+    Base.metadata.create_all(engine)
+
+    def get_test_db():
+        with Session(engine) as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, get_test_db)
+    yield TestClient(app)
+    engine.dispose()
 
 
-def test_probe_contract(monkeypatch):
+def test_probe_contract(client, monkeypatch):
     def fake_harness_probe(key, _cli):
         installed = key == "PI"
         return {"mode": "cli" if installed else "api", "installed": installed,
@@ -63,7 +79,7 @@ def test_cli_stream_guard():
     assert evs and evs[0]["type"] == "error"
 
 
-def test_chat_passes_gateway_model_id_and_generated_config_to_pi(tmp_path, monkeypatch):
+def test_chat_passes_gateway_model_id_and_generated_config_to_pi(client, tmp_path, monkeypatch):
     agent_dir = tmp_path / "pi-config"
     monkeypatch.setattr(hc.provider_config, "PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setattr(hc.provider_config, "OPENCODE_JSON", str(tmp_path / "opencode.json"))

@@ -80,6 +80,25 @@
 .admin-form .admin-check { display: flex; align-items: center; gap: 8px; margin-block: 4px; padding-block: 2px; }
 .admin-check input { accent-color: var(--brand-deep); }
 .admin-form > .btn { justify-self: start; }
+.verify-lm-form { grid-template-columns: minmax(0, 1fr); }
+.verify-lm-model { display: grid; gap: 5px; min-width: 0; color: var(--ink-soft); font-size: 14px; }
+.verify-lm-model-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; width: 100%; padding: 8px 10px; text-align: start;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.verify-lm-model-trigger:disabled { opacity: .56; cursor: not-allowed; }
+.verify-lm-model-trigger svg { flex: none; }
+.verify-lm-model-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verify-lm-model-positioner { z-index: 110; width: min(var(--anchor-width), var(--available-width)); }
+.verify-lm-model-popup {
+  max-height: min(20rem, var(--available-height)); overflow: hidden auto; overscroll-behavior: contain;
+  padding: 4px; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: var(--r-sm); box-shadow: var(--shadow-md); font-size: 14px;
+}
+.verify-lm-model-option { padding: 7px 8px; overflow-wrap: anywhere; cursor: pointer; border-radius: var(--r-sm); }
+.verify-lm-model-option[data-selected] { font-weight: 650; }
+.verify-lm-model-option[data-highlighted] { background: var(--surface-2); }
 .admin-form input[type="file"]::file-selector-button {
   margin-right: 9px; padding: 3px 9px; border-radius: 5px;
   background: var(--surface-2); color: var(--ink); cursor: pointer;

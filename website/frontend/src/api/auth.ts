@@ -61,19 +61,31 @@ interface DatasetDraft {
   knowledge_snapshot?: string;
 }
 
+export interface VerifyLMSettings {
+  revision: number;
+  base_url: string;
+  model: string;
+  auth_scheme: string;
+  has_api_key: boolean;
+}
+
+type VerifyLMDraft = Omit<VerifyLMSettings, "has_api_key"> & { api_key?: string };
+type VerifyLMConnection = Omit<VerifyLMDraft, "model">;
+
 export class AdminApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
 }
 
-async function request<T>(path: string, method = "GET", data?: object): Promise<T> {
+async function request<T>(path: string, method = "GET", data?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method,
     cache: "no-store",
     credentials: "same-origin",
     headers: data ? { "Content-Type": "application/json" } : undefined,
     body: data ? JSON.stringify(data) : undefined,
+    signal,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -92,6 +104,11 @@ export const adminApi = {
   logout: () => request<{ ok: true }>("/api/auth/logout", "POST"),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>("/api/auth/password", "POST", { current_password: currentPassword, new_password: newPassword }),
+  verifyLM: () => request<VerifyLMSettings>("/api/auth/verify-lm"),
+  verifyLMModels: (data: VerifyLMConnection) => request<{ items: string[] }>("/api/auth/verify-lm/models", "POST", data),
+  saveVerifyLM: (data: VerifyLMDraft) => request<VerifyLMSettings>("/api/auth/verify-lm", "PUT", data),
+  checkVerifyLM: (data: VerifyLMDraft, signal: AbortSignal) =>
+    request<{ ok: true }>("/api/auth/verify-lm/check", "POST", data, signal),
   tokens: () => request<{ items: EvaluationToken[] }>("/api/auth/tokens"),
   issue: (data: { name: string; actor: string; scopes: string[]; expires_in_days: number }) =>
     request<EvaluationToken & { token: string }>("/api/auth/tokens", "POST", data),

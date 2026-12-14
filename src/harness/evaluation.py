@@ -10,12 +10,12 @@ from .pi import pi_session
 from .subprocess_runner import subprocess_session
 
 
-def open_session(plan, *, capture_trace=False, heartbeat=None):
+def open_session(plan, *, capture_trace=False, heartbeat=None, gateway_env=None):
     adapter = plan["agent_config"]["harness"]["adapter"]
     if adapter == "pi-local":
-        return pi_session(plan, capture_trace=capture_trace)
+        return pi_session(plan, capture_trace=capture_trace, gateway_env=gateway_env)
     if adapter == "subprocess":
-        return subprocess_session(plan, capture_trace=capture_trace)
+        return subprocess_session(plan, capture_trace=capture_trace, gateway_env=gateway_env)
     if adapter == "sandbox" and heartbeat is not None and not capture_trace:
         return certified_session(plan, heartbeat)
     raise BenchmarkError(5, "RUNNER_UNAVAILABLE", "当前模式不支持该 Harness 适配器", details={"adapter": adapter})

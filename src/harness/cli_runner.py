@@ -22,16 +22,20 @@ RUN_TIMEOUT = 180
 
 
 def cli_stream(harness: str, question: str, model_label: str = "", timeout: int = RUN_TIMEOUT, model_id: str = "",
-               *, pi_agent_dir: str | None = None):
+               *, pi_agent_dir: str | None = None, env_overrides: dict | None = None):
     """同步流式执行 CLI，产出 ChatEvent dict。"""
     mode, path = resolve_harness(harness)
     if mode != "cli" or not path:
         yield {"type": "error", "text": f"{harness} CLI 不可用"}
         return
     yield {"type": "note", "text": f"经 {harness} CLI 真实调用" + (f"，模型 {model_label}" if model_label else "")}
-    # 环境变量启动：补默认值 + 校验必需凭据，缺失时给出 .env 填写引导
-    apply_env_defaults(harness)
-    missing = required_env_status(harness)
+    if env_overrides is None:
+        apply_env_defaults(harness)
+    env = child_env()
+    if env_overrides is not None:
+        env.update(env_overrides)
+        apply_env_defaults(harness, env)
+    missing = required_env_status(harness, env)
     if missing:
         for name, spec in missing.items():
             yield {"type": "error", "text": f"{harness} 缺少环境变量 {name}：{spec.get('hint', '')}。请在 .env（本地开发在 docker/.env）中添加一行：{name}=<值>"}
@@ -44,7 +48,6 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
     if path.lower().endswith((".cmd", ".bat")):
         cmd = ["cmd", "/c", *cmd]
     parser = get_parser(PARSER_BY_HARNESS.get(harness, "text"))
-    env = child_env()
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if harness == "PI" and pi_agent_dir is not None:
         env["PI_CODING_AGENT_DIR"] = pi_agent_dir

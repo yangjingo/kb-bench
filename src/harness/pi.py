@@ -154,14 +154,15 @@ def _answer(command, task, model, env, work, timeout, repeat=1, *, heartbeat=Non
 
 
 @contextmanager
-def pi_session(plan, *, capture_trace=False):
+def pi_session(plan, *, capture_trace=False, gateway_env=None):
     if plan.get("environment_protocol") == "pi-process/1":
         raise BenchmarkError(5, "RUNNER_CONFIGURATION_CHANGED", "评测计划使用旧的 Pi 提示词协议，请重新创建计划")
     config = plan["agent_config"]
     model = config["model"]["snapshot"]
     timeout = plan["timeout_s"]
-    base = os.environ.get("VERIFY_LM_BASE_URL", "").strip()
-    key = os.environ.get("VERIFY_LM_API_KEY", "")
+    gateway = os.environ if gateway_env is None else gateway_env
+    base = gateway.get("VERIFY_LM_BASE_URL", "").strip()
+    key = gateway.get("VERIFY_LM_API_KEY", "")
     if not base or not key or key.startswith("<"):
         raise BenchmarkError(3, "MODEL_GATEWAY_REQUIRED", "请设置 VERIFY_LM_BASE_URL 和 VERIFY_LM_API_KEY")
     base, _ = gateway_endpoint(base)

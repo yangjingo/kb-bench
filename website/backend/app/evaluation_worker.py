@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import digest
-from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable, judge
+from src.kb_core.llm_judge import JudgeUnavailable, judge
 from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
 from src.harness.paths import load_env_file
 from src.kb_core.model_observation import redact_model_observation
@@ -37,6 +37,7 @@ from .models import (
     Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
     TrialAttempt,
 )
+from .verify_lm import active_config, gateway_env, online_config
 
 
 log = logging.getLogger(__name__)
@@ -233,12 +234,15 @@ def _execute(session_factory, job, runner):
         trials = [(trial.id, trial.task_id, trial.repeat_index) for trial in _ordered_trials(db, snapshot, run.id)]
         if len(trials) != snapshot["expected_trials"]:
             return "failed"
+        gateway = online_config(db) if not hidden and runner is None else None
         db.commit()
     if hidden:
         def heartbeat():
             _renew_run(session_factory, job)
 
         session = open_session(snapshot, heartbeat=heartbeat)
+    elif gateway is not None:
+        session = open_session(snapshot, gateway_env=gateway_env(gateway))
     else:
         session = (runner or open_session)(snapshot)
     retrieve = managed_retriever(snapshot)
@@ -305,7 +309,7 @@ def _score(session_factory, job):
         except HTTPException as error:
             # Invalid or unreadable sealed inputs need operator intervention, not unlimited lease reclaims.
             return _pause_judge(db, job, error.detail["code"])
-        config = JudgeConfig.from_env()
+        config = active_config(db)
         try:
             if (snapshot["visibility"] != "public" or "judge" not in snapshot
                     or config.binding() != snapshot["judge"] or digest(snapshot["judge"]) != snapshot["verifier_digest"]):

@@ -27,35 +27,25 @@ KB_MLFLOW_PUBLIC_ORIGIN="${KB_MLFLOW_PUBLIC_ORIGIN:-http://192.0.2.10:8501}"
 
 ## 2. 配置
 
-首次启动会在 `docker/data/` 中初始化 SQLite。管理员和 MLflow 操作员账号、模型网关和密钥都可在服务器的 `start.sh` 中设置。默认镜像、宿主机端口及绑定地址由 `docker-compose.yml` 定义，沿用默认值即可。
+首次启动会在 `docker/data/` 中初始化 SQLite。初始管理员和 MLflow 操作员在服务器的 `start.sh` 中设置。镜像、宿主机端口及绑定地址默认由 `docker-compose.yml` 定义。
 
-已有的容器环境变量和 `docker/.env` 仍会覆盖脚本默认值。迁移到脚本配置时，把需要保留的应用配置填入服务器脚本，再将旧 `.env` 改名留作备份。配置了真实密码或 API 密钥的脚本只保留在服务器上，并限制文件读取权限。构建镜像使用仓库中的原始脚本。已有管理员的密码在后台修改。
+容器环境变量仍可覆盖脚本默认值，`.env` 可省略。含实际密码的脚本仅保留在服务器上。已有管理员的密码在后台修改。
 
 ### 配置与验收 Verify Judge
 
-公开题集的 API 和评分 Worker 由 `start.sh` 统一加载裁判配置。修改脚本顶部的 `VERIFY_LM_BASE_URL`、`VERIFY_LM_AUTH_SCHEME` 和 `VERIFY_LM_MODEL` 可更换默认网关、认证方式和模型。网关地址填写 OpenAI 兼容的 API 基础 URL，例如 `https://gateway.example.org/v1`。确认网关获准处理题干、答卷和参考答案。
+1. 启动服务，用 `local` 租户管理员登录 `/admin`，打开 **Verify LM**。首次升级到含此页面的源码时，按下文重建镜像并重建容器。
+2. 填写 OpenAI 兼容网关的基础地址（如 `https://gateway.example.org/v1`）、认证方式（通常填 `Bearer`）和 API Key。点击 **读取模型列表**，容器会直连网关的 `/models` 接口。从列表中选一个裁判模型。已有配置时，打开页面会自动读取列表。
+3. 点击 **试跑两份样例**。容器使用选中的模型验证一对一错。试跑不会保存配置或写入评分记录。通过后点击 **保存配置**。
 
-使用脚本默认网关和模型时，只需在服务器的 `start.sh` 中把 `VERIFY_LM_API_KEY` 的默认值换成真实密钥。
+试跑时按钮显示已等待的秒数。浏览器 Console 中可通过 `[Verify LM]` 查看请求耗时和结果；在 `docker/` 执行 `docker compose logs -f kb-bench` 可查看两份样例各自的开始时间、耗时和判定状态。浏览器等待 45 秒后会提示超时。
 
-```bash
-export VERIFY_LM_API_KEY="${VERIFY_LM_API_KEY:-你的网关密钥}"
-```
+新请求和新评分任务会读取 SQLite 中保存的配置。以后可重复试跑和保存，无需重启。网关地址不变时，密钥留空会沿用旧值。首次在线保存前，`VERIFY_LM_*` 环境变量仍可供已有部署使用。保存后可从部署脚本或 `.env` 移除旧裁判变量。数据库备份包含密钥，请限制访问。
 
-`start.sh` 会清除大小写的 `http_proxy`、`https_proxy` 和 `all_proxy`，API、Worker 与裁判探针都从容器直连模型网关。构建镜像时仍可传入代理。
-
-若已有评分任务，先处理完队列再更换裁判模型或网关。验收命令需要包含 `app.judge_check` 的镜像。镜像准备好后，修改网关、模型或密钥只需重新创建容器。
-
-```bash
-docker compose up -d --force-recreate --wait
-docker compose exec -T kb-bench bash -n /app/start.sh
-docker compose exec -T kb-bench bash /app/start.sh --check-judge
-```
-
-`bash -n` 检查容器内脚本能否读取和解析。`--check-judge` 启动 Python 模块 `app.judge_check`，复用正式的 Judge 向真实网关发送两份合成答案，校验一对一错，不写入业务评分记录。看到 `Verify Judge OK` 后，通过站点 `/submit` 提交一份公开题集答卷，确认查询结果达到 `status: scored` 并返回 `assessment_set_id`。[评分和审核](../docs/cli.md#评分和审核)
+先处理完队列，再更换裁判模型或网关。旧计划保留原来的裁判绑定。需要端到端验收时，通过 `/submit` 提交公开题集答卷，确认评分结果达到 `scored` 并返回 `assessment_set_id`。 [评分和审核](../docs/cli.md#评分和审核)
 
 | 错误 | 排查 |
 | --- | --- |
-| `JUDGE_NOT_CONFIGURED` / `invalid_configuration` | 检查脚本中的网关、模型和密钥，以及已有环境覆盖项。 |
+| `JUDGE_NOT_CONFIGURED` / `invalid_configuration` | 在后台检查网关、模型和密钥是否已保存。 |
 | `request_failed` | 检查容器直连网关的 DNS、网络出口、凭据和模型调用权限。 |
 | `invalid_response` / `uncertain` | 检查模型能否稳定返回 `correct` 或 `incorrect` 及判定理由。 |
 | `binding_mismatch` | 恢复创建旧计划时的模型和网关，或用新配置创建新计划。 |

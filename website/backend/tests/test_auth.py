@@ -1,4 +1,7 @@
+import json
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,7 @@ from app.auth import ADMIN_COOKIE, set_admin_password
 from app.db import Base, get_db
 from app.main import app
 from app.models import AssessmentSet, EvaluationPlan, EvaluationSubmission, ManagedEvaluationToken
+from app.verify_lm import active_config
 
 
 ORIGIN = "https://kb.test"
@@ -44,6 +48,104 @@ def _issue(client):
     return client.post("/api/auth/tokens", headers=HEADERS, json={
         "name": "CI runner", "actor": "runner", "scopes": ["eval:read", "submission:write"], "expires_in_days": 30,
     })
+
+
+def test_verify_lm_admin_can_check_and_reconfigure_without_exposing_key(auth_store, monkeypatch, caplog):
+    with auth_store() as db:
+        set_admin_password(db, "operator", "local", PASSWORD)
+    for name in ("VERIFY_LM_BASE_URL", "VERIFY_LM_MODEL", "VERIFY_LM_API_KEY", "VERIFY_LM_AUTH_SCHEME", "KB_MODEL_DSV41"):
+        monkeypatch.delenv(name, raising=False)
+
+    path = "/api/auth/verify-lm"
+    operator, other = [TestClient(app, base_url=ORIGIN) for _ in range(2)]
+    assert operator.get(path).status_code == 401
+    assert _login(other, "alpha").status_code == 200
+    assert other.get(path).status_code == 403
+    assert _login(operator, "operator").status_code == 200
+    assert operator.get(path).json() == {"revision": 0, "base_url": "", "model": "", "auth_scheme": "Bearer",
+                                         "has_api_key": False}
+
+    draft = {"base_url": "https://judge.invalid/v1/", "model": "judge-a", "auth_scheme": "Bearer",
+             "revision": 0, "api_key": "fixture-online-secret"}
+    assert operator.put(path, headers={"Origin": "https://other.test"}, json=draft).status_code == 403
+
+    calls = []
+
+    def judge(config, task, answer, golden, rules):
+        calls.append(config.api_key)
+        assert config.model == "judge-a"
+        return {"pass": "是 A" in answer}
+
+    monkeypatch.setattr("app.verify_lm.judge", judge)
+    with caplog.at_level("INFO", logger="uvicorn.error.verify_lm"):
+        assert operator.post(path + "/check", headers=HEADERS, json=draft).json() == {"ok": True}
+    assert calls == [draft["api_key"], draft["api_key"]]
+    assert "Verify LM check sample 1/2 started" in caplog.text
+    assert "Verify LM check sample 2/2 passed in" in caplog.text and draft["api_key"] not in caplog.text
+    assert operator.get(path).json()["revision"] == 0
+
+    saved = operator.put(path, headers=HEADERS, json=draft)
+    assert saved.status_code == 200, saved.text
+    assert saved.headers["Cache-Control"] == "private, no-store"
+    assert saved.json() == {"revision": 1, "base_url": "https://judge.invalid/v1", "model": "judge-a",
+                            "auth_scheme": "Bearer", "has_api_key": True}
+    assert operator.put(path, headers=HEADERS, json=draft).status_code == 409
+    changes = {**draft, "revision": 1, "model": "judge-b", "api_key": None}
+    assert operator.put(path, headers=HEADERS, json={**changes, "base_url": "https://new.invalid"}).status_code == 422
+    assert operator.put(path, headers=HEADERS, json=changes).json()["revision"] == 2
+
+    with auth_store() as db:
+        current = active_config(db)
+        assert current.model == "judge-b" and current.api_key == draft["api_key"]
+
+
+def test_verify_lm_reads_models_from_gateway_with_draft_or_saved_key(auth_store, monkeypatch):
+    requests = []
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_GET(self):
+            authorization = self.headers.get("Authorization")
+            requests.append((self.path, authorization))
+            if self.path == "/redirect/models":
+                self.send_response(302)
+                self.send_header("Location", "/unexpected")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"data": [{"id": "judge-b"}, {"id": "judge-a"}, {"id": "judge-a"},
+                                                  {"id": "fixture-key"}, {"id": None}]}).encode("utf-8"))
+
+    with auth_store() as db:
+        set_admin_password(db, "operator", "local", PASSWORD)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    operator = TestClient(app, base_url=ORIGIN)
+    path = "/api/auth/verify-lm"
+    with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as gateway:
+        thread = Thread(target=gateway.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base_url = f"http://127.0.0.1:{gateway.server_port}"
+            draft = {"base_url": base_url + "/v1/", "api_key": "fixture-key", "auth_scheme": "Token", "revision": 0}
+            assert operator.post(path + "/models", headers=HEADERS, json=draft).status_code == 401
+            assert _login(operator, "operator").status_code == 200
+            assert operator.post(path + "/models", headers={"Origin": "https://other.test"}, json=draft).status_code == 403
+            assert operator.post(path + "/models", headers=HEADERS, json=draft).json() == {"items": ["judge-a", "judge-b"]}
+            assert operator.get(path).json()["revision"] == 0
+            selected = {**draft, "model": "judge-b"}
+            assert operator.put(path, headers=HEADERS, json=selected).status_code == 200
+            saved = {**draft, "api_key": None, "revision": 1}
+            assert operator.post(path + "/models", headers=HEADERS, json=saved).json() == {"items": ["judge-a", "judge-b"]}
+            moved = {**saved, "base_url": base_url + "/redirect"}
+            assert operator.post(path + "/models", headers=HEADERS, json=moved).status_code == 422
+            refused = operator.post(path + "/models", headers=HEADERS, json={**moved, "api_key": "fixture-key"})
+            assert refused.status_code == 502 and "fixture-key" not in refused.text
+            assert requests == [("/v1/models", "Token fixture-key")] * 2 + [("/redirect/models", "Token fixture-key")]
+        finally:
+            gateway.shutdown()
+            thread.join()
 
 
 def test_admin_session_gates_mlflow_and_pending(auth_store):

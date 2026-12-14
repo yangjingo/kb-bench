@@ -27,6 +27,17 @@ class AdminSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class VerifyLMSettings(Base):
+    __tablename__ = "verify_lm_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    base_url: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(String(256))
+    auth_scheme: Mapped[str] = mapped_column(String(32))
+    api_key: Mapped[str] = mapped_column(Text)
+
+
 class ManagedEvaluationToken(Base):
     __tablename__ = "managed_evaluation_tokens"
     id: Mapped[str] = mapped_column(String(40), primary_key=True)

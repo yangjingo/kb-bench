@@ -20,6 +20,7 @@ from .evaluation_api import router as evaluation_router
 from .operations_api import router as operations_router
 from .runs_api import router as runs_router
 from .submissions_api import router as submissions_router
+from .verify_lm_api import router as verify_lm_router
 
 app = FastAPI(title="KB-Bench API", version="0.1.0")
 
@@ -47,6 +48,7 @@ async def _cache_headers(request, call_next):
 
 app.include_router(router)
 app.include_router(auth_router)
+app.include_router(verify_lm_router)
 app.include_router(evaluation_router)
 app.include_router(datasets_router)
 app.include_router(runs_router)

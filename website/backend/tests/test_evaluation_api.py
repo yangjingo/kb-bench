@@ -27,7 +27,7 @@ from app.evaluation_worker import run_once
 from app.main import app
 from app.models import (
     AssessmentSet, DatasetVersion, EvidenceUpload, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
-    RegisteredAgentConfig, TraceRef,
+    RegisteredAgentConfig, TraceRef, VerifyLMSettings,
 )
 from src.bench_cli.artifacts import manifest_digest
 from src.bench_cli.transport import CliError
@@ -1690,6 +1690,28 @@ def _expire_score(sessions):
     with sessions.begin() as db:
         job = db.query(EvaluationJob).filter_by(status="running").one()
         job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+
+def test_score_worker_loads_online_judge_and_key_rotation(online_store, monkeypatch):
+    client, auth, sessions = online_store
+    with sessions.begin() as db:
+        db.add(VerifyLMSettings(id=1, revision=1, base_url="https://online.invalid/v1", model="online-judge",
+                                auth_scheme="Bearer", api_key="original-fixture-key"))
+    path, plan = _online_submission(client, auth)
+    with sessions.begin() as db:
+        assert db.get(EvaluationPlan, plan["plan_id"]).snapshot["judge"]["model"] == "online-judge"
+        settings = db.get(VerifyLMSettings, 1)
+        settings.api_key = "rotated-fixture-key"
+        settings.revision += 1
+
+    def judge(config, task, answer, golden, rules):
+        assert config.model == "online-judge" and config.base_url == "https://online.invalid/v1"
+        assert config.api_key == "rotated-fixture-key"
+        return {"pass": True}
+
+    monkeypatch.setattr("app.evaluation_worker.judge", judge)
+    assert run_once("score", session_factory=sessions)
+    assert client.get(path, headers=auth).json()["status"] == "scored"
 
 
 @pytest.mark.parametrize("standalone", [False, True])
