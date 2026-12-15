@@ -18,20 +18,23 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.auth import set_admin_password
+from app.dataset_import import sync_dataset_directory
 from app.db import Base, get_db
 from app.evidence_cleanup import purge_expired_uploads
 from app.evidence_store import EvidenceUnavailable, object_path
 from app.export_openapi import check_operation_ids, contract
 from app.evaluation_queue import PUBLICATION_JOBS, claim, enqueue, fenced
+from app.evaluation_auth import Principal
 from app.evaluation_worker import run_once
 from app.main import app
 from app.models import (
     AssessmentSet, DatasetVersion, EvidenceUpload, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
     RegisteredAgentConfig, TraceRef, VerifyLMSettings,
 )
-from src.bench_cli.artifacts import manifest_digest
+from src.bench_cli.artifacts import manifest_digest, prepare_bundle
 from src.bench_cli.transport import CliError
 from src.kb_core.identity import agent_identity, digest
+from src.kb_core.bundle import ARTIFACT_MAX_BYTES, ARTIFACT_PATH
 from src.kb_core.llm_judge import JUDGE_VERSION, JudgeUnavailable
 from src.kb_core.verifier import evidence_metrics, validate_reference
 
@@ -204,12 +207,14 @@ def _plan(client, auth, dataset, mode, selector="full", **options):
     return response.json()
 
 
-def _upload(client, auth, plan, rows, *, traces=()):
+def _upload(client, auth, plan, rows, *, traces=(), artifact=None):
     raw = io.BytesIO()
     files = {"config.json": json.dumps({"plan_id": plan["plan_id"], "agent_config": plan["agent_config"]}).encode(),
              "results.jsonl": "".join(json.dumps(row) + "\n" for row in rows).encode()}
     if traces:
         files["traces/client.jsonl"] = "".join(json.dumps(row) + "\n" for row in traces).encode()
+    if artifact is not None:
+        files[ARTIFACT_PATH] = artifact
     manifest = {
         "schema_version": "bundle/v2", "plan_id": plan["plan_id"], "dataset_digest": plan["dataset_digest"],
         "files": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -230,6 +235,104 @@ def _upload(client, auth, plan, rows, *, traces=()):
     assert client.put(result["upload_url"], content=b"bad", headers=result["headers"]).status_code == 409
     assert client.put(result["upload_url"], content=payload, headers=result["headers"]).status_code == 204
     return {**identity, "upload_id": result["upload_id"]}
+
+
+def test_terminal_asset_upload_scores_without_online_judge_and_ranks_after_review(evaluation_store, tmp_path, monkeypatch):
+    client, auth, sessions = evaluation_store
+    task = "stock-ledger-replay"
+    schema = {"type": "object", "properties": {"balances": {"type": "array", "items": {"type": "integer"}}},
+              "required": ["balances"], "additionalProperties": False}
+    expected_file = f"private/tasks/{task}/expected.json"
+    task_dir = f"public/tasks/{task}"
+    expected = {"balances": [5, 3]}
+    files = {
+        "public/instruction.md": b"# Terminal pilot\n",
+        "public/examples/reconciliation.json": b'{"balances":[0]}',
+        "public/evalset.jsonl": json.dumps({"id": task, "question": "Reconcile inventory.", "difficulty": "L2",
+                                            "question_type": "data_processing", "format": "structured",
+                                            "output_schema": schema}).encode(),
+        f"{task_dir}/schema.json": json.dumps(schema).encode(),
+        f"{task_dir}/submission.json": json.dumps({"task_id": task, "kind": "artifact", "output": {
+            "path": ARTIFACT_PATH, "media_type": "application/json", "max_bytes": ARTIFACT_MAX_BYTES,
+            "schema": "schema.json",
+        }}).encode(),
+        "private/grading.jsonl": json.dumps({"id": task, "artifact": ARTIFACT_PATH, "expected": expected_file}).encode(),
+        expected_file: json.dumps(expected).encode(),
+    }
+    root = tmp_path / "datasets"
+    package = root / "terminal2.0"
+    for name, content in files.items():
+        path = package / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (package / "manifest.json").write_text(json.dumps({
+        "schema_version": "dataset_directory/v1", "track": "terminal-v2", "version": "pilot-1",
+        "visibility": "public", "source_revision": "fixture", "submission_kind": "artifact", "task_count": 1,
+        "files": [{"path": name, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()} for name, raw in files.items()],
+    }), encoding="utf-8")
+    with sessions() as db:
+        publisher = Principal("a", "owner", frozenset({"dataset:publish"}))
+        [entry] = sync_dataset_directory(db, publisher, root)
+        assert entry.status == "imported", entry.message
+        assert sync_dataset_directory(db, publisher, root)[0].status == "unchanged"
+    dataset = "terminal-v2@pilot-1"
+    prefix = f"/api/v2/datasets/{dataset}"
+    metadata = client.get(prefix).json()
+    assert metadata["profiles"] == [{"profile": "full", "modes": ["external"]}]
+    manifest = client.get(prefix + "/manifest").json()
+    assert manifest["manifest"]["projection"] == "public_package"
+    download = client.get(manifest["download_urls"]["task.zip"])
+    with ZipFile(io.BytesIO(download.content)) as bundle:
+        assert set(bundle.namelist()) == {"manifest.json", *(name for name in files if name.startswith("public/"))}
+
+    def offline(*_):
+        pytest.fail("artifact scoring must not use the online judge")
+
+    monkeypatch.setattr("app.evaluation_api.active_config", offline)
+    monkeypatch.setattr("app.evaluation_worker.active_config", offline)
+    plan = _plan(client, auth, dataset, "external")
+    assert "judge" not in plan and "golden" not in repr(plan)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    artifact = tmp_path / "reconciliation.json"
+    original = json.dumps(expected).encode()
+    artifact.write_bytes(original)
+    local_bundle = tmp_path / "bundle"
+    prepare_bundle(artifact, plan_file, local_bundle)
+    assert (local_bundle / ARTIFACT_PATH).read_bytes() == original
+    row = json.loads((local_bundle / "results.jsonl").read_bytes())
+
+    def submit_artifact(data, result):
+        reference = _upload(client, auth, plan, [result], artifact=data)
+        return client.post("/api/v2/submissions", headers=auth, json=reference)
+
+    assert submit_artifact(b"{}", row).json()["error"]["code"] == "ARTIFACT_REFERENCE_MISMATCH"
+    submitted = submit_artifact(original, row)
+    assert submitted.status_code == 202
+    assert run_once("score", session_factory=sessions)
+    submission_id = submitted.json()["submission_id"]
+    path = f"/api/v2/submissions/{submission_id}"
+    view = client.get(path, headers=auth).json()
+    assert view["status"] == "scored" and view["summary"]["passed"] == 1
+    published = client.get("/api/v2/leaderboards", params={"dataset": dataset}).json()
+    assert published["items"] == []
+    with ZipFile(io.BytesIO(client.get(path + "/artifact", headers=auth).content)) as bundle:
+        assert bundle.read(ARTIFACT_PATH) == original
+    approved = client.post(path + "/review", headers=auth, json={
+        "decision": "verify", "reason": "Fixture review", "assessment_set_id": view["assessment_set_id"], "review_revision": 0,
+    })
+    assert approved.status_code == 200
+    [board] = client.get("/api/v2/leaderboards", params={"dataset": dataset}).json()["items"]
+    [rank] = client.get(f"/api/v2/leaderboards/{board['board_id']}/entries").json()["items"]
+    assert rank["submission_id"] == submission_id and rank["summary"]["overall"] == 100
+
+    for wrong, code in ((b'{"balances":[3,5]}', "ARTIFACT_MISMATCH"), (b'{"balances":null,"balances":[5,3]}', "INVALID_ARTIFACT_JSON")):
+        row["output"]["answer"]["sha256"] = hashlib.sha256(wrong).hexdigest()
+        submitted = submit_artifact(wrong, row)
+        assert submitted.status_code == 202
+        assert run_once("score", session_factory=sessions)
+        result = client.get(submitted.headers["Location"], headers=auth).json()
+        assert result["summary"]["passed"] == 0 and result["summary"]["reason_counts"] == {code: 1}
 
 
 def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatch):

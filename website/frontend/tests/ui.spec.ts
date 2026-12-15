@@ -91,6 +91,27 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     expect(groupRequests).toEqual([]);
   });
 
+  test("终端版本展示独立的已审核成绩", async ({ page }) => {
+    await page.route(/\/api\/v2\/leaderboards\?/, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("dataset")).toBe("terminal-v2@pilot-1");
+      expect(query.get("profile")).toBe("full");
+      return route.fulfill({ json: { items: [{ board_id: "board_terminal", partition: "server_verified" }] } });
+    });
+    await page.route(/\/api\/v2\/leaderboards\/board_terminal\/entries\?/, (route) => {
+      expect(new URL(route.request().url()).searchParams.get("verified_only")).toBe("true");
+      return route.fulfill({ json: { items: [{ submission_id: "sub_terminal", rank: 1, model: "Fixture Model",
+        harness: "Fixture Harness", summary: { overall: 100 } }], next_cursor: null } });
+    });
+    await page.setViewportSize({ width: 390, height: 820 });
+    await page.goto("/leaderboard?dataset=terminal-v2%40pilot-1");
+    const board = page.getByRole("table", { name: "已审核成绩" });
+    await expect(board).toContainText("Fixture Model × Fixture Harness");
+    await expect(board).toContainText("100%");
+    await expect(page.getByRole("link", { name: "查看题型与示例" }))
+      .toHaveAttribute("href", "/evalsets?dataset=terminal-v2%40pilot-1");
+  });
+
   test("报告链接直接打开受控评测报告并授权读取失败 Trial 追踪", async ({ page }) => {
     let reportRequests = 0;
     await page.route("**/api/v2/evaluations/**", async (route) => {

@@ -6,6 +6,24 @@ type TraceOperation = operations["trial_trace"];
 export type EvaluationReport = ReportOperation["responses"][200]["content"]["application/json"];
 export type EvaluationTrace = TraceOperation["responses"][200]["content"]["application/json"];
 
+export async function getPublicBoards(dataset: string) {
+  type Boards = operations["list_boards"]["responses"][200]["content"]["application/json"];
+  return getPublicBoardData<Boards>(`/leaderboards?${new URLSearchParams({ dataset, profile: "full" })}`);
+}
+
+export async function getPublicBoardEntries(board: string, cursor: string) {
+  type Entries = operations["board_entries"]["responses"][200]["content"]["application/json"];
+  return getPublicBoardData<Entries>(`/leaderboards/${encodeURIComponent(board)}/entries?${
+    new URLSearchParams({ cursor, verified_only: "true" })
+  }`);
+}
+
+async function getPublicBoardData<Result>(path: string): Promise<Result> {
+  const response = await fetch(`/api/v2${path}`, { credentials: "omit", cache: "no-store" });
+  if (!response.ok) throw new Error(`榜单请求失败（${response.status}）`);
+  return response.json();
+}
+
 async function getEvaluationData<Result>(
   path: string,
   query: Record<string, string | number | boolean | null | undefined>,

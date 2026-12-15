@@ -262,8 +262,10 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
                           查看详情
                         </Link>
                         <a className="btn btn-ghost" download
-                          href={`/api/v2/datasets/${encodeURIComponent(item.dataset_id)}/files/evalset.jsonl`}>
-                          <Download size={15} aria-hidden="true" />下载数据
+                          href={`/api/v2/datasets/${encodeURIComponent(item.dataset_id)}/files/${
+                            item.submission_kind === "artifact" ? "task.zip" : "evalset.jsonl"
+                          }`}>
+                          <Download size={15} aria-hidden="true" />{item.submission_kind === "artifact" ? "下载题包" : "下载数据"}
                         </a>
                       </>
                     )}

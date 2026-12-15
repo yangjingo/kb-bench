@@ -26,6 +26,8 @@ export interface ReviewSubmission {
   evaluation_id: string | null;
   status: string;
   judge_error?: string;
+  submission_kind?: "answer" | "artifact";
+  verifier_version?: string;
   task_id?: string;
   repeat_index?: number;
   review_status: "pending" | "verified" | "rejected";
@@ -51,6 +53,7 @@ export interface ManagedDataset {
   status: "draft" | "frozen" | "retired";
   builtin?: boolean;
   visibility: "public" | "hidden";
+  submission_kind?: "artifact";
   task_count?: number;
   dataset_digest?: string;
 }
@@ -127,9 +130,9 @@ export const adminApi = {
     if (submissionId) query.set("submission_id", submissionId);
     return request<{ items: ReviewSubmission[]; next_cursor: string | null }>(`/api/v2/submissions?${query}`);
   },
-  retryJudge: (submissionId: string) =>
+  retryJudge: (submissionId: string, verifierVersion = "dspy-judge/1") =>
     request(`/api/v2/submissions/${encodeURIComponent(submissionId)}/rescore`, "POST", {
-      verifier_version: "dspy-judge/1",
+      verifier_version: verifierVersion,
     }),
   review: (item: ReviewSubmission, decision: "verify" | "reject", reason: string) =>
     request(`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/review`, "POST", {

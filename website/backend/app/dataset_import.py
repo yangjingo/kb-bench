@@ -1,15 +1,19 @@
 """Synchronize complete, on-disk dataset packages into the existing registry."""
 
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 from typing import Literal
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
-from src.kb_core.bundle import sha256_file
+from src.kb_core.bundle import (
+    ARTIFACT_MAX_BYTES, ARTIFACT_PACKAGE_MAX_BYTES, ARTIFACT_PATH, json_bytes, manifest_files, sha256_file,
+)
 from src.kb_core.identity import digest
 
 from . import dataset_service as datasets
@@ -81,11 +85,17 @@ def _package_files(package: Path, manifest: PackageManifest) -> dict[str, bytes]
     ):
         raise PackageError("清单需包含公开题目、作答说明、提交示例和私有评分文件")
     contents = {}
+    artifact = manifest.submission_kind == "artifact"
+    if artifact and sum(entry.size for name, entry in entries.items() if name.startswith("public/")) > ARTIFACT_PACKAGE_MAX_BYTES:
+        raise PackageError("公开产物题包超过 2 MiB")
     for name, entry in entries.items():
         file = _package_file(package, name)
         if file.stat().st_size != entry.size:
             raise PackageError(f"{name} 的字节数与清单不一致")
-        if name in (QUESTIONS, GRADING):
+        expected = artifact and name.startswith("private/tasks/") and name.endswith("/expected.json")
+        if expected and entry.size > ARTIFACT_MAX_BYTES:
+            raise PackageError("参考产物超出文件大小限制")
+        if name in (QUESTIONS, GRADING) or expected or artifact and name.startswith("public/"):
             with file.open("rb") as source:
                 data = source.read(entry.size + 1)
             file_digest = datasets.bytes_digest(data)
@@ -114,7 +124,7 @@ def _records(contents: bytes, name: str) -> dict[str, tuple[int, dict]]:
     return records
 
 
-def _package_tasks(contents: dict[str, bytes], task_count: int) -> list[TaskInput]:
+def _package_tasks(contents: dict[str, bytes], task_count: int, *, artifact=False) -> list[TaskInput]:
     questions = _records(contents[QUESTIONS], "公开题目")
     grading = _records(contents[GRADING], "私有评分")
     if questions.keys() != grading.keys():
@@ -124,7 +134,25 @@ def _package_tasks(contents: dict[str, bytes], task_count: int) -> list[TaskInpu
         grading_number, reference = grading[task_id]
         if question.keys() & {"golden", "rules"}:
             raise PackageError(f"公开题目第 {number} 行包含私有答案或规则")
-        if reference.keys() != {"id", "golden", "rules"}:
+        if artifact:
+            expected = f"private/tasks/{task_id}/expected.json"
+            contract = f"public/tasks/{task_id}/submission.json"
+            if (reference.get("expected") != expected or reference.get("artifact") != ARTIFACT_PATH
+                    or expected not in contents or contract not in contents or question.get("format") != "structured"):
+                raise PackageError("产物题需声明交付文件、结构和清单中的私有参考 JSON")
+            try:
+                delivery = json.loads(contents[contract])
+                output = delivery["output"]
+                if (delivery["task_id"] != task_id or delivery["kind"] != "artifact"
+                        or output["path"] != ARTIFACT_PATH or output["media_type"] != "application/json"
+                        or output["max_bytes"] != ARTIFACT_MAX_BYTES
+                        or json.loads(contents[f"public/tasks/{task_id}/{output['schema']}"]) != question.get("output_schema")):
+                    raise ValueError
+                reference = {"id": task_id, "golden": {"answer": json.loads(contents[expected])},
+                             "rules": {"kind": "schema_match", "schema": question.get("output_schema")}}
+            except (KeyError, TypeError, ValueError):
+                raise PackageError("产物交付约定或参考 JSON 无法通过校验") from None
+        elif reference.keys() != {"id", "golden", "rules"}:
             raise PackageError(f"私有评分第 {grading_number} 行须包含 id、golden 和 rules")
         try:
             tasks.append(TaskInput.model_validate({**question, **reference}))
@@ -135,10 +163,28 @@ def _package_tasks(contents: dict[str, bytes], task_count: int) -> list[TaskInpu
     return tasks
 
 
+def _public_package(payload, contents):
+    entries = [entry for entry in payload["files"] if entry["path"].startswith("public/")]
+    public_manifest = {**payload, "files": entries}
+    try:
+        manifest_files(public_manifest)
+    except ValueError as error:
+        raise PackageError(str(error)) from None
+    output = io.BytesIO()
+    with ZipFile(output, "w") as bundle:
+        bundle.writestr(ZipInfo("manifest.json"), json_bytes(public_manifest), compress_type=ZIP_DEFLATED)
+        for entry in entries:
+            path = entry["path"]
+            bundle.writestr(ZipInfo(path), contents[path], compress_type=ZIP_DEFLATED)
+    return output.getvalue()
+
+
 def _sync_package(db: Session, principal: Principal, package: Path, manifest: PackageManifest,
                   dataset_id: str) -> Literal["imported", "unchanged"]:
-    if manifest.submission_kind != "answer":
-        raise PackageError("当前目录同步只发布答卷式题集。终端产物题的判分入口待接入")
+    artifact = manifest.submission_kind == "artifact"
+    if artifact and (manifest.visibility != "public" or manifest.task_count != 1 or manifest.repeat != 1
+                     or manifest.regression_tasks or manifest.repeat_seeds or manifest.knowledge_snapshot):
+        raise PackageError("产物评测只支持公开单题和一次外部提交")
     contents = _package_files(package, manifest)
     # Keep the directory digest stable for packages imported before attribution was supported.
     payload = manifest.model_dump(mode="json", exclude={"attribution"} if manifest.attribution is None else None)
@@ -150,7 +196,10 @@ def _sync_package(db: Session, principal: Principal, package: Path, manifest: Pa
             return "unchanged"
         raise PackageError("该评测集版本已登记，请使用新版本号")
 
-    tasks = _package_tasks(contents, manifest.task_count)
+    tasks = _package_tasks(contents, manifest.task_count, artifact=artifact)
+    if artifact and len(tasks) != 1:
+        raise PackageError("产物题包只能包含一道题")
+    public_package = _public_package(payload, contents) if artifact else None
     datasets.create_dataset(db, principal, manifest, commit=False)
     row = db.get(DatasetVersion, dataset_id)
     profile = {**row.profile_config, "directory_digest": package_digest}
@@ -160,7 +209,7 @@ def _sync_package(db: Session, principal: Principal, package: Path, manifest: Pa
     for start in range(0, len(tasks), BATCH_SIZE):
         batch = BulkInput(tasks=tasks[start:start + BATCH_SIZE])
         datasets.import_tasks(db, principal, dataset_id, batch, commit=False)
-    datasets.publish_dataset(db, principal, dataset_id)
+    datasets.publish_dataset(db, principal, dataset_id, public_package=public_package)
     return "imported"
 
 

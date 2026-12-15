@@ -72,7 +72,11 @@ harness:
 uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID" --profile "PROFILE" --plan-file plan.json
 ```
 
-核对 `plan.json`、`expected_trials` 和已确认的配置，一致后按冻结计划逐题作答。每个 Trial 在 UTF-8 编码的 `results.jsonl` 中占一行，含 `task_id`、
+核对 `plan.json`、`expected_trials` 和已确认的配置，一致后按冻结计划作答。
+
+若计划声明 `submission_kind: artifact`，使用 `full` Profile，解压下载的 `task.zip` 并阅读 `public/instruction.md`。生成 `output/reconciliation.json` 后，将该文件直接传给下面命令中的 `bundle`，用它替换 `results.jsonl`。CLI 会生成 Trial 记录和产物摘要。
+
+对于答卷式计划，每个 Trial 在 UTF-8 编码的 `results.jsonl` 中占一行，含 `task_id`、
 `repeat_index`、`execution_attempt`、`status` 和可用的 `output`。保留失败 Trial。
 
 ```json

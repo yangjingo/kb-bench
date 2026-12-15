@@ -147,7 +147,7 @@ def register(commands):
     evaluate.add_argument("--timeout", type=positive_int, help="执行后的等待秒数，默认 180")
     progress_flags(evaluate)
     bundle = add_command(commands, "bundle", command_bundle, help="将外部作答打包为证据目录")
-    bundle.add_argument("results", nargs="?", help="逐题 results.jsonl")
+    bundle.add_argument("results", nargs="?", help="逐题 results.jsonl，或产物计划对应的 reconciliation.json")
     bundle.add_argument("bundle_dir", nargs="?", type=Path, help=argparse.SUPPRESS)
     bundle.add_argument("--plan", type=Path, help="eval --plan-file 生成的计划文件")
     bundle.add_argument("--out-dir", type=Path, help="新的证据目录")

@@ -46,7 +46,7 @@ datasets/<题包目录名>/
     └── grading.jsonl             # 答卷式题集的参考答案和评分规则
 ```
 
-这是**目标结构**。包根的入库清单供后端使用。公开下载时，服务端另行生成只列出公开文件的清单。目前后台可导入含 `golden` 和 `rules` 的 JSONL，服务端生成仅含作答输入的公开视图。终端题的题包下载和文件提交接口仍需接入。私有目录只供发布者和评分服务使用。
+包根的入库清单供后端使用。答卷题发布仅含作答输入的 JSONL。终端产物题发布只包含公开文件的 ZIP。私有目录只供发布者和评分服务使用。
 
 ### 作答说明模板
 
@@ -87,7 +87,7 @@ datasets/<题包目录名>/
 
 ### 终端文件题模板
 
-先覆盖单题、单文件。题面说明如何生成文件，机器可读约定让 CLI 找到文件并检查基本结构。以下是约定示例，字段名有待定稿。
+当前支持公开单题、单个 JSON 文件和一次外部提交。题面说明如何生成文件，机器可读约定声明文件路径、Schema 和大小上限。
 
 ```json
 {
@@ -96,12 +96,13 @@ datasets/<题包目录名>/
   "output": {
     "path": "output/reconciliation.json",
     "media_type": "application/json",
-    "schema": "reconciliation.schema.json"
+    "schema": "reconciliation.schema.json",
+    "max_bytes": 65536
   }
 }
 ```
 
-输出路径从任务工作目录解析，Schema 路径从交付约定所在目录解析。`instruction.md` 说明文件字段和排序要求，公开示例展示有效结构。Schema 约束字段和类型，独立 Verifier 检查实际数据和业务规则。接入提交服务后，记录文件摘要与 Verifier 版本。执行来源由受控运行另行证明。 [Terminal-v2 单题产物包](#terminal-v2-单题产物包)
+输出路径从任务工作目录解析，Schema 路径从交付约定所在目录解析。服务端封存原始文件和摘要，使用冻结参考 JSON 核对字段、值和数组顺序。外部提交的榜单成绩表示产物通过服务端验证和审核。 [Terminal-v2 单题产物包](#terminal-v2-单题产物包)
 
 ## 4. 冻结前怎么验收
 
@@ -123,15 +124,15 @@ datasets/<题包目录名>/
 ### 运行中同步
 
 1. 按固定模板准备完整题包，放在 `datasets/demo950/`、`datasets/terminal2.0/` 等一级目录。`track` 和 `version` 从包根清单读取。文件齐备后再放到扫描路径下。
-2. 以 `local` 租户管理员登录，在「评测集」点「同步目录」。后端发现一级目录下的 `manifest.json`，校验文件摘要、JSONL、题数和评分配置。每个答卷式题包在一次事务中登记并发布，目录内其它有效题包可以独立导入。
+2. 以 `local` 租户管理员登录，在「评测集」点「同步目录」。后端发现一级目录下的 `manifest.json`，校验文件摘要、JSONL、题数和评分配置。每个有效题包在一次事务中登记并发布。
 3. 同版本、同摘要跳过。同版本内容变化时使用新版本号。目录移除后，已登记的冻结版本仍可用，退役由管理员显式操作。
 4. 同步结果在后台显示。公开页刷新后从现有 API 读取新版本。部署支持目录同步的版本与挂载后，日常导入无需重启服务。本机直接运行后端时，默认读取仓库根的 `datasets/`，可用 `KB_DATASET_ROOT` 指定别的路径。
 
 ### 目录清单字段
 
-- 根 `manifest.json` 使用 `schema_version: dataset_directory/v1`，声明 `track`、`version`、`source_revision`、`visibility`、`task_count` 和 `files`。`task_count` 是 `ACCEPTED` 题数。`submission_kind` 默认为 `answer`，`artifact` 题包会在同步结果里标为待接入。
+- 根 `manifest.json` 使用 `schema_version: dataset_directory/v1`，声明 `track`、`version`、`source_revision`、`visibility`、`task_count` 和 `files`。`task_count` 是 `ACCEPTED` 题数。`submission_kind` 可为 `answer` 或 `artifact`，默认使用 `answer`。
 - `files` 每项包含相对路径 `path`、字节数 `size` 和 SHA-256 `sha256`，至少列出 `public/evalset.jsonl`、`public/instruction.md`、`public/examples/` 中的示例和 `private/grading.jsonl`。
-- `public/evalset.jsonl` 使用现有题目字段。`private/grading.jsonl` 每行含 `id`、`golden`、`rules`，两份 JSONL 按 `id` 一一对应。导入后，公开下载继续提供 `evalset.jsonl`；说明和示例在目录同步时校验摘要，完整题包下载仍待接入。
+- `public/evalset.jsonl` 使用现有题目字段。答卷题的 `private/grading.jsonl` 每行含 `id`、`golden` 和 `rules`。产物题用相同的题目 ID 引用私有参考 JSON 和公开的交付路径。
 - 对外发布第三方题集时，可在根清单填写 `attribution`，包含 `credit`、`source_url`、`license`、`license_url` 和 `changes`。详情页和 CLI 下载清单会保留这些信息。
 
 ### GPQA Diamond 题包示例
@@ -162,15 +163,15 @@ datasets/<题包目录名>/
 
 - `public/instruction.md` 连接作答说明、输入、交付约定和合成示例。任务级的 `submission.json` 记录输出路径、类型、Schema 和文件大小上限。
 - `public/evalset.jsonl` 记录题目 ID、题干、难度、题型和输出 Schema。`public/tasks/` 提供输入和环境描述，`public/examples/reconciliation.json` 只展示结构。
-- `private/grading.jsonl` 按相同题目 ID 绑定独立 Verifier 和参考实现。判分器核对实际产物，通过记 1，失败记 0。
+- `private/grading.jsonl` 按相同题目 ID 绑定评分。它的 `expected` 指向清单中的 `private/tasks/stock-ledger-replay/expected.json`。服务端读取冻结的参考 JSON 判分，通过记 1，失败记 0。私有实现和测试脚本可用于离线验收。
 
-给 Harness 分发时，使用本地生成的 `datasets/terminal2.0-public.zip`。ZIP 包含公开文件与只引用公开文件的清单。评测者保管完整题包，可用独立 Verifier 验收产物。当前管理后台同步只接受答卷式题包，Terminal-v2 的产物上传和榜单接入仍待实现。
+同步后，CLI 下载得到 `task.zip` 和冻结清单。ZIP 包含公开文件与只引用公开文件的清单。参评者使用 `full` Profile 创建外部计划并提交单个产物文件，同租户管理员审核后成绩进入该版本的公开榜单。 [CLI 提交说明](cli.md#提交-terminal-v2-产物)
 
 ## 6. 现有数据怎么补
 
-`demo950@demo950` 的 CLI 下载目录已有 `manifest.json` 和 `evalset.jsonl`。题目标注单选或多选，下载内容里没有独立作答说明或 `output_schema`，现有答卷约定在公共提交指南。可先在同一下载页面加可单独获取的说明和单选、多选示例，解释已经支持的流程。现行 CLI 下载对题集清单只接受 `evalset.jsonl`，原冻结版本继续使用这个清单。日后如果强制改变答案表示，再另发新版本。
+`demo950@demo950` 的 CLI 下载目录已有 `manifest.json` 和 `evalset.jsonl`。题目标注单选或多选，作答约定在公共提交指南。可补独立说明及单选、多选示例。日后如果强制改变答案表示，再另发新版本。
 
-`terminal-v2` 试点已整理为单题、单文件题包。下一步接入最终产物的上传和服务端验收。
+`terminal-v2` 试点以单题、单文件接入了下载、外部提交、服务端判分和版本榜单。
 
 ## 7. 待讨论的取舍
 

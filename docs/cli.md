@@ -70,6 +70,20 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli bundle results.jsonl --plan plan.
 
 每行绑定 `task_id`、`repeat_index` 和 `execution_attempt`。每个步骤记录 ISO 8601 起止时间、状态及 `inputs`、`outputs`。未观测的值填 `null`。CLI 校验 Trial 关联和步骤时间，并将 Trace 文件摘要写入清单。
 
+## 提交 Terminal-v2 产物
+
+管理员同步 `terminal-v2@pilot-1` 后，配置站点和具备 `eval:run`、`submission:write`、`eval:read` 的令牌。用实际 Model 和 Harness 填写 AgentConfig。下载并解压题包，跟随 `public/instruction.md` 生成 `reconciliation.json`。
+
+```sh
+uvx --from "WHEEL_URL" python -m bench_cli.cli download -d terminal-v2@pilot-1 --dir ./terminal-pack
+uvx --from "WHEEL_URL" python -m bench_cli.cli eval -d terminal-v2@pilot-1 -p full -c agent.yaml --plan-file ./terminal-plan.json
+uvx --from "WHEEL_URL" python -m bench_cli.cli bundle ./output/reconciliation.json --plan ./terminal-plan.json --out-dir ./terminal-bundle
+uvx --from "WHEEL_URL" python -m bench_cli.cli eval --bundle ./terminal-bundle --execute
+uvx --from "WHEEL_URL" python -m bench_cli.cli leaderboard --dataset terminal-v2@pilot-1 --profile full --top 10
+```
+
+CLI 将原始产物和摘要一起提交，服务端按冻结的参考 JSON 判分。管理员可在「待审核」下载 ZIP 查验。审核通过后，公开成绩可在「评测集与示例」选中该版本并点「查看该版本榜单」，或用 CLI 查阅。
+
 ## 评分和审核
 
 ```sh

@@ -11,6 +11,11 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)", re.IGNORECASE)
 QUERY_FIELDS = frozenset({"id", "question", "format", "options", "difficulty", "question_type", "output_schema"})
 BUNDLE_CONTEXT_FIELDS = ("dataset", "profile", "agent_config_id")
+ARTIFACT_PATH = "output/reconciliation.json"
+ARTIFACT_MAX_BYTES = 65_536
+ARTIFACT_PACKAGE = "task.zip"
+ARTIFACT_PACKAGE_MAX_BYTES = 2 * 1024 * 1024
+ARTIFACT_VERIFIER = "artifact-json/1"
 
 
 class ManifestError(ValueError):

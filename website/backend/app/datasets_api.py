@@ -116,10 +116,23 @@ def get_dataset(dataset_id: str, db=Depends(get_db), principal=Depends(authentic
 @router.get("/datasets/{dataset_id}/manifest")
 def dataset_manifest(dataset_id: str, request: Request, response: Response,
                      db=Depends(get_db), principal=Depends(authenticate)):
-    manifest, _ = datasets.query_download(db, principal, dataset_id)
+    info, _ = datasets.dataset_record(db, dataset_id, principal)
+    package = info.get("submission_kind") == "artifact"
+    manifest, _ = datasets.query_download(db, principal, dataset_id, package=package)
     response.headers["Cache-Control"] = "no-store"
-    url = str(request.url_for("download_evalset", dataset_id=dataset_id))
-    return {"manifest": manifest, "manifest_digest": manifest["manifest_digest"], "download_urls": {datasets.FILE: url}}
+    url = str(request.url_for("download_task_package" if package else "download_evalset", dataset_id=dataset_id))
+    return {"manifest": manifest, "manifest_digest": manifest["manifest_digest"],
+            "download_urls": {manifest["files"][0]["path"]: url}}
+
+
+@router.get("/datasets/{dataset_id}/files/task.zip", name="download_task_package", response_class=Response,
+            responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}})
+def download_task_package(dataset_id: str, db=Depends(get_db), principal=Depends(authenticate)):
+    manifest, raw = datasets.query_download(db, principal, dataset_id, package=True)
+    return Response(raw, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="task.zip"', "Cache-Control": "no-store",
+        "ETag": f'"{manifest["files"][0]["sha256"]}"',
+    })
 
 
 @router.get("/datasets/{dataset_id}/files/evalset.jsonl", name="download_evalset")

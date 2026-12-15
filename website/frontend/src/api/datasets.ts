@@ -8,6 +8,7 @@ export interface DatasetVersionSummary {
   visibility: "public" | "hidden";
   task_count: number;
   attribution?: DatasetOverview["dataset"]["attribution"];
+  submission_kind?: "artifact";
 }
 
 async function get<T>(path: string): Promise<T> {

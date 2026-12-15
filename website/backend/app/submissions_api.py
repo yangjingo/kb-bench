@@ -18,7 +18,7 @@ from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (
     MAX_MANAGED_BUNDLE, BundleReference, _bundle_rows, _frozen_bank, _identifier, comparison_conditions,
-    attempt_observations, latest_assessment, load_artifact, require_online_plan, summarize_resources,
+    attempt_observations, latest_assessment, load_artifact, require_active_plan, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import SCORING_JOBS, enqueue, enqueue_publication, record_event, scoring_job_for, submission_scoring_status
@@ -157,6 +157,8 @@ def list_submissions(status: str = "pending", cursor: str = "", limit: int = Que
     items = [{**_view(db, row), "dataset": snapshot["dataset"], "visibility": snapshot.get("visibility", "public"),
               "model": snapshot["agent_config"]["model"]["name"],
               "harness": snapshot["agent_config"]["harness"]["name"],
+              "verifier_version": snapshot.get("verifier_version"),
+              "submission_kind": snapshot.get("submission_kind", "answer"),
               "artifact_available": can_download and artifact_id is not None
               and snapshot.get("visibility", "public") == "public"}
              for row, snapshot, artifact_id in db.execute(statement.order_by(EvaluationSubmission.id))
@@ -205,7 +207,7 @@ def assessments(submission_id: str, response: Response, assessment_set_id: str =
     snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
     if show_answers:
         require(principal, "answers:read")
-        if snapshot.get("visibility") != "public":
+        if snapshot.get("visibility") != "public" or snapshot.get("submission_kind") == "artifact":
             fail(404, "ANSWERS_NOT_AVAILABLE", "该提交没有可公开核对的标准答案")
         if submission_scoring_status(db, row) != "scored" or not assessment_set_id:
             fail(409, "ASSESSMENT_NOT_READY", "评分完成后才可查询指定评分版本的错题答案")
@@ -292,7 +294,7 @@ def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
         record_event(db, row.id, "review", next_revision, assessment_set_id=assessment.id,
                      review_revision=next_revision, decision=body.decision, reviewer_digest=digest(principal.identity))
     if (body.decision == "verify" and row.evaluation_id is None and row.trust_level == "server_verified"
-            and snapshot["visibility"] == "public"):
+            and snapshot["visibility"] == "public" and snapshot.get("submission_kind") != "artifact"):
         enqueue_publication(db, "client_trace", row.id, assessment.id, revision=next_revision)
     projected = db.get(Submission, row.id)
     if projected:
@@ -311,8 +313,8 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
     limits = lock_admission(db)
     row = _submission(db, submission_id, principal)
     snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
-    require_online_plan(snapshot)
-    if body.verifier_version != snapshot["judge"]["version"]:
+    require_active_plan(snapshot)
+    if body.verifier_version != snapshot["verifier_version"]:
         fail(422, "VERIFIER_NOT_APPROVED", "该 Verifier 版本未注册")
     request_key = f"{principal.identity}:rescore:{row.id}:{idempotency_key}" if idempotency_key else None
     job_key = _identifier("rescore", request_key)

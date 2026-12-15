@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer
 from sqlalchemy.orm.exc import StaleDataError
 
-from src.kb_core.bundle import QUERY_FIELDS, manifest_digest
+from src.kb_core.bundle import ARTIFACT_PACKAGE, QUERY_FIELDS, manifest_digest
 from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import canonical_json, digest
 from src.kb_core.verifier import RULE_NAMES, validate_reference
@@ -40,12 +40,14 @@ def bytes_digest(payload):
 
 
 def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_digest=None, knowledge_snapshot=None,
-              profile_config_digest=None, attribution=None):
+              profile_config_digest=None, attribution=None, artifact=False):
     manifest = {
         "schema_version": "dataset_manifest/v2", "track": track, "version": version,
         "source_revision": source_revision, "visibility": visibility, "task_count": tasks,
-        "files": [{"path": FILE, "size": len(raw), "sha256": bytes_digest(raw)}],
+        "files": [{"path": ARTIFACT_PACKAGE if artifact else FILE, "size": len(raw), "sha256": bytes_digest(raw)}],
     }
+    if artifact:
+        manifest["submission_kind"] = "artifact"
     if rules_digest:
         manifest["scoring_rules_digest"] = rules_digest
     if knowledge_snapshot:
@@ -92,6 +94,9 @@ def _metadata(row):
                       scoring_rules_digest=row.profile_config["scoring_rules_digest"])
     public["profiles"] = _dataset_profiles(row.status, row.visibility, public.get("task_count"),
                                           has_regression=bool(row.profile_config.get("regression_tasks")))
+    if row.manifest and row.manifest.get("submission_kind") == "artifact":
+        public["submission_kind"] = "artifact"
+        public["profiles"] = [{"profile": "full", "modes": ["external"]}] if row.status == "frozen" else []
     return public
 
 
@@ -232,17 +237,26 @@ def _demo_query_file():
     return _query_file(demo_bank()[2].values())
 
 
-def query_download(db, principal, dataset_id):
+def query_download(db, principal, dataset_id, *, package=False):
     info, row = dataset_record(db, dataset_id, principal)
     if info["visibility"] != "public" or info["status"] == "draft":
         fail(404, "DOWNLOAD_NOT_FOUND", "此评测集没有可下载文件")
     frozen_manifest = row.manifest if row else demo_bank()[0]
-    raw = _query_file(public_tasks(db, dataset_id)) if row else _demo_query_file()
+    if package:
+        if info.get("submission_kind") != "artifact":
+            fail(404, "DOWNLOAD_NOT_FOUND", "此评测集没有产物题包")
+        raw = row.payload
+        if not raw or bytes_digest(raw) != frozen_manifest["files"][0]["sha256"]:
+            fail(503, "DATASET_ARTIFACT_MISMATCH", "产物题包与冻结摘要不符")
+        path = ARTIFACT_PACKAGE
+    else:
+        raw = _query_file(public_tasks(db, dataset_id)) if row else _demo_query_file()
+        path = FILE
     manifest = {
         **frozen_manifest,
         "dataset_digest": info["dataset_digest"],
-        "projection": "query_only",
-        "files": [{"path": FILE, "size": len(raw), "sha256": bytes_digest(raw)}],
+        "projection": "public_package" if package else "query_only",
+        "files": [{"path": path, "size": len(raw), "sha256": bytes_digest(raw)}],
     }
     manifest.pop("manifest_digest")
     manifest["manifest_digest"] = manifest_digest(manifest)
@@ -407,7 +421,7 @@ def _overlap(tasks, public):
     return False
 
 
-def publish_dataset(db, principal, dataset_id, *, commit=True):
+def publish_dataset(db, principal, dataset_id, *, commit=True, public_package=None):
     dataset = _editable(db, dataset_id, principal)
     if dataset.status == "frozen":
         return _metadata(dataset)
@@ -441,12 +455,13 @@ def publish_dataset(db, principal, dataset_id, *, commit=True):
             audit(db, principal, dataset_id, "dataset.overlap_detected")
             _commit(db, commit=commit)
             fail(409, "DATASET_OVERLAP", "隐藏题与已公开题目存在重叠")
-    raw = b"".join(canonical_json({**task, "golden": golden, "rules": rules}) + b"\n"
-                   for task, golden, rules in bank.values())
+    raw = public_package if public_package is not None else b"".join(
+        canonical_json({**task, "golden": golden, "rules": rules}) + b"\n" for task, golden, rules in bank.values()
+    )
     manifest = _manifest(dataset.track, dataset.version, dataset.source_revision, dataset.visibility, len(bank), raw,
                          rules_digest=scoring_rules_digest(bank), knowledge_snapshot=knowledge_snapshot,
                          profile_config_digest=digest(dataset.profile_config),
-                         attribution=dataset.profile_config.get("attribution"))
+                         attribution=dataset.profile_config.get("attribution"), artifact=public_package is not None)
     dataset.status, dataset.manifest, dataset.payload = "frozen", manifest, raw
     audit(db, principal, dataset_id, "dataset.published", manifest_digest=manifest["manifest_digest"])
     _commit(db, commit=commit)

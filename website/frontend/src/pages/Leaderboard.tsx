@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import DatasetLeaderboard from "../components/DatasetLeaderboard";
 import { api, fmtPct } from "../api/client";
 import EvaluationReport from "../components/EvaluationReport";
 import PublicDataStatus from "../components/PublicDataStatus";
@@ -64,6 +65,12 @@ function TypeBadge({ e }: { e: LeaderboardEntry }) {
 }
 
 export default function Leaderboard() {
+  const [search] = useSearchParams();
+  const dataset = search.get("dataset");
+  return dataset ? <DatasetLeaderboard key={dataset} dataset={dataset} /> : <OverallLeaderboard />;
+}
+
+function OverallLeaderboard() {
   const { data: lb, failed, refresh } = usePublicData(api.leaderboard);
   const [search] = useSearchParams();
   const { hash } = useLocation();

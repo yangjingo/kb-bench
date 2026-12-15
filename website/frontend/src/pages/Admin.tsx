@@ -312,8 +312,8 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
     setBusy(item.submission_id);
     setNotice("");
     try {
-      await adminApi.retryJudge(item.submission_id);
-      setNotice("已重新提交整份答卷评分");
+      await adminApi.retryJudge(item.submission_id, item.verifier_version);
+      setNotice("已提交重新评分");
       setRefresh((current) => current + 1);
     } catch (error) {
       onError(error);
@@ -394,7 +394,8 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
             <p className="admin-muted">{item.dataset} · <code>{item.submission_id}</code></p>
             {(judgeFailed || judgeRetrying) && <p className={judgeFailed ? "admin-error" : "admin-muted"}
               role={judgeFailed ? "alert" : "status"}>
-              {judgeFailed ? "在线判分失败，需人工核对。" : "在线判分失败，等待自动重试。"}
+              {item.submission_kind === "artifact" ? "产物判分失败，需人工核对。"
+                : judgeFailed ? "在线判分失败，需人工核对。" : "在线判分失败，等待自动重试。"}
               {item.judge_error && <> {judgeErrors[item.judge_error] ?? "错误码"} <code>{item.judge_error}</code></>}
               {item.task_id && <> · 题目 {item.task_id}{item.repeat_index != null && <> · 第 {item.repeat_index} 次</>}</>}
             </p>}

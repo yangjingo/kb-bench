@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
-from src.kb_core.bundle import QUERY_FIELDS
+from src.kb_core.bundle import ARTIFACT_MAX_BYTES, ARTIFACT_PATH, ARTIFACT_VERIFIER, QUERY_FIELDS
 from src.harness.subprocess_runner import binding_for
 from src.kb_core.identity import agent_identity, digest, public_config
 from src.kb_core.llm_judge import JUDGE_VERSION, JudgeUnavailable
@@ -30,7 +30,7 @@ from .models import (
 )
 from .evaluation_service import (
     HASH, MAX_UPLOAD, BundleReference, _bundle_rows, _identifier, _owned_plan, _uploaded_archive, archive_submission,
-    comparison_differences, latest_assessment, require_online_plan, run_submission,
+    comparison_differences, latest_assessment, require_active_plan, run_submission,
 )
 from .submission_quota import consume_submission_slot
 from .verify_lm import active_config
@@ -169,7 +169,7 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         if previous.snapshot.get("visibility") == "hidden":
             require(principal, "dataset:read")
             require(principal, "certified:run")
-        require_online_plan(previous.snapshot)
+        require_active_plan(previous.snapshot)
         if previous.request_digest != fingerprint:
             _fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定不同计划")
         response.status_code = 201
@@ -179,6 +179,10 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         _fail(409, "DATASET_NOT_FROZEN", "新计划需要可用的冻结版本")
     if info["visibility"] != "public":
         _fail(403, "JUDGE_VISIBILITY_DENIED", "在线裁判仅支持公开题集")
+    artifact = info.get("submission_kind") == "artifact"
+    if artifact and (body.execution_mode != "external" or body.profile != "full" or body.repeat_count not in (None, 1)
+                     or body.seed is not None or body.filters):
+        _fail(422, "ARTIFACT_PLAN_REQUIRED", "产物题只接受 full Profile 的一次外部提交")
     if body.profile == "certified":
         _fail(422, "INVALID_CERTIFIED_PLAN", "certified 只适用于受控执行的隐藏集")
     if set(body.filters) - {"difficulty", "question_type", "domain"} or body.filters and body.profile != "capability":
@@ -217,17 +221,20 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     attempt_limit = 2 if body.execution_mode == "managed" else 1
     pricing = plan_pricing(config["model"])
     estimate, estimate_reason = estimated_cost(pricing, token_limit, expected, attempt_limit)
-    try:
-        binding = active_config(db).binding()
-    except JudgeUnavailable:
-        _fail(503, "JUDGE_NOT_CONFIGURED", "请检查在线裁判模型与网关配置")
+    if artifact:
+        binding = {"version": ARTIFACT_VERIFIER, "path": ARTIFACT_PATH, "max_bytes": ARTIFACT_MAX_BYTES}
+    else:
+        try:
+            binding = active_config(db).binding()
+        except JudgeUnavailable:
+            _fail(503, "JUDGE_NOT_CONFIGURED", "请检查在线裁判模型与网关配置")
     snapshot = {
-        "judge": binding,
         "dataset": body.dataset, "dataset_digest": info["dataset_digest"], "profile": body.profile,
         "profile_version": PROFILE_VERSION, "visibility": info["visibility"], "execution_mode": body.execution_mode,
         "agent_config_id": config_id, "agent_config": config, "expected_trials": expected,
         "expected_tasks": len(scope), "filters": body.filters, "repeat_count": repeats, "repeat_seeds": seeds,
-        "timeout_s": timeout, "task_list_digest": digest(scope), "verifier_version": JUDGE_VERSION,
+        "timeout_s": timeout, "task_list_digest": digest(scope),
+        "verifier_version": ARTIFACT_VERIFIER if artifact else JUDGE_VERSION,
         "verifier_digest": digest(binding), "scoring_rules_digest": info.get("scoring_rules_digest"),
         "budget": {"concurrency": 1, "attempt_limit": attempt_limit, "timeout_s": timeout,
                    "estimated_cost": estimate, "estimate_reason": estimate_reason},
@@ -238,6 +245,10 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         "expires_at": (datetime.now(timezone.utc) + PLAN_TTL).isoformat(),
         "task_coverage": scope, "tenant": principal.tenant, "actor": principal.actor,
     }
+    if artifact:
+        snapshot.update(submission_kind="artifact", artifact=binding)
+    else:
+        snapshot["judge"] = binding
     if pricing:
         snapshot["pricing"] = pricing
     if token_limit is not None:

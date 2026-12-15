@@ -25,7 +25,7 @@ from src.kb_core.tracing import redact_spans, valid_window
 from .dataset_service import accepted_task, public_tasks
 from .db import SessionLocal, engine
 from .evaluation_service import (
-    MAX_MANAGED_BUNDLE, _identifier, archive_submission, expected_trials, score_submission, scoring_inputs,
+    MAX_MANAGED_BUNDLE, _identifier, archive_submission, artifact_decision, expected_trials, score_submission, scoring_inputs,
 )
 from .evaluation_knowledge import managed_retriever
 from .evaluation_queue import (
@@ -309,6 +309,16 @@ def _score(session_factory, job):
         except HTTPException as error:
             # Invalid or unreadable sealed inputs need operator intervention, not unlimited lease reclaims.
             return _pause_judge(db, job, error.detail["code"])
+        if snapshot.get("submission_kind") == "artifact":
+            operation = job.payload.get("operation", "score")
+            set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
+            decisions = {key: artifact_decision(row["artifact_bytes"], bank[key[0]][1]["answer"])
+                         for key, row in trials.items()}
+            score_submission(db, submission, set_id, decisions=decisions, inputs=(snapshot, bank, trials))
+            if not finish(db, job):
+                raise LeaseLost
+            db.commit()
+            return
         config = active_config(db)
         try:
             if (snapshot["visibility"] != "public" or "judge" not in snapshot

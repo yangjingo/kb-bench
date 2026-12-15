@@ -14,7 +14,11 @@ from zipfile import BadZipFile, ZipFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from src.kb_core.bundle import BUNDLE_CONTEXT_FIELDS, answer_content_digest, manifest_digest, manifest_files
+from src.kb_core.bundle import (
+    ARTIFACT_MAX_BYTES, ARTIFACT_PATH, ARTIFACT_VERIFIER, BUNDLE_CONTEXT_FIELDS,
+    answer_content_digest, json_bytes, manifest_digest, manifest_files,
+)
+from src.kb_core.identity import digest
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records
 from src.kb_core.verifier import evidence_metrics
 
@@ -75,8 +79,11 @@ def latest_assessment(db, submission):
                      .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1))
 
 
-def require_online_plan(snapshot):
-    if "judge" not in snapshot or snapshot["visibility"] != "public":
+def require_active_plan(snapshot):
+    artifact = snapshot.get("artifact")
+    valid_artifact = artifact == {"version": ARTIFACT_VERIFIER, "path": ARTIFACT_PATH, "max_bytes": ARTIFACT_MAX_BYTES}
+    if (not ("judge" in snapshot or valid_artifact and digest(artifact) == snapshot["verifier_digest"])
+            or snapshot["visibility"] != "public"):
         _fail(409, "PLAN_RETIRED", "旧计划仅供查询，请使用新的幂等键创建公开评测计划")
 
 
@@ -88,7 +95,7 @@ def _owned_plan(db, plan_id, principal, *, active=False, write=False):
     if snapshot.get("visibility") == "hidden" and not principal.has("dataset:read"):
         _fail(404, "PLAN_NOT_FOUND", "未找到评测计划")
     if active:
-        require_online_plan(snapshot)
+        require_active_plan(snapshot)
     expiry = snapshot.get("expires_at")
     if active and expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
         _fail(409, "PLAN_EXPIRED", "评测计划已过期")
@@ -110,10 +117,14 @@ def _verified_files(archive: bytes, reference: BundleReference, snapshot, *, lim
             _fail(409, "MANIFEST_MISMATCH", "证据束与计划或上传摘要不符")
         entries = manifest_files(manifest)
         paths = {item["path"] for item in entries}
-        if paths != names - {"manifest.json"} or any(
-            not path.startswith("traces/") or not path.endswith((".json", ".jsonl")) for path in paths - FILE_NAMES
-        ):
+        artifact = snapshot.get("submission_kind") == "artifact"
+        if artifact and paths != FILE_NAMES | {ARTIFACT_PATH}:
+            _fail(422, "INVALID_ARTIFACT_BUNDLE", "产物证据束需包含计划信息和唯一的 reconciliation.json")
+        if paths != names - {"manifest.json"} or not artifact and any(
+                not path.startswith("traces/") or not path.endswith((".json", ".jsonl")) for path in paths - FILE_NAMES):
             _fail(422, "INVALID_BUNDLE", "额外文件必须放在 traces 下并列入 manifest")
+        if artifact and not 0 < bundle.getinfo(ARTIFACT_PATH).file_size <= ARTIFACT_MAX_BYTES:
+            _fail(422, "INVALID_ARTIFACT_SIZE", "产物文件应在 1 到 65536 字节之间")
         for item in entries:
             payload = bundle.read(item["path"])
             if len(payload) != item["size"] or _digest(payload) != item["sha256"]:
@@ -122,7 +133,9 @@ def _verified_files(archive: bytes, reference: BundleReference, snapshot, *, lim
         if config["plan_id"] != reference.plan_id or config["agent_config"] != snapshot["agent_config"]:
             _fail(409, "CONFIG_MISMATCH", "证据束的 AgentConfig 与冻结计划不符")
         trace_data = bundle.read(CLIENT_TRACE_PATH) if CLIENT_TRACE_PATH in paths else None
-        return manifest, [json.loads(line) for line in bundle.read("results.jsonl").splitlines() if line.strip()], trace_data
+        artifact_data = bundle.read(ARTIFACT_PATH) if artifact else None
+        rows = [json.loads(line) for line in bundle.read("results.jsonl").splitlines() if line.strip()]
+        return manifest, rows, trace_data, artifact_data
 
 
 def archive_submission(db, submission, archive, manifest):
@@ -188,7 +201,7 @@ class _VerifierAccess:
 def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
     expected = set(expected_trials(snapshot))
     try:
-        manifest, rows, trace_data = _verified_files(archive, reference, snapshot, limit=limit)
+        manifest, rows, trace_data, artifact_data = _verified_files(archive, reference, snapshot, limit=limit)
         trials = {}
         for row in rows:
             trial = (row["task_id"], row["repeat_index"])
@@ -202,6 +215,14 @@ def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
             trials[trial] = row
         if "content_digest" in manifest and manifest["content_digest"] != answer_content_digest(rows):
             _fail(409, "CONTENT_DIGEST_MISMATCH", "答卷内容摘要与证据清单不符")
+        if artifact_data is not None:
+            if len(trials) != 1 or set(trials) != expected:
+                _fail(422, "INVALID_ARTIFACT_BUNDLE", "产物必须绑定计划中的唯一 Trial")
+            row = next(iter(trials.values()))
+            expected_output = {"answer": {"path": ARTIFACT_PATH, "sha256": _digest(artifact_data)}}
+            if row["status"] != "completed" or row["output"] != expected_output:
+                _fail(422, "ARTIFACT_REFERENCE_MISMATCH", "产物引用与封存文件不符")
+            row["artifact_bytes"] = artifact_data
         if trace_data is not None:
             if snapshot["visibility"] != "public" or snapshot["execution_mode"] not in {"local", "external"}:
                 _fail(422, "INVALID_TRACE", "客户端 Trace 只适用于公开的本地或外部评测")
@@ -212,6 +233,23 @@ def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
     except (BadZipFile, KeyError, TypeError, ValueError, AttributeError, RuntimeError, RecursionError):
         _fail(422, "INVALID_BUNDLE", "证据束内容或作答格式无法读取")
     return manifest, trials
+
+
+def artifact_decision(payload, expected):
+    def unique_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return result
+
+    try:
+        value = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_fields)
+        if not isinstance(value, dict):
+            raise ValueError("expected a JSON object")
+        matches = json_bytes(value, sort_keys=True) == json_bytes(expected, sort_keys=True)
+    except (ValueError, RecursionError, UnicodeError):
+        return {"pass": False, "reason_code": "INVALID_ARTIFACT_JSON"}
+    return {"pass": matches, "reason_code": "MATCH" if matches else "ARTIFACT_MISMATCH"}
 
 
 def score_trials(snapshot, bank, trials, *, decisions, managed_retrieval=False):
@@ -315,7 +353,8 @@ def score_submission(db, submission, set_id, *, decisions, inputs):
         submission.source == "managed" and bool(submission.evaluation_id) and artifact is not None
     ))
     summary = score_summary(outcomes, len(trial_rows))
-    summary["judge"] = snapshot["judge"]
+    if "judge" in snapshot:
+        summary["judge"] = snapshot["judge"]
     if submission.evaluation_id is None:
         summary["total_duration_ms"] = bundle_duration_ms(trial_rows.values(), summary["total"])
     store_assessments(db, submission.id, set_id, snapshot, outcomes, summary)

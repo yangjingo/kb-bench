@@ -188,6 +188,11 @@ export default function Evalsets() {
                   </nav>
                 </div>
               </div>
+              {selected && candidates?.some((item) => item.dataset_id === selected && item.submission_kind === "artifact") && (
+                <Link className="board-report-link" to={`/leaderboard?dataset=${encodeURIComponent(selected)}`}>
+                  查看该版本榜单
+                </Link>
+              )}
             </div>
           )}
           {catalog && selected && <DatasetDetails key={selected} id={selected} />}

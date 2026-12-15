@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 from .transport import CliError, json_bytes, open_http
 
@@ -77,9 +77,12 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
     if (not isinstance(plan_id, str) or not plan_id or not isinstance(digest, str)
             or not SHA256.fullmatch(digest) or not isinstance(config, dict)):
         raise CliError(2, "INVALID_PLAN", "计划文件缺少 plan_id、dataset_digest 或 agent_config")
+    artifact = plan.get("submission_kind") == "artifact"
     if not results.is_file():
-        raise CliError(4, "RESULTS_NOT_FOUND", "请提供可读取的逐题结果 JSONL 文件",
+        raise CliError(4, "RESULTS_NOT_FOUND", "请提供可读取的产物文件" if artifact else "请提供可读取的逐题结果 JSONL 文件",
                        details={"file": str(results)})
+    if artifact and trace_path is not None:
+        raise CliError(2, "INVALID_ARGUMENT", "单题产物证据束只接受交付文件")
     if destination.exists() or destination.is_symlink():
         raise CliError(5, "DESTINATION_EXISTS", "证据目录已存在", details={"path": str(destination)})
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -87,8 +90,28 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
         staged = Path(directory) / "bundle"
         staged.mkdir()
         (staged / "config.json").write_bytes(json_bytes({"plan_id": plan_id, "agent_config": config}))
-        copyfile(results, staged / "results.jsonl")
         files = ["config.json", "results.jsonl"]
+        if artifact:
+            artifact_path = bundle_protocol.ARTIFACT_PATH
+            tasks = plan.get("tasks")
+            if (not isinstance(tasks, list) or len(tasks) != 1 or not isinstance(tasks[0], dict)
+                    or not isinstance(tasks[0].get("id"), str) or plan.get("expected_trials") != 1
+                    or plan.get("artifact") != {"version": bundle_protocol.ARTIFACT_VERIFIER, "path": artifact_path,
+                                                "max_bytes": bundle_protocol.ARTIFACT_MAX_BYTES}):
+                raise CliError(2, "INVALID_PLAN", "需要受支持的单题产物计划")
+            with results.open("rb") as source:
+                raw = source.read(bundle_protocol.ARTIFACT_MAX_BYTES + 1)
+            if not 0 < len(raw) <= bundle_protocol.ARTIFACT_MAX_BYTES:
+                raise CliError(2, "INVALID_ARTIFACT_SIZE", "产物文件应在 1 到 65536 字节之间")
+            output = staged / artifact_path
+            output.parent.mkdir()
+            output.write_bytes(raw)
+            files.append(artifact_path)
+            row = {"task_id": tasks[0]["id"], "repeat_index": 1, "execution_attempt": 1, "status": "completed",
+                   "output": {"answer": {"path": artifact_path, "sha256": hashlib.sha256(raw).hexdigest()}}}
+            (staged / "results.jsonl").write_bytes(json_bytes(row) + b"\n")
+        else:
+            copyfile(results, staged / "results.jsonl")
         write_bundle_manifest(staged, plan_id, digest, files, plan=plan)
         if trace_path is not None:
             # Validate Trial rows before using their attempt identities.
@@ -307,6 +330,32 @@ def _copy_checked(source, target, entry):
         raise CliError(5, "FILE_DIGEST_MISMATCH", f"文件大小或摘要不符：{entry['path']}")
 
 
+def _validate_public_package(path):
+    try:
+        with ZipFile(path) as bundle:
+            members = bundle.infolist()
+            names = {member.filename for member in members}
+            if (len(names) != len(members) or len(names) > 256
+                    or sum(member.file_size for member in members) > bundle_protocol.ARTIFACT_PACKAGE_MAX_BYTES + 65536):
+                raise ValueError
+            manifest = json.loads(bundle.read("manifest.json"))
+            if not isinstance(manifest, dict) or manifest.get("submission_kind") != "artifact":
+                raise ValueError
+            entries = manifest_files(manifest)
+            if names != {"manifest.json", *(entry["path"] for entry in entries)}:
+                raise ValueError
+            for entry in entries:
+                name = entry["path"]
+                if not name.startswith("public/"):
+                    raise ValueError
+                with bundle.open(name) as source:
+                    data = source.read(entry["size"] + 1)
+                if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                    raise ValueError
+    except (BadZipFile, KeyError, TypeError, ValueError, RuntimeError, OSError, OverflowError):
+        raise CliError(5, "INVALID_PUBLIC_PACKAGE", "公开产物题包的文件范围或摘要不符") from None
+
+
 def download_dataset(response, destination, *, dry_run=False):
     manifest = response.get("manifest", response)
     if not isinstance(manifest, dict):
@@ -315,7 +364,9 @@ def download_dataset(response, destination, *, dry_run=False):
     digest = manifest_digest(manifest)
     if response.get("manifest_digest", digest) != digest:
         raise CliError(5, "MANIFEST_DIGEST_MISMATCH", "下载 manifest 与服务端摘要不符")
-    if [entry["path"] for entry in files] != ["evalset.jsonl"]:
+    package = manifest.get("projection") == "public_package" and manifest.get("submission_kind") == "artifact"
+    expected_path = bundle_protocol.ARTIFACT_PACKAGE if package else "evalset.jsonl"
+    if [entry["path"] for entry in files] != [expected_path]:
         raise CliError(5, "DATASET_NOT_QUERY_ONLY", "评测集下载只允许包含作答输入文件 evalset.jsonl")
     report = {"path": str(destination), "manifest_digest": digest, "files": len(files), "dry_run": dry_run}
     if "dataset_digest" in manifest:
@@ -337,17 +388,20 @@ def download_dataset(response, destination, *, dry_run=False):
             file.parent.mkdir(parents=True, exist_ok=True)
             with open_http(urls[name]) as source, file.open("wb") as target:
                 _copy_checked(source, target, entry)
-        with (staged / "evalset.jsonl").open("rb") as records:
-            for line_number, line in enumerate(records, 1):
-                if not line.strip():
-                    continue
-                try:
-                    task = json.loads(line)
-                except ValueError:
-                    task = None
-                if not isinstance(task, dict) or not task.keys() <= QUERY_FIELDS:
-                    raise CliError(5, "DATASET_NOT_QUERY_ONLY", "评测集下载包含非作答输入字段，已拒绝保存",
-                                   details={"file": "evalset.jsonl", "line": line_number})
+        if package:
+            _validate_public_package(staged / expected_path)
+        else:
+            with (staged / "evalset.jsonl").open("rb") as records:
+                for line_number, line in enumerate(records, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        task = json.loads(line)
+                    except ValueError:
+                        task = None
+                    if not isinstance(task, dict) or not task.keys() <= QUERY_FIELDS:
+                        raise CliError(5, "DATASET_NOT_QUERY_ONLY", "评测集下载包含非作答输入字段，已拒绝保存",
+                                       details={"file": "evalset.jsonl", "line": line_number})
         (staged / "manifest.json").write_bytes(json_bytes(manifest))
         staged.rename(destination)
     return report
