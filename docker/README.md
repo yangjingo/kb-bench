@@ -6,6 +6,12 @@
 
 本地已有 `kb-bench:v0.2.3` 时可以直接启动。若镜像以 tar 包交付，先用 `docker load -i <镜像文件>` 导入。
 
+当前部署使用增量镜像 `kb-bench:v0.2.3-rc1`（基于 v0.2.3 更新源码与前端，见第 3 节）。指定镜像启动：
+
+```bash
+KB_IMAGE=kb-bench:v0.2.3-rc1 docker compose up -d --wait
+```
+
 ```bash
 docker compose up -d --wait
 docker compose ps
@@ -52,9 +58,14 @@ KB_MLFLOW_PUBLIC_ORIGIN="${KB_MLFLOW_PUBLIC_ORIGIN:-http://192.0.2.10:8501}"
 
 判分行为、重试和 demo950 全量真实网关测试见 [公开题集在线判分](../docs/website.md#公开题集在线判分)。
 
-## 3. 从源码构建镜像
+## 3. 构建镜像
 
-镜像预装 Pi、OpenCode 和 Claude Code。
+镜像预装 Pi、OpenCode 和 Claude Code。提供两个构建入口：
+
+- `Dockerfile` / `Dockerfile.base`：从源码全量构建，重新安装 Python 和 npm 依赖，并构建前端与 CLI wheel。
+- `Dockerfile.rc1`：增量构建，复用已有运行时镜像（默认 `kb-bench:v0.2.3`）中的 `/opt/venv`、Python 与系统依赖，只替换应用源码、前端静态产物和启动脚本。依赖清单（`pyproject.toml`、`uv.lock`、`package*.json`）发生变化时应改用全量构建。
+
+### 3.1 全量构建
 
 直连构建。
 
@@ -83,6 +94,23 @@ docker build `
 ```
 
 内部 npm 仓库可通过 `--build-arg NPM_REGISTRY=<仓库地址>` 指定。构建同一标签的新镜像后，执行 `docker compose up -d --force-recreate --wait` 应用更新。镜像标签须与 `docker compose config --images` 的输出一致。
+
+### 3.2 增量构建 rc 镜像
+
+在依赖清单未变、仅应用代码或前端变更时，可基于已有镜像增量构建。先在仓库根目录准备前端产物和 CLI wheel：
+
+```bash
+uv build --wheel --out-dir website/frontend/public/downloads
+(cd website/frontend && npm ci && npm run build)
+```
+
+再在 `docker/` 目录构建。`BASE_IMAGE` 默认为 `kb-bench:v0.2.3`，可用 `--build-arg` 覆盖：
+
+```bash
+docker build -f Dockerfile.rc1 -t kb-bench:v0.2.3-rc1 ..
+```
+
+`.dockerignore` 已为增量构建重新纳入 `website/frontend/dist/`。构建后用 `KB_IMAGE=<新镜像> docker compose up -d --force-recreate --wait` 应用更新。
 
 ## 4. 常用运维
 
@@ -113,7 +141,7 @@ docker compose stop
 
 ## 5. 数据备份与迁移
 
-默认部署把 `docker/data/` 挂载到容器的 `/app/data`。
+默认部署把 `docker/data/` 挂载到容器的 `/app/data`。公开题集位于仓库根目录 `datasets/`，以只读方式挂载到容器 `/app/datasets`，迁移时需与 `data/` 一起准备。
 
 | 路径 | 用途 |
 | --- | --- |

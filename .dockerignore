@@ -8,6 +8,9 @@ pyrt/
 **/.pytest_cache/
 website/frontend/dist/
 website/frontend/public/downloads/
+# docker/Dockerfile.rc1 copies the prebuilt frontend assets into the image
+!website/frontend/dist/
+!website/frontend/dist/**
 website/frontend/test-results/
 website/backend/pytest-of-*/
 website/backend/kb.db*

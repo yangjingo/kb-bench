@@ -1,0 +1,34 @@
+# Incremental "rc" image: reuse an already-built runtime image (base OS,
+# /opt/python, /opt/venv, global npm packages) and only refresh application
+# source, the prebuilt frontend assets and deployment scripts.
+#
+# BASE_IMAGE defaults to the published v0.2.3 image; override with
+#   --build-arg BASE_IMAGE=<image:tag>
+#
+# Prerequisites, run in the repo root before building this file:
+#   1. Build the CLI wheel into the frontend public assets:
+#        uv build --wheel --out-dir website/frontend/public/downloads
+#   2. Build the frontend with its dependencies installed:
+#        (cd website/frontend && npm ci && npm run build)
+#   The repo .dockerignore re-includes website/frontend/dist for this context.
+#
+# Build:
+#   docker build -t kb-bench:v0.2.3-rc1 -f docker/Dockerfile.rc1 .
+#
+# For a full build from source instead, use docker/Dockerfile or
+# docker/Dockerfile.base.
+ARG BASE_IMAGE=kb-bench:v0.2.3
+FROM ${BASE_IMAGE}
+
+RUN rm -rf /app/src /app/website/backend/app /app/website/frontend/dist
+
+COPY src /app/src
+COPY website/backend/app /app/website/backend/app
+COPY website/backend/migrations /app/website/backend/migrations
+COPY website/backend/alembic.ini website/backend/seed.py /app/website/backend/
+COPY website/backend/seed_data /app/website/backend/seed_data
+COPY website/frontend/dist /app/website/frontend/dist
+COPY docker/start.sh /app/start.sh
+COPY docker/mlflow-nginx.conf /app/mlflow-nginx.conf
+
+WORKDIR /app/website/backend
