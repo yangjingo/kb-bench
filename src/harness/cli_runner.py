@@ -35,6 +35,8 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
     if env_overrides is not None:
         env.update(env_overrides)
         apply_env_defaults(harness, env)
+    if harness == "DSH":
+        env["VERIFY_LM_MODEL"] = model_id or env.get("VERIFY_LM_MODEL") or "deepseek-v4.1-flash"
     missing = required_env_status(harness, env)
     if missing:
         for name, spec in missing.items():

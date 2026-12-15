@@ -25,7 +25,7 @@ from .services import harness_client as hc
 from .services import llm
 from .services import mlflow_service as mf
 from .submission_quota import consume_submission_slot
-from .verify_lm import online_config
+from .verify_lm import active_config, online_config
 
 router = APIRouter(prefix="/api/v1")
 
@@ -244,31 +244,31 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
 
 @router.post("/playground/chat")
 def playground_chat(body: schemas.ChatIn, db: Session = Depends(get_db)):
-    """Chatbot 式流式对话：题库选题=证据直供；自由输入=通用知识模式。"""
-    question_text = ""
-    evidence_text = ""
-    ref = ""
+    """体验场使用当前裁判模型与已安装 CLI 流式作答。"""
     if body.question_id:
         bank = _content(db, "question_bank") or []
         q = next((b for b in bank if b["id"] == body.question_id), None)
         if not q:
             raise HTTPException(status_code=404, detail="question not found in bank")
         question_text = q["q"]
-        evidence_text = q["evidence_text"]
-        ref = q["ref"]
     else:
         question_text = body.question.strip()
         if not question_text:
             raise HTTPException(status_code=422, detail="question_id 或 question 必填其一")
-    if body.harness not in llm.HARNESS_PRESETS:
-        raise HTTPException(status_code=422, detail=f"harness must be one of {list(llm.HARNESS_PRESETS)}")
-    if body.model not in llm.MODELS:
-        raise HTTPException(status_code=422, detail=f"model must be one of {list(llm.MODELS)}")
-    gateway = online_config(db)
+    if body.harness not in hc.HARNESS_CLI:
+        raise HTTPException(status_code=422, detail="请选择已支持的 Harness CLI")
+    gateway = active_config(db)
+    options = hc.probe_all(gateway=gateway)
+    if not options["models"]:
+        raise HTTPException(status_code=503, detail="裁判模型不可用，请检查后台配置后重新检测")
+    if body.model != gateway.model:
+        raise HTTPException(status_code=409, detail="裁判模型已变更，请重新检测")
+    if body.harness not in options["harnesses"]:
+        raise HTTPException(status_code=422, detail="该 CLI 未安装，请重新检测")
 
     def gen():
         try:
-            for ev in hc.stream_answer(body.model, body.harness, question_text, evidence_text, gateway=gateway):
+            for ev in hc.stream_answer(body.harness, question_text, gateway=gateway):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'text': str(e)[:200]}, ensure_ascii=False)}\n\n"
@@ -279,7 +279,7 @@ def playground_chat(body: schemas.ChatIn, db: Session = Depends(get_db)):
 @router.get("/playground/probe")
 def playground_probe(force: int = 0, db: Session = Depends(get_db)):
     """可达性探测矩阵：Model API / Harness CLI / 组合。force=1 跳过缓存。"""
-    return hc.probe_all(force=bool(force), gateway=online_config(db))
+    return hc.probe_all(force=bool(force), gateway=active_config(db))
 
 
 @router.post("/playground/arena")

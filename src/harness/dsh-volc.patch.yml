@@ -5,13 +5,13 @@
     providers:
       volc:
         apiKeyEnv: "VERIFY_LM_API_KEY"
-        displayName: "DS41 FLASH（火山网关）"
+        displayName: "Verify LM"
         api: "openai-completions"
         baseURL: !!js process.env.VERIFY_LM_BASE_URL
         models:
-          - id: "deepseek-v4.1-flash"
-            name: "DS41 FLASH"
+          - id: !!js process.env.VERIFY_LM_MODEL
+            name: !!js process.env.VERIFY_LM_MODEL
 - id: agent-default-model
   config:
     provider: "volc"
-    model: "deepseek-v4.1-flash"
+    model: !!js process.env.VERIFY_LM_MODEL

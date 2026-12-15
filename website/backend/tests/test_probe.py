@@ -1,10 +1,11 @@
-"""可达性探测 + Harness 路由测试：契约 / 降级逻辑 / CLI 白名单。
+"""体验场探测与路由测试：裁判模型、在线状态与已安装 CLI。
 
 运行：cd website/backend && .venv/Scripts/python -m pytest tests/test_probe.py -q
 """
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.db import Base, get_db
+from app.models import VerifyLMSettings
+from src.kb_core.llm_judge import JudgeConfig
 from app.main import app
 from app.services import harness_client as hc
 from src.harness import cli_runner, probe, registry
@@ -31,34 +34,81 @@ def client(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def test_probe_contract(client, monkeypatch):
-    def fake_harness_probe(key, _cli):
-        installed = key == "PI"
-        return {"mode": "cli" if installed else "api", "installed": installed,
-                "version": "fixture" if installed else "", "latency_ms": 0 if installed else None}
-
+@pytest.fixture
+def gateway(monkeypatch):
+    config = JudgeConfig("https://gateway.example/v1", "fixture-key", "team/judge")
+    monkeypatch.setattr("app.api.active_config", lambda _: config)
     monkeypatch.setattr(probe, "_CACHE", {"data": None, "at": 0.0})
-    monkeypatch.setattr(probe, "probe_harness", fake_harness_probe)
-    monkeypatch.setattr(probe, "probe_model_conn", lambda *_: {"ok": True, "latency_ms": 1, "error": ""})
+    monkeypatch.setattr(probe, "probe_harness", lambda key, _: {
+        "mode": "cli" if key == "PI" else "api", "installed": key == "PI",
+        "version": "fixture", "latency_ms": 1,
+    })
+    monkeypatch.setattr(probe, "probe_model_conn", lambda *_: {"ok": True, "model_listed": True})
+    return config
+
+
+def test_probe_contract(client, gateway, monkeypatch):
+    calls = []
+
+    def check(key, base, token, scheme, model):
+        calls.append(model)
+        return {"ok": True, "model_listed": True, "latency_ms": 1}
+
+    monkeypatch.setattr(probe, "probe_model_conn", check)
     r = client.get("/api/v1/playground/probe")
     assert r.status_code == 200
+    assert gateway.api_key not in r.text and gateway.base_url not in r.text
     data = r.json()
-    for key in ("models", "harnesses", "combos", "checked_at", "ttl"):
-        assert key in data
-    # 模型侧：enabled 模型全部有探测结果
-    assert set(data["models"]) == {"dsv41", "glm51", "qwen4", "minimax", "kimi"}
-    for m in data["models"].values():
-        assert set(m) >= {"ok", "latency_ms", "error"}
-    # Harness 侧：mode ∈ cli|api，未装 CLI → installed False
-    assert set(data["harnesses"]) >= {"PI", "OpenCode", "DSH", "AICO", "AIDO", "AIDA", "Claude Code"}
-    for h in data["harnesses"].values():
-        assert h["mode"] in ("cli", "api")
-    # 组合矩阵 = 模型 × harness
-    assert len(data["combos"]) == len(data["models"]) * len(data["harnesses"])
-    assert data["combos"]["dsv41|PI"] == {"ok": True, "mode": "cli", "harness_installed": True}
-    # 缓存生效：连续两次 checked_at 一致
-    r2 = client.get("/api/v1/playground/probe")
-    assert r2.json()["checked_at"] == data["checked_at"]
+    assert data["model_status"] == "online"
+    assert data["models"] == {"verify": {"ok": True, "model_id": gateway.model, "latency_ms": 1}}
+    assert list(data["harnesses"]) == ["PI"]
+    assert list(data["combos"]) == ["verify|PI"]
+    assert client.get("/api/v1/playground/probe").json() == data
+    assert calls == [gateway.model]
+    monkeypatch.setattr("app.api.active_config", lambda _: JudgeConfig(
+        gateway.base_url, gateway.api_key, "next-model",
+    ))
+    assert client.get("/api/v1/playground/probe").json()["models"]["verify"]["model_id"] == "next-model"
+    assert calls == [gateway.model, "next-model"]
+
+
+def test_stored_judge_overrides_environment(client, monkeypatch):
+    monkeypatch.setenv("VERIFY_LM_MODEL", "old-model")
+    with next(app.dependency_overrides[get_db]()) as db:
+        db.add(VerifyLMSettings(id=1, revision=1, base_url="https://gateway.example/v1",
+                                api_key="saved-key", model="saved-model", auth_scheme="Bearer"))
+        db.commit()
+    monkeypatch.setattr(probe, "probe_harness", lambda *_: {"mode": "api", "installed": False})
+    monkeypatch.setattr(probe, "probe_model_conn", lambda *args: {
+        "ok": args[2] == "saved-key", "model_listed": args[-1] == "saved-model",
+    })
+    data = client.get("/api/v1/playground/probe?force=1").json()
+    assert data["models"]["verify"]["model_id"] == "saved-model"
+    assert data["harnesses"] == {}
+
+
+@pytest.mark.parametrize("configured,reachable,listed", [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, None),
+])
+def test_unavailable_judge_is_hidden_and_chat_is_blocked(client, gateway, monkeypatch, configured, reachable, listed):
+    if not configured:
+        monkeypatch.setattr("app.api.active_config", lambda _: JudgeConfig("", "", ""))
+    monkeypatch.setattr(probe, "probe_model_conn", lambda *_: {
+        "ok": reachable, "model_listed": listed, "error": "private gateway error",
+    })
+    r = client.get("/api/v1/playground/probe")
+    assert r.json()["model_status"] == ("offline" if configured else "unconfigured")
+    assert r.json()["models"] == r.json()["combos"] == {}
+    assert gateway.model not in r.text and "private gateway error" not in r.text
+    for harness, model, expected in [("PI", gateway.model, 503), ("AIDA", gateway.model, 422)]:
+        r = client.post("/api/v1/playground/chat", json={"question": "ping", "model": model, "harness": harness})
+        assert r.status_code == expected
+
+
+def test_chat_rejects_stale_model_or_missing_cli(client, gateway):
+    for harness, model, status in [("PI", "stale-model", 409), ("DSH", gateway.model, 422)]:
+        r = client.post("/api/v1/playground/chat", json={"question": "ping", "model": model, "harness": harness})
+        assert r.status_code == status
 
 
 def test_harness_mode_resolution(tmp_path, monkeypatch):
@@ -74,54 +124,47 @@ def test_harness_mode_resolution(tmp_path, monkeypatch):
 
 
 def test_cli_stream_guard():
-    # 预留 harness 无 CLI 模板 → error
+    # 未注册的 harness 无 CLI 模板 → error
     evs = list(cli_runner.cli_stream("AICO", "ping", "DS41 FLASH"))
     assert evs and evs[0]["type"] == "error"
 
 
-def test_chat_passes_gateway_model_id_and_generated_config_to_pi(client, tmp_path, monkeypatch):
-    agent_dir = tmp_path / "pi-config"
-    monkeypatch.setattr(hc.provider_config, "PI_AGENT_DIR", str(agent_dir))
-    monkeypatch.setattr(hc.provider_config, "OPENCODE_JSON", str(tmp_path / "opencode.json"))
-    monkeypatch.setattr(hc, "harness_mode", lambda _: ("cli", "pi"))
-    monkeypatch.setattr(hc, "_expose_credentials", lambda: None)
-    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "user-pi-config"))
-    monkeypatch.setenv("VERIFY_LM_BASE_URL", "https://gateway.example/v1")
-    monkeypatch.setenv("VERIFY_LM_API_KEY", "fixture-key")
-    monkeypatch.setitem(hc.llm.GATEWAY, "base", "https://gateway.example/v1")
-    monkeypatch.setitem(hc.llm.GATEWAY, "key", "fixture-key")
+def test_chat_passes_only_selected_judge_to_pi(client, gateway, monkeypatch):
+    monkeypatch.setattr(hc, "resolve_harness", lambda _: ("cli", "pi"))
 
     def fake_stream(harness, question, **kwargs):
         assert harness == "PI"
-        assert kwargs["model_id"] == "volcengine/deepseek-v4.1-flash"
-        assert kwargs["pi_agent_dir"] == str(agent_dir)
-        catalog = json.loads((agent_dir / "models.json").read_text(encoding="utf-8"))["providers"]["volc"]
+        assert kwargs["env_overrides"]["VERIFY_LM_API_KEY"] == gateway.api_key
+        assert kwargs["model_id"] == gateway.model
+        path = Path(kwargs["pi_agent_dir"]) / "models.json"
+        catalog = json.loads(path.read_text(encoding="utf-8"))["providers"]["volc"]
         assert catalog["apiKey"] == "VERIFY_LM_API_KEY"
-        assert kwargs["model_id"] in {model["id"] for model in catalog["models"]}
-        yield {"type": "note", "text": "经 PI CLI 真实调用"}
+        assert catalog["baseUrl"] == gateway.base_url
+        assert [model["id"] for model in catalog["models"]] == [gateway.model]
         yield {"type": "content", "text": "pong"}
         yield {"type": "done"}
 
     monkeypatch.setattr(hc, "cli_stream", fake_stream)
-    r = client.post(
-        "/api/v1/playground/chat",
-        json={"question": "只回答：pong", "model": "dsv41", "harness": "PI"},
-    )
-    assert r.status_code == 200
-    assert "text/event-stream" in r.headers["content-type"]
-    first = next(
-        json.loads(line[5:].strip())
-        for line in r.text.split("\n\n")
-        if line.startswith("data:") and line[5:].strip()
-    )
-    assert first["type"] == "note"
-    assert "CLI" in first["text"]
+    r = client.post("/api/v1/playground/chat", json={"question": "ping", "model": gateway.model, "harness": "PI"})
+    assert r.status_code == 200 and "text/event-stream" in r.headers["content-type"]
+    assert "pong" in r.text
 
 
-def test_chat_reports_missing_pi_gateway_before_launch(monkeypatch):
-    monkeypatch.setattr(hc, "harness_mode", lambda _: ("cli", "pi"))
-    monkeypatch.setitem(hc.llm.GATEWAY, "base", "")
-    monkeypatch.setitem(hc.llm.GATEWAY, "key", "")
-    events = list(hc.stream_answer("dsv41", "PI", "ping", ""))
-    assert len(events) == 1 and events[0]["type"] == "error"
-    assert "VERIFY_LM_API_KEY" in events[0]["text"]
+@pytest.mark.parametrize("name", ["DSH", "OpenCode", "Claude Code"])
+def test_cli_model_binding(gateway, monkeypatch, name):
+    monkeypatch.setattr(hc, "resolve_harness", lambda _: ("cli", "fixture"))
+
+    def fake_stream(harness, question, **kwargs):
+        env = kwargs["env_overrides"]
+        assert kwargs["model_id"] == gateway.model
+        if harness == "Claude Code":
+            assert env == {"ANTHROPIC_MODEL": gateway.model}
+        else:
+            assert env["VERIFY_LM_MODEL"] == gateway.model
+            if harness == "OpenCode":
+                config = json.loads(Path(env["OPENCODE_CONFIG"]).read_text(encoding="utf-8"))
+                assert list(config["provider"]["volc"]["models"]) == [gateway.model]
+        yield {"type": "done"}
+
+    monkeypatch.setattr(hc, "cli_stream", fake_stream)
+    assert list(hc.stream_answer(name, "ping", gateway=gateway)) == [{"type": "done"}]

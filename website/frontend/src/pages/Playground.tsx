@@ -1,23 +1,10 @@
-/* 体验场：全部由 21st.dev / chatcn.dev 组件组装
- *  - EmptyState + Suggestions（@educalvolpz ai-suggestions 同源）
- *  - Conversation / Message / MessageParts（@aadixc0de message-parts 同源）
- *  - StreamingText（streaming-text 同源，经 renderText 接入）
- *  - PromptInput（ai-chat composer 同源）
- *  - ScrollToBottom / MessageError / ToolCall / ThinkingIndicator（随 message-parts 依赖）
- */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { api } from "../api/client";
 import PublicDataStatus from "../components/PublicDataStatus";
 import { usePublicData } from "../hooks/use-public-data";
 import "../styles/playground.css";
-import type { BankItem, ChatEvent, ProbeMatrix, Usage } from "../types/dto";
-import { cn } from "@/lib/utils";
-import {
-  ChevronDownIcon,
-  ModelIcon,
-  ToolIcon,
-} from "@/lib/chatcn-icons";
+import type { BankItem, ChatEvent, PlaygroundOptions, Usage } from "../types/dto";
+import { RefreshCwIcon } from "@/lib/chatcn-icons";
 import { EmptyState } from "@/components/ui/chatcn/empty-state";
 import {
   PromptInput,
@@ -31,16 +18,6 @@ import type { ChatcnMessage, ChatcnPart } from "@/lib/chatcn-types";
 import type { Turn } from "./PlaygroundConversation";
 
 const PlaygroundConversation = lazy(() => import("./PlaygroundConversation"));
-
-const MODELS = [
-  { key: "dsv41", label: "DS41 FLASH" },
-  { key: "glm51", label: "GLM5.3 FLASH" },
-  { key: "qwen4", label: "Qwen4 MAX" },
-  { key: "minimax", label: "MiniMax M3.1 Flash" },
-  { key: "kimi", label: "Kimi K3.1 Pro" },
-];
-
-const HARNESSES = ["PI", "OpenCode", "DSH", "AICO", "AIDO", "AIDA", "Claude Code"];
 
 /* ------------------------------------------------------------------ */
 /* 流事件 → chatcn parts 累积                                          */
@@ -88,15 +65,17 @@ function sealMessage(msg: ChatcnMessage): ChatcnMessage {
 export default function Playground() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [model, setModel] = useState("dsv41");
-  const [harness, setHarness] = useState("PI");
+  const [draft, setDraft] = useState("");
+  const [selected, setSelected] = useState("");
   const [usage, setUsage] = useState<Usage | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const [errText, setErrText] = useState("");
-  const [probe, setProbe] = useState<ProbeMatrix | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [probeFailed, setProbeFailed] = useState(false);
-  const probeInFlight = useRef(false);
+  const [options, setOptions] = useState<PlaygroundOptions | null>(null);
+  const [checking, setChecking] = useState(true);
+  const model = options?.model;
+  const harnesses = options?.harnesses ?? [];
+  const harness = harnesses.includes(selected) ? selected : harnesses[0];
+  const canSend = !!model && !!harness && !checking;
 
   /* 题库推荐问题：真实题目，随机 3 个，可刷新 */
   const { data: bank, failed: bankFailed, refresh: refreshBank } = usePublicData(api.bank);
@@ -112,16 +91,23 @@ export default function Playground() {
     abortRef.current = null;
   }, []);
 
-  const checkProbe = useCallback((force = false) => {
-    if (probeInFlight.current) return;
-    probeInFlight.current = true;
-    setProbing(true);
-    setProbeFailed(false);
-    api.probe(force).then(setProbe).catch(() => setProbeFailed(true)).finally(() => {
-      probeInFlight.current = false;
-      setProbing(false);
-    });
+  const refreshOptions = useCallback(async (force = false) => {
+    setChecking(true);
+    try {
+      setOptions(await api.playgroundOptions(force));
+    } catch {
+      setOptions(null);
+    } finally {
+      setChecking(false);
+    }
   }, []);
+
+  useEffect(() => {
+    const reload = () => { void refreshOptions(); };
+    reload();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [refreshOptions]);
 
   const refreshPicks = useCallback(() => {
     if (bank) setPicks(sample(bank.items, 3));
@@ -130,7 +116,8 @@ export default function Playground() {
   /* 发送：用户自由输入或题库选题 */
   const send = useCallback((question: string) => {
     const q = question.trim();
-    if (!q || abortRef.current) return;
+    if (!canSend || !q || abortRef.current) return;
+    setDraft("");
     setErrText("");
     setUsage(null);
     setElapsed(null);
@@ -199,7 +186,10 @@ export default function Playground() {
       ctrl.signal,
     )
       .catch(e => {
-        if (!ctrl.signal.aborted) setErrText(String(e));
+        if (!ctrl.signal.aborted) {
+          setErrText(String(e));
+          void refreshOptions();
+        }
       })
       .finally(() => {
         if (abortRef.current !== ctrl) return;
@@ -213,31 +203,37 @@ export default function Playground() {
         setStreaming(false);
         abortRef.current = null;
       });
-  }, [model, harness]);
+  }, [model, harness, canSend, refreshOptions]);
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
 
   const composer = (
     <PromptInput
+      value={draft}
+      onValueChange={setDraft}
       onSubmit={({ text }) => send(text)}
       status={streaming ? "streaming" : "idle"}
       onStop={stop}
       className="rounded-2xl"
     >
       <PromptInputTextarea placeholder="输入问题，或从下方题库选题…" />
+      <div className="pg-judge" role="status">
+        <span>{checking ? "正在检测…" : !options ? "检测失败，请重试。"
+          : options.unconfigured ? "尚未配置裁判模型，请在管理后台设置 Verify LM。"
+          : !model ? "裁判模型暂不可用，请检查网关配置。"
+          : !harness ? "未检测到可用的 Harness CLI。"
+          : `裁判模型 · ${model}`}</span>
+        <button type="button" aria-label="重新检测" title="重新检测" disabled={checking || streaming}
+          onClick={() => refreshOptions(true)}><RefreshCwIcon aria-hidden="true" /></button>
+      </div>
       <PromptInputToolbar>
         <PromptInputTools>
-          <ComboPicker
-            model={model}
-            harness={harness}
-            onModel={setModel}
-            onHarness={setHarness}
-            streaming={streaming}
-            probe={probe}
-            probing={probing}
-            probeFailed={probeFailed}
-            onProbe={checkProbe}
-          />
+          <div id="pg-combo-options" role="group" aria-label="Harness CLI">
+            {harnesses.map(name => (
+              <button type="button" key={name} aria-pressed={name === harness} disabled={streaming}
+                onClick={() => setSelected(name)}>{name}</button>
+            ))}
+          </div>
           {(usage || elapsed !== null) && (
             <div className="pg-stats" data-testid="pg-stats">
               {usage?.total_tokens != null && <span>上下文 {usage.total_tokens.toLocaleString()} tok</span>}
@@ -250,6 +246,7 @@ export default function Playground() {
         <PromptInputActions>
           <PromptInputSubmit
             size="lg"
+            disabled={!streaming && !canSend}
             labels={{ send: "发送", stop: "停止生成", submitting: "发送中" }}
           />
         </PromptInputActions>
@@ -269,7 +266,7 @@ export default function Playground() {
             体验场：<span className="grad">Model × Harness × KB</span> 流式实测
           </h1>
           <p className="sub">
-            选择「被测模型 × 检索框架 × 知识库」组合，输入问题或从题库抽样，流式观察思考过程、工具调用与最终回答。
+            使用管理后台配置的裁判模型，选择 Harness，输入问题或从题库选题，查看工具调用与回答。
           </p>
         </div>
       </header>
@@ -281,7 +278,7 @@ export default function Playground() {
             title="输入问题，或从题库选题开始"
             composer={composer}
             suggestions={picks.map(p => ({ label: p.q, prompt: p.q }))}
-            onSuggestion={q => send(q)}
+            onSuggestion={q => canSend ? send(q) : setDraft(q)}
           >
             {!bank && <PublicDataStatus label="推荐题" failed={bankFailed} retry={refreshBank} />}
             {bank && picks.length > 0 && <div className="mt-5 flex justify-center">
@@ -317,150 +314,4 @@ function sample<T>(arr: T[], n: number): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy.slice(0, n);
-}
-
-/** 组合选择：composer 工具栏内的下拉（Chatbot Arena 式 Model picker） */
-function ComboPicker({
-  model,
-  harness,
-  onModel,
-  onHarness,
-  streaming,
-  probe,
-  probing,
-  probeFailed,
-  onProbe,
-}: {
-  model: string;
-  harness: string;
-  onModel: (k: string) => void;
-  onHarness: (h: string) => void;
-  /** 发送/运行中：按钮变主色，与发送按钮状态一致 */
-  streaming?: boolean;
-  probe?: ProbeMatrix | null;
-  probing?: boolean;
-  probeFailed: boolean;
-  onProbe: (force?: boolean) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
-
-  const modelLabel = MODELS.find(m => m.key === model)?.label ?? model;
-  return (
-    <div className="pg-combo" ref={ref} onKeyDown={(event) => {
-      if (event.key === "Escape" && open) {
-        setOpen(false);
-        ref.current?.querySelector("button")?.focus();
-      }
-    }}>
-      <button type="button"
-        title="切换 Model × Harness 组合"
-        className={cn("pg-combo-btn", streaming && "on")}
-        data-testid="pg-combo"
-        aria-expanded={open}
-        aria-controls="pg-combo-options"
-        onClick={() => {
-          if (!open && !probe) onProbe();
-          setOpen(!open);
-        }}
-      >
-        <ModelIcon className="pg-combo-ic" />
-        {modelLabel}
-        <span className="pg-combo-div" aria-hidden="true" />
-        <ToolIcon className="pg-combo-ic" />
-        {harness}
-        <ChevronDownIcon className="pg-combo-ic pg-combo-caret" />
-      </button>
-      {open && (
-        <div className="pg-combo-panel" id="pg-combo-options" data-testid="pg-combo-panel">
-          <div className="pg-combo-head">
-            <span>
-              {probing ? "正在探测…" : probeFailed ? "探测失败，可重试" : probe
-                ? `探测于 ${probe.checked_at.replace("T", " ")}（缓存 ${probe.ttl}s）`
-                : "尚未探测"}
-            </span>
-            <button type="button" className="pg-combo-reprobe" onClick={() => onProbe(true)} disabled={probing}>
-              {probing ? "探测中…" : "重新探测"}
-            </button>
-          </div>
-          <div className="pg-combo-sec">
-            <span className="pg-combo-label">
-              <ModelIcon className="pg-combo-label-ic" />
-              Model
-            </span>
-            <div className="pg-chips">
-              {MODELS.map(m => (
-                <Chip
-                  key={m.key}
-                  active={model === m.key}
-                  onClick={() => onModel(m.key)}
-                  state={probe?.models[m.key]?.ok ? "ok" : probe?.models[m.key] ? "bad" : "unknown"}
-                  hint={probe?.models[m.key]?.ok ? "模型可达" : probe?.models[m.key]?.error || "模型不可达"}
-                >
-                  {m.label}
-                </Chip>
-              ))}
-            </div>
-          </div>
-          <div className="pg-combo-sec">
-            <span className="pg-combo-label">
-              <ToolIcon className="pg-combo-label-ic" />
-              Harness
-            </span>
-            <div className="pg-chips">
-              {HARNESSES.map(h => (
-                <Chip
-                  key={h}
-                  active={harness === h}
-                  onClick={() => onHarness(h)}
-                  state={
-                    probe?.harnesses[h]?.mode === "cli"
-                      ? "ok"
-                      : "unknown"
-                  }
-                  hint={
-                    probe?.harnesses[h]?.mode === "cli"
-                      ? `CLI 已安装：${probe.harnesses[h].version || "未知版本"}`
-                      : "CLI 未安装 · API 直连模式"
-                  }
-                >
-                  {h}
-                </Chip>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Chip({
-  active,
-  onClick,
-  children,
-  state,
-  hint,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: ReactNode;
-  state?: "ok" | "bad" | "unknown";
-  hint?: string;
-}) {
-  return (
-    <button type="button" className={cn("pg-chip", active && "on")} onClick={onClick} title={hint}>
-      {state && <span className={cn("pg-dot", state)} aria-hidden="true" />}
-      <span>{children}</span>
-    </button>
-  );
 }

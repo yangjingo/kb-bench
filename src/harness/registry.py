@@ -17,7 +17,6 @@ HARNESS_CLI: dict[str, str] = {
     "DSH": "dsh",
     "Claude Code": "claude",
 }
-HARNESS_RESERVED = ("AICO", "AIDO", "AIDA")
 
 CMD_ENV = {k: f"KB_HARNESS_{k.replace(' ', '_').upper()}_CMD" for k in HARNESS_CLI}
 
@@ -136,10 +135,7 @@ def resolve_harness(key: str) -> tuple[str, str]:
 
     解析优先级：环境变量覆盖 → 系统 PATH → 项目 npm node_modules。
     CLI 未安装时诚实降级 ("api", "")（走 HARNESS_PRESETS API 直连，不冒充真实 CLI）；
-    预留 harness 恒 ("api", "")。
     """
-    if key in HARNESS_RESERVED:
-        return "api", ""
     cli = os.environ.get(CMD_ENV.get(key, ""), "") or HARNESS_CLI.get(key, "")
     path = shutil.which(cli) if cli else None
     if not path and cli:

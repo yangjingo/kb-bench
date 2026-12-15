@@ -12,7 +12,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 if REPO not in sys.path:
     sys.path.insert(0, REPO)
 
-from src.harness import HARNESS_CLI, HARNESS_RESERVED, cli_stream, harness_mode  # noqa: E402
+from src.harness import HARNESS_CLI, cli_stream, harness_mode  # noqa: E402
 from src.harness.probe import TTL, probe_all  # noqa: E402
 from src.harness.registry import cli_command  # noqa: E402
 from src.harness.registry import required_env_status  # noqa: E402
@@ -29,7 +29,7 @@ def test_registry_templates():
         "opencode", "run", "--format", "json", "-m", "volc/dsv41-flash", "q",
     ]
     assert cli_command("Claude Code", "q") == ["claude", "-p", "q", "--output-format", "stream-json", "--verbose"]
-    assert cli_command("AICO", "q") is None  # 预留 harness 无 CLI 模板
+    assert cli_command("AICO", "q") is None  # 未注册的 harness 无 CLI 模板
     assert cli_command("DSH", "q") == [
         "dsh", "--profile", "headless", "--patch",
         os.path.join(harness_registry.__file__ and os.path.dirname(os.path.abspath(harness_registry.__file__)), "dsh-volc.patch.yml"),
@@ -60,7 +60,6 @@ def test_cli_stream_env_guidance_dsh(monkeypatch):
     assert evs[-1]["type"] == "error"
     assert "DEEPSEEK_API_KEY" in evs[-1]["text"]
     assert set(HARNESS_CLI) == {"PI", "OpenCode", "DSH", "Claude Code"}
-    assert HARNESS_RESERVED == ("AICO", "AIDO", "AIDA")
 
 
 def test_registry_env_override(monkeypatch):
@@ -68,8 +67,8 @@ def test_registry_env_override(monkeypatch):
     assert cli_command("PI", "q")[0] == r"D:\tools\pi.exe"
 
 
-def test_mode_reserved():
-    for key in HARNESS_RESERVED:
+def test_unregistered_harness_has_no_cli():
+    for key in ("AICO", "AIDO", "AIDA"):
         assert harness_mode(key) == ("api", "")
 
 
@@ -80,7 +79,7 @@ def test_probe_all_contract_and_ttl(monkeypatch):
     }
     monkeypatch.setattr("src.harness.probe._CACHE", {"data": None, "at": 0.0})
     d1 = probe_all(conns, ["PI", "AICO"], harness_cli=HARNESS_CLI)
-    # Pi 由测试提供可执行文件，AICO 保持预留模式。
+    # Pi 由测试提供可执行文件，未注册的名称不解析为 CLI。
     assert d1["combos"]["dsv41|PI"] == {"ok": False, "mode": "cli", "harness_installed": True}
     assert d1["combos"]["dsv41|AICO"] == {"ok": False, "mode": "api", "harness_installed": False}
     assert d1["ttl"] == TTL

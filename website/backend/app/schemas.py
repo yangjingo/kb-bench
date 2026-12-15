@@ -77,7 +77,7 @@ class QuestionsBulkIn(BaseModel):
 class AnswerIn(BaseModel):
     question_id: str
     model: str  # dsv41 | glm51 | qwen4
-    harness: str  # PI | OpenCode | DSH | AICO | AIDO | AIDA
+    harness: str  # PI | OpenCode | DSH | Claude Code
 
 
 class ChatIn(BaseModel):

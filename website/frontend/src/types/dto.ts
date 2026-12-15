@@ -4,7 +4,7 @@ export interface LeaderboardEntry {
   id: string;
   model: string;
   harness: string;
-  type: string; // baseline | mock | real
+  type: string;
   verified: boolean;
   status?: string; // verified | pending | rejected
   date: string;
@@ -105,71 +105,6 @@ export interface Bank {
   items: BankItem[];
 }
 
-export interface SampleAnswer {
-  text: string;
-  pass: boolean | null;
-  judge: string;
-  latency_s: number;
-  error?: boolean;
-  usage?: Usage | null;
-}
-
-export interface SampleItem {
-  id: string;
-  level: string;
-  type: string;
-  domain: string;
-  q: string;
-  ref: string;
-  evidence: string;
-  answers: Record<string, SampleAnswer>;
-}
-
-export interface SampleResponse {
-  count: number;
-  summary: Record<string, string | null>;
-  stats?: Record<string, { pass: string | null; tokens: number; avg_latency_s: number }>;
-  model_labels: Record<string, string>;
-  items: SampleItem[];
-}
-
-export interface ComboAnswer {
-  question: {
-    id: string;
-    level: string;
-    type: string;
-    domain: string;
-    q: string;
-    ref: string;
-    evidence: string;
-  };
-  model: string;
-  model_label: string;
-  harness: string;
-  text: string;
-  latency_s: number;
-  error?: string;
-  pass: boolean | null;
-  judge: string;
-  usage?: Usage | null;
-}
-
-export interface ArenaAnswer {
-  combo: string; // 模型 key（dsv41 | glm51 | qwen4 | minimax | kimi），揭晓时显示
-  text: string;
-  latency_s: number;
-  pass: boolean | null;
-  judge: string;
-  error?: boolean;
-  usage?: Usage | null;
-}
-
-export interface ArenaRound {
-  question: { id: string; level: string; type: string; q: string; ref: string };
-  a: ArenaAnswer;
-  b: ArenaAnswer;
-}
-
 export interface FaqData {
   faqs: { q: string; a: string }[];
 }
@@ -185,22 +120,8 @@ export interface Changelog {
   entries: ChangelogEntry[];
 }
 
-export type Vote = "a" | "b" | "tie" | "bad";
-
-export interface Tally {
-  a: number;
-  b: number;
-  tie: number;
-  bad: number;
-}
-
 export interface ChatToolCall {
   function?: { name?: string; arguments?: string };
-}
-
-export interface ChatToolResult {
-  name?: string;
-  result?: string;
 }
 
 export interface ChatEvent {
@@ -212,33 +133,10 @@ export interface ChatEvent {
   usage?: Usage;
 }
 
-/* 可达性探测矩阵（/playground/probe） */
-export interface ModelProbe {
-  ok: boolean;
-  latency_ms: number | null;
-  model_listed?: boolean | null;
-  error?: string;
-}
-
-export interface HarnessProbe {
-  mode: "cli" | "api";
-  installed: boolean;
-  version: string;
-  latency_ms: number | null;
-}
-
-export interface ComboProbe {
-  ok: boolean;
-  mode: "cli" | "api";
-  harness_installed: boolean;
-}
-
-export interface ProbeMatrix {
-  models: Record<string, ModelProbe>;
-  harnesses: Record<string, HarnessProbe>;
-  combos: Record<string, ComboProbe>;
-  checked_at: string;
-  ttl: number;
+export interface PlaygroundOptions {
+  model: string | null;
+  harnesses: string[];
+  unconfigured: boolean;
 }
 
 export interface Usage {
@@ -246,10 +144,4 @@ export interface Usage {
   completion_tokens?: number;
   total_tokens?: number;
   estimated?: boolean;
-}
-
-// SampleAnswer 也携带 usage（在下方追加）
-
-export interface SampleAnswerUsageExt {
-  usage?: Usage | null;
 }

@@ -5,13 +5,8 @@ import type {
   Evalsets,
   FaqData,
   Leaderboard,
-  Tally,
-  Vote,
   Bank,
-  ProbeMatrix,
-  SampleResponse,
-  ComboAnswer,
-  ArenaRound,
+  PlaygroundOptions,
   ChatEvent,
 } from "../types/dto";
 
@@ -45,27 +40,25 @@ async function get<T>(path: string, maxAge = 0): Promise<T> {
   }
 }
 
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`POST ${path} -> ${res.status}`);
-  return res.json() as Promise<T>;
-}
-
 export const api = {
   leaderboard: () => get<Leaderboard>("/leaderboard", 5000),
   evalsets: () => get<Evalsets>("/evalsets", 60_000),
   bank: () => get<Bank>("/playground/bank", 60_000),
-  probe: (force = false) => get<ProbeMatrix>(`/playground/probe${force ? "?force=1" : ""}`),
-  sample: (n: number) => post<SampleResponse>("/playground/sample", { n }),
-  comboAnswer: (questionId: string, model: string, harness: string) =>
-    post<ComboAnswer>("/playground/answer", { question_id: questionId, model, harness }),
-  arena: () => post<ArenaRound>("/playground/arena"),
+  async playgroundOptions(force = false): Promise<PlaygroundOptions> {
+    // 服务端已经选定裁判模型并返回已安装的 CLI。
+    const result = await get<{
+      model_status: string;
+      models: { verify?: { model_id: string } };
+      harnesses: Record<string, unknown>;
+    }>(`/playground/probe${force ? "?force=1" : ""}`);
+    return {
+      model: result.models.verify?.model_id ?? null,
+      harnesses: Object.keys(result.harnesses),
+      unconfigured: result.model_status === "unconfigured",
+    };
+  },
   chatStream: async (
-    payload: { question_id?: string; question?: string; model: string; harness: string },
+    payload: { question: string; model: string; harness: string },
     onEvent: (ev: ChatEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> => {
@@ -75,7 +68,10 @@ export const api = {
       body: JSON.stringify(payload),
       signal,
     });
-    if (!res.ok || !res.body) throw new Error(`chat -> ${res.status}`);
+    if (!res.ok || !res.body) {
+      const error = await res.json().catch(() => null);
+      throw new Error(typeof error?.detail === "string" ? error.detail : `请求失败（${res.status}）`);
+    }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -96,49 +92,8 @@ export const api = {
       }
     }
   },
-  chatStreamText: async (
-    question: string,
-    model: string,
-    harness: string,
-    onEvent: (ev: ChatEvent) => void,
-  ): Promise<void> => {
-    const res = await fetch("/api/v1/playground/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, model, harness }),
-    });
-    if (!res.ok || !res.body) throw new Error(`chat -> ${res.status}`);
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const parts = buf.split("\n\n");
-      buf = parts.pop() ?? "";
-      for (const part of parts) {
-        const line = part.trim();
-        if (!line.startsWith("data:")) continue;
-        try {
-          onEvent(JSON.parse(line.slice(5).trim()) as ChatEvent);
-        } catch { /* ignore */ }
-      }
-    }
-  },
   faq: () => get<FaqData>("/faq", 60_000),
   changelog: () => get<Changelog>("/changelog", 60_000),
-  voteTally: (questionId: string, a: string, b: string) =>
-    get<Tally>(
-      `/playground/votes?question_id=${encodeURIComponent(questionId)}&combo_a=${encodeURIComponent(a)}&combo_b=${encodeURIComponent(b)}`,
-    ),
-  vote: (questionId: string, a: string, b: string, vote: Vote) =>
-    post<{ ok: boolean }>("/playground/votes", {
-      question_id: questionId,
-      combo_a: a,
-      combo_b: b,
-      vote,
-    }),
 };
 
 export const fmtPct = (v: number | undefined): string =>

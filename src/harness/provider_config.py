@@ -67,8 +67,8 @@ def ensure_pi_agent_dir(models: list[dict], base_url: str = "", *, directory: st
     return directory
 
 
-def ensure_opencode_config(models: list[dict]) -> str:
-    """生成仓库根 opencode.json（@ai-sdk/openai-compatible provider）。"""
+def ensure_opencode_config(models: list[dict], *, directory: str | None = None) -> str:
+    """生成 opencode.json，体验场按请求隔离模型配置。"""
     catalog = {m["id"]: {"name": m.get("label", m["id"])} for m in models}
     cfg = {
         "$schema": "https://opencode.ai/config.json",
@@ -84,5 +84,6 @@ def ensure_opencode_config(models: list[dict]) -> str:
             }
         },
     }
-    _write_config(OPENCODE_JSON, cfg)
-    return OPENCODE_JSON
+    path = os.path.join(directory, "opencode.json") if directory else OPENCODE_JSON
+    _write_config(path, cfg)
+    return path

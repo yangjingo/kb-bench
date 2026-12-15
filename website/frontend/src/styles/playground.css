@@ -61,75 +61,26 @@
 .pg-conversation-active .pg-hero :is(.hero-badges, .sub) { display: none; }
 /* 空状态标题降级：Hero 已承担大标题 */
 .pg [data-slot="empty-state"] h2 { font-size: 17px; color: #6B6B62; font-weight: 500; }
-.pg-chips { display: flex; gap: 5px; flex-wrap: wrap; }
-.pg-chip {
-  padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 500;
-  border: 1px solid transparent; background: transparent; color: #6B6B62; cursor: pointer;
-  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
-}
-.pg-chip:hover { background: #F1F0E8; color: #30302D; }
-.pg-chip.on {
-  border-color: #A6522B; background: #A6522B; color: #F9F8F3; font-weight: 600;
-  box-shadow: 0 1px 2px rgba(143, 61, 42, .25);
-}
-.pg-chip:focus-visible { outline: 2px solid #A6522B; outline-offset: 2px; }
 
-/* 组合选择：composer 工具栏内的按钮 + 向上弹出面板 */
-.pg-combo { position: relative; min-width: 0; }
-/* 按钮风格对齐发送按钮：默认灰（同发送 empty 态），发送/运行中变主色 */
-.pg-combo-btn {
-  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer;
-  height: 32px; width: auto; padding: 0 12px;
-  border-radius: 999px;
-  background: #E7E6DC; color: var(--muted);
-  font-size: 12.5px; font-weight: 600; letter-spacing: .01em;
+.pg-judge {
+  display: flex; align-items: center; gap: 6px; margin: 0 12px 6px;
+  color: var(--muted); font-size: 13px; overflow-wrap: anywhere;
 }
-.pg-combo-btn:hover { background: #E0DFD3; color: #6B6B62; }
-.pg-combo-btn.on {
-  background: #A6522B; color: #F9F8F3;
-  box-shadow: 0 1px 2px rgba(143, 61, 42, .25);
+.pg-judge button { flex: none; padding: 5px; border-radius: 50%; cursor: pointer; }
+.pg-judge svg { width: 14px; height: 14px; }
+.pg [data-slot="prompt-input-tools"] { min-width: 0; flex-wrap: wrap; }
+#pg-combo-options { display: flex; flex-wrap: wrap; gap: 4px; }
+#pg-combo-options button {
+  padding: 5px 10px; border-radius: 999px; background: var(--chatcn-fill);
+  color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.pg-combo-btn.on:hover { background: #8F4522; color: #F9F8F3; }
-.pg-combo-ic { width: 14px; height: 14px; opacity: .92; }
-.pg-combo-caret { width: 12px; height: 12px; opacity: .75; margin-left: 6px; }
-.pg-combo-div {
-  width: 1px; height: 12px; margin: 0 9px;
-  background: rgba(107, 107, 98, .30); display: inline-block;
+.pg-judge button:hover, #pg-combo-options button:hover { background: var(--chatcn-fill-hover); }
+#pg-combo-options button[aria-pressed="true"] { background: var(--brand); color: var(--chatcn-primary-fg); }
+.pg-judge button:disabled, #pg-combo-options button:disabled { cursor: default; opacity: .65; }
+@media (max-width: 480px) {
+  #pg-combo-options { gap: 2px; }
+  #pg-combo-options button { padding-inline: 6px; }
 }
-.pg-combo-btn.on .pg-combo-div { background: rgba(249, 248, 243, .35); }
-.pg-combo-panel {
-  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 90;
-  width: max-content; max-width: min(560px, 90vw);
-  background: #F9F8F3; border: 1px solid #C9C8BC; border-radius: 12px;
-  box-shadow: 0 8px 28px rgba(48, 48, 45, .14);
-  padding: 14px 16px;
-}
-.pg-combo-sec + .pg-combo-sec { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #C9C8BC; }
-.pg-combo-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 11.5px; color: #96958A; margin-bottom: 10px;
-}
-.pg-combo-reprobe {
-  padding: 3px 10px; border-radius: 7px; font-size: 11.5px; cursor: pointer;
-  border: 1px solid #C9C8BC; background: transparent; color: #6B6B62;
-}
-.pg-combo-reprobe:hover { border-color: #A6522B; color: #A6522B; }
-.pg-combo-reprobe:disabled { opacity: .55; cursor: default; }
-.pg-combo-label {
-  display: block; font-size: 11px; font-weight: 700; letter-spacing: .08em;
-  color: #96958A; text-transform: uppercase; margin-bottom: 7px;
-  display: flex; align-items: center; gap: 5px;
-}
-.pg-combo-label-ic { width: 12px; height: 12px; opacity: .8; }
-/* 探测状态点：绿=可达 红=不可达 灰=未知/预留 */
-.pg-dot {
-  width: 6px; height: 6px; border-radius: 999px; display: inline-block;
-  margin-right: 6px; flex: none;
-}
-.pg-dot.ok { background: #5A7248; }
-.pg-dot.bad { background: #8F3D2A; }
-.pg-dot.unknown { background: #C9C8BC; }
-/* CLI/API 降级提示条 */
 .pg-note {
   font-size: 12px; color: #6B6B62; background: #F1F0E8;
   border: 1px solid #C9C8BC; border-radius: 8px;

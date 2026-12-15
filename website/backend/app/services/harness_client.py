@@ -1,122 +1,58 @@
-"""Harness 统一出口的网站侧薄客户端。
+"""体验场使用当前 Verify LM 和已安装的 Harness CLI。"""
 
-Harness 的全部实现（注册表 / CLI 子进程执行 / 探测）都在仓库级 src/harness/，
-评测（benchmark 矩阵）与网站共用同一出口；本文件只负责：
-  1. 把仓库根注入 sys.path（uvicorn 直接启动即可用，不依赖外部环境变量）
-  2. 把网站的模型网关配置组装成 probe/stream 需要的形状
-业务逻辑一律不在本文件实现。
-"""
-
-import os
-import sys
-from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+from src.harness import HARNESS_CLI, cli_stream, probe_matrix, provider_config, resolve_harness
+from src.kb_core.identity import digest
+from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable
 
-from src.harness import HARNESS_CLI, cli_stream, harness_mode, probe_matrix, provider_config, resolve_harness  # noqa: E402
-from src.kb_core.identity import digest  # noqa: E402
-from ..verify_lm import gateway_env  # noqa: E402
-from . import llm  # noqa: E402
-
-__all__ = ["harness_mode", "resolve_harness", "cli_stream", "probe_all", "HARNESS_CLI", "stream_answer"]
+from ..verify_lm import gateway_env
 
 
-def _model_conns(gateway=None) -> dict:
-    """llm.MODELS → src.harness.probe 需要的 conn 形状。"""
-    out = {}
-    for key, cfg in llm.MODELS.items():
-        if not cfg.get("enabled"):
-            continue
-        out[key] = {
-            **llm.model_connection(key, gateway),
-            "model_id": cfg.get("model_id", ""),
-        }
-    return out
+def probe_all(*, gateway: JudgeConfig, force: bool = False) -> dict:
+    """只探测当前裁判。返回公开信息，不向浏览器传递网关地址、凭据或原始错误。"""
+    try:
+        gateway.binding()
+        configured = not gateway.api_key.startswith("<") and gateway.api_key not in gateway.model
+    except JudgeUnavailable:
+        configured = False
+    conns = {"verify": {"base": gateway.base_url, "key": gateway.api_key, "scheme": gateway.auth_scheme,
+                        "model_id": gateway.model}} if configured else {}
+    matrix = probe_matrix(conns, list(HARNESS_CLI), force=force, cache_key=digest(conns))
+    check = matrix["models"].get("verify", {})
+    online = check.get("ok") and check.get("model_listed") is True
+    harnesses = {key: item for key, item in matrix["harnesses"].items()
+                 if key in HARNESS_CLI and item["mode"] == "cli" and item["installed"]}
+    return {
+        "model_status": "online" if online else "offline" if configured else "unconfigured",
+        "models": {"verify": {"ok": True, "model_id": gateway.model,
+                              "latency_ms": check.get("latency_ms")}} if online else {},
+        "harnesses": harnesses,
+        "combos": {f"verify|{key}": matrix["combos"][f"verify|{key}"] for key in harnesses} if online else {},
+        "checked_at": matrix["checked_at"], "ttl": matrix["ttl"],
+    }
 
 
-def probe_all(force: bool = False, *, gateway=None) -> dict:
-    """全量探测（缓存见 src.harness.probe.TTL）。"""
-    if gateway is None:
-        _expose_gateway()
-        _expose_credentials()
-        _ensure_provider_configs()
-    return probe_matrix(
-        _model_conns(gateway),
-        list(llm.HARNESS_PRESETS),
-        harness_cli=HARNESS_CLI,
-        force=force,
-        cache_key=digest(gateway_env(gateway)) if gateway else None,
-    )
-
-
-def stream_answer(model_key: str, harness: str, question: str, evidence: str, *, gateway=None):
-    """统一答案流：CLI 真实调用优先，未装 CLI 降级 API 直连并注入 note 事件。"""
-    mode, _path = harness_mode(harness)
-    if mode == "cli":
-        _expose_credentials()
-        with ExitStack() as stack:
-            options = {}
-            if harness in {"PI", "OpenCode"}:
-                conn = llm.model_connection(model_key, gateway)
-                if not conn["base"] or not conn["key"] or conn["key"].startswith("<"):
-                    yield {"type": "error", "text": "模型网关缺少配置，请在管理后台设置 Verify LM（VERIFY_LM_API_KEY）"}
-                    return
-                if gateway is None:
-                    _expose_gateway()
-                    options["pi_agent_dir"] = _ensure_provider_configs()
-                else:
-                    options["env_overrides"] = {"VERIFY_LM_BASE_URL": conn["base"], "VERIFY_LM_API_KEY": conn["key"],
-                                                "VERIFY_LM_AUTH_SCHEME": conn["scheme"]}
-                    models = _enabled_model_configs()
-                    if harness == "PI":
-                        directory = stack.enter_context(TemporaryDirectory(prefix="kb-playground-pi-"))
-                        options["pi_agent_dir"] = provider_config.ensure_pi_agent_dir(models, conn["base"], directory=directory)
-                    else:
-                        provider_config.ensure_opencode_config(models)
-            yield from cli_stream(harness, question, model_label=llm.MODELS[model_key]["label"],
-                                  model_id=llm.cfg_model_id(model_key), **options)
+def stream_answer(harness: str, question: str, *, gateway: JudgeConfig):
+    """同一请求的模型、网关和子进程配置来自同一份裁判设置。"""
+    if harness not in HARNESS_CLI or resolve_harness(harness)[0] != "cli":
+        yield {"type": "error", "text": "该 CLI 不可用，请重新检测。"}
         return
-    if harness in HARNESS_CLI:
-        yield {"type": "note", "text": f"{harness} CLI 未安装，已降级为 API 直连模式"}
-    yield from llm.answer_stream(model_key, harness, question, evidence, gateway=gateway)
 
-
-def _expose_gateway() -> None:
-    """把 .env 的火山网关注入进程环境（CLI 配置 ${ENV} 插值用）。"""
-    from src.harness.paths import expose_gateway_env
-
-    expose_gateway_env(llm.GATEWAY["base"], llm.GATEWAY["key"])
-
-
-def _expose_credentials() -> None:
-    """把 .env 中的凭据类条目（DEEPSEEK_API_KEY / ANTHROPIC_* 等）注入进程环境。"""
-    from src.harness.paths import expose_credential_env
-
-    expose_credential_env(llm._ENV)
-    # DSH 桥接火山 KEY：DEEPSEEK_API_KEY 未显式配置时复用火山网关 KEY
-    # （配合 DSH_BASE_URL 指向方舟 Anthropic 兼容端点即真实推理）
-    os.environ.setdefault("DEEPSEEK_API_KEY", llm.GATEWAY["key"])
-
-
-def _gateway_configured() -> bool:
-    key = llm.GATEWAY["key"]
-    return bool(llm.GATEWAY["base"] and key and not key.startswith("<"))
-
-
-def _enabled_model_configs() -> list[dict]:
-    return [
-        {"id": v["model_id"], "label": v["label"]}
-        for v in llm.MODELS.values() if v.get("enabled") and v.get("model_id")
-    ]
-
-
-def _ensure_provider_configs() -> str | None:
-    """为全部 enabled 模型生成 PI/Opencode 的 OpenAI 兼容 provider 配置。"""
-    if not _gateway_configured():
-        return None
-    models = _enabled_model_configs()
-    provider_config.ensure_opencode_config(models)
-    return provider_config.ensure_pi_agent_dir(models, base_url=llm.GATEWAY["base"])
+    models = [{"id": gateway.model, "label": gateway.model}]
+    env = {**gateway_env(gateway), "VERIFY_LM_MODEL": gateway.model}
+    with TemporaryDirectory(prefix="kb-playground-") as directory:
+        options = {}
+        if harness == "PI":
+            options["pi_agent_dir"] = provider_config.ensure_pi_agent_dir(
+                models, gateway.base_url, directory=directory,
+            )
+        elif harness == "OpenCode":
+            env["OPENCODE_CONFIG"] = provider_config.ensure_opencode_config(models, directory=directory)
+        elif harness == "DSH":
+            env["DEEPSEEK_API_KEY"] = gateway.api_key
+        elif harness == "Claude Code":
+            # Claude 使用独立的 Anthropic 协议凭据，不能把裁判网关密钥转发到另一个端点。
+            env = {"ANTHROPIC_MODEL": gateway.model}
+        yield from cli_stream(harness, question, model_label=gateway.model, model_id=gateway.model,
+                              env_overrides=env, **options)
