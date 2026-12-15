@@ -7,13 +7,11 @@ test.describe("后端 API 契约", () => {
     expect(await r.json()).toEqual({ ok: true });
   });
 
-  test("leaderboard：仅公开基线与审核通过的提交", async ({ request }) => {
+  test("leaderboard：只公开审核通过的真实提交", async ({ request }) => {
     const r = await request.get("/api/v1/leaderboard");
     expect(r.ok()).toBeTruthy();
     const data = await r.json();
-    const types = data.entries.map((e: { type: string }) => e.type);
-    expect(types.filter((t: string) => t === "baseline")).toHaveLength(1);
-    expect(types.filter((t: string) => t === "mock")).toHaveLength(0);
+    expect(data.entries.every((e: { type: string }) => e.type === "real")).toBe(true);
     expect(data.entries.every((e: { status: string; verified: boolean }) => e.status === "verified" && e.verified)).toBe(true);
     const roster = data.planned_roster.entries;
     expect(roster).toHaveLength(12); // 7 Harness（含 Claude Code）+ 5 模型

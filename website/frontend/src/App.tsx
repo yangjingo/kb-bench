@@ -3,14 +3,10 @@ import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import Footer from "./components/Footer";
 import Nav from "./components/Nav"; // 关键交互组件不懒加载：路由切换时导航保持稳定
 import { AuthProvider } from "./components/AuthProvider";
-import { api } from "./api/client";
 import Home from "./pages/Home";
 
 const Evalsets = lazy(() => import("./pages/Evalsets"));
-const Leaderboard = lazy(() => {
-  void api.leaderboard().catch(() => {});
-  return import("./pages/Leaderboard");
-});
+const Leaderboard = lazy(() => import("./pages/Leaderboard"));
 const Playground = lazy(() => import("./pages/Playground"));
 const Submit = lazy(() => import("./pages/Submit"));
 const Faq = lazy(() => import("./pages/Faq"));

@@ -1,38 +1,19 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import DatasetLeaderboard from "../components/DatasetLeaderboard";
 import { api, fmtPct } from "../api/client";
+import { getDatasetCatalog } from "../api/datasets";
 import EvaluationReport from "../components/EvaluationReport";
 import PublicDataStatus from "../components/PublicDataStatus";
 import { usePublicData } from "../hooks/use-public-data";
-import type { LeaderboardEntry } from "../types/dto";
 
-type MetricKey = "overall" | "L1" | "L2" | "L3" | "retrieval_hit";
 type View = "detail" | "matrix";
 
-const METRICS: { key: MetricKey; label: string }[] = [
-  { key: "overall", label: "总体通过率" },
-  { key: "L1", label: "L1 通过率" },
-  { key: "L2", label: "L2 通过率" },
-  { key: "L3", label: "L3 通过率" },
-  { key: "retrieval_hit", label: "检索命中率" },
-];
+const DEMO = "demo950@demo950";
 
-const TYPES = [
-  { key: "all", label: "全部" },
-  { key: "baseline", label: "官方基线" },
-  { key: "real", label: "真实提交" },
-];
 const DETAIL_METRICS = ["L1", "L2", "L3", "retrieval_hit"] as const;
 
-const metricLabel = (m: MetricKey) => METRICS.find((x) => x.key === m)?.label ?? "";
-
-function metricOf(e: LeaderboardEntry, m: MetricKey): number | null {
-  if (m === "overall" || m === "retrieval_hit") return e[m] ?? null;
-  return e.by_difficulty[m] ?? null;
-}
-
-const displayScore = (value: number | null) => value === null ? "—" : fmtPct(value);
+const displayScore = (value: number | null | undefined) => value == null ? "—" : fmtPct(value);
 
 function cellClass(v: number | null): string {
   if (v == null) return "mc-na";
@@ -41,49 +22,49 @@ function cellClass(v: number | null): string {
   return "mc-low";
 }
 
-function TypeBadge({ e }: { e: LeaderboardEntry }) {
-  if (e.type === "baseline")
-    return (
-      <>
-        <span className="pill base" title={e.note}>基线</span>{" "}
-        <span className="pill ok">已校验</span>
-      </>
-    );
-  if (e.status === "pending" || !e.verified)
-    return (
-      <>
-        <span className="pill base" title={e.note}>真实</span>{" "}
-        <span className="pill pending" title="该结果待管理员核实，未经核实的分数仅供参考">⏳ 未核实</span>
-      </>
-    );
-  return (
-    <>
-      <span className="pill base" title={e.note}>真实</span>
-      {e.verified && <span className="pill ok">已校验</span>}
-    </>
-  );
-}
-
 export default function Leaderboard() {
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
+  const { data: catalog, failed, refresh } = usePublicData(getDatasetCatalog);
   const dataset = search.get("dataset");
-  return dataset ? <DatasetLeaderboard key={dataset} dataset={dataset} /> : <OverallLeaderboard />;
+  const active = dataset || DEMO;
+  // The original Demo950 board is still available independently of the frozen catalog.
+  const ids = new Set([DEMO, ...(catalog ?? []).map((item) => item.dataset_id)]);
+  const selector = (
+    <div className="filter-group">
+      <span className="filter-label">数据集</span>
+      <div className="filter-row lb-datasets" role="group" aria-label="数据集">
+        {[...ids].map((id) => (
+          <button key={id} type="button" className={`chip${active === id ? " on" : ""}`}
+            aria-pressed={active === id} title={id}
+            onClick={() => {
+              if (id !== active) setSearch(id === DEMO ? {} : { dataset: id });
+            }}>
+            {id === DEMO ? "Demo950" : id}
+          </button>
+        ))}
+        {(!catalog || failed) && <PublicDataStatus label="数据集" failed={failed} retry={refresh} />}
+      </div>
+    </div>
+  );
+
+  return dataset
+    ? <DatasetLeaderboard key={dataset} dataset={dataset} selector={selector} />
+    : <OverallLeaderboard selector={selector} showGroups={catalog?.some((item) => item.dataset_id === DEMO)} />;
 }
 
-function OverallLeaderboard() {
+function OverallLeaderboard({ selector, showGroups }: { selector: ReactNode; showGroups?: boolean }) {
   const { data: lb, failed, refresh } = usePublicData(api.leaderboard);
   const [search] = useSearchParams();
   const { hash } = useLocation();
   const navigate = useNavigate();
   const view: View = search.get("view") === "matrix" ? "matrix" : "detail";
-  const metric = METRICS.find(({ key }) => key === search.get("metric"))?.key ?? "overall";
-  const type = TYPES.find(({ key }) => key === search.get("type"))?.key ?? "all";
   const query = search.get("q") ?? "";
   const evaluation = search.get("evaluation");
-  const extraMetrics = DETAIL_METRICS.filter((key) => key !== metric);
 
   function updateFilter(name: string, value?: string) {
     const next = new URLSearchParams(search);
+    next.delete("metric");
+    next.delete("type");
     if (value) next.set(name, value);
     else next.delete(name);
     navigate({ search: next.toString(), hash }, { replace: true });
@@ -109,19 +90,18 @@ function OverallLeaderboard() {
     let rank = 0;
     let previous: number | null = null;
     return [...lb.entries]
-      .sort((a, b) => (metricOf(b, metric) ?? -1) - (metricOf(a, metric) ?? -1))
+      .sort((a, b) => (b.overall ?? -1) - (a.overall ?? -1))
       .map((entry, index) => {
-        const score = metricOf(entry, metric);
+        const score = entry.overall ?? null;
         if (score !== previous) rank = index + 1;
         previous = score;
         return { entry, score, rank: score === null ? null : rank };
       })
       .filter(({ entry }) => {
-        if (type !== "all" && entry.type !== type) return false;
         const text = `${entry.model} ${entry.harness} ${entry.id} ${entry.config}`.toLowerCase();
         return terms.every((term) => text.includes(term));
       });
-  }, [lb, metric, type, query]);
+  }, [lb, query]);
 
   const matrix = useMemo(() => {
     if (view !== "matrix" || !entries.length) return null;
@@ -143,9 +123,10 @@ function OverallLeaderboard() {
           <h1>
             <span className="grad">排行榜</span><span className="leaderboard-dimensions">Model × Harness × KB</span>
           </h1>
-          <p className="sub">查看 Demo950 全量 30 题评测中已公开的成绩。</p>
+          <p className="sub">Demo950 历史榜按 30 题的总体通过率排名。</p>
           <div className="lb-links">
-            <Link className="chip" to="/evalsets">查看题型与示例</Link>
+            <Link className="chip" to={`/evalsets?dataset=${encodeURIComponent(DEMO)}`}>查看题型与示例</Link>
+            {showGroups && <Link className="chip" to={`?dataset=${encodeURIComponent(DEMO)}`}>查看 Demo950 分组榜</Link>}
           </div>
         </div>
       </header>
@@ -170,51 +151,22 @@ function OverallLeaderboard() {
                   </button>
                 </div>
               </div>
-              <div className="filter-group">
-                <span className="filter-label">指标</span>
-                <div className="filter-row">
-                  {METRICS.map((m) => (
-                    <button
-                      key={m.key}
-                      className={`chip${metric === m.key ? " on" : ""}`}
-                      aria-pressed={metric === m.key}
-                      onClick={() => updateFilter("metric", m.key === "overall" ? undefined : m.key)}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="filter-group">
-                <span className="filter-label">类型</span>
-                <div className="filter-row">
-                  {TYPES.map((t) => (
-                    <button
-                      key={t.key}
-                      className={`chip${type === t.key ? " on" : ""}`}
-                      aria-pressed={type === t.key}
-                      onClick={() => updateFilter("type", t.key === "all" ? undefined : t.key)}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {selector}
             </div>
           </div>
 
           <div className="lb-results">
             {(!lb || failed) && <PublicDataStatus label="榜单" failed={failed} retry={refresh} />}
-            {lb && <p className="lb-count" role="status">{entries.length} / {lb.entries.length} 个组合 · 按{metricLabel(metric)}排序</p>}
-            {lb && !entries.length && <p className="lb-empty">没有匹配的组合。可清除搜索或切换提交类型。</p>}
+            {lb && <p className="lb-count" role="status">{entries.length} / {lb.entries.length} 个组合 · 按总体通过率排序</p>}
+            {lb && !entries.length && <p className="lb-empty">{lb.entries.length ? "没有匹配的组合，请清除搜索后重试。" : "该版本暂无公开成绩。"}</p>}
             {lb && view === "detail" && (
               <div className="table-wrap lb-detail-table" data-testid="lb-detail">
                 <table>
                   <thead>
                     <tr>
-                      <th scope="col">排名</th><th scope="col">Model × Harness</th><th scope="col" className="lb-extra">类型</th>
-                      <th scope="col" aria-sort="descending">{metricLabel(metric)}</th>
-                      {extraMetrics.map((key) => (
+                      <th scope="col">排名</th><th scope="col">Model × Harness</th>
+                      <th scope="col" aria-sort="descending">总体通过率</th>
+                      {DETAIL_METRICS.map((key) => (
                         <th scope="col" className="lb-extra" key={key}>{key === "retrieval_hit" ? "检索命中" : key}</th>
                       ))}
                       <th scope="col" className="lb-extra">日期</th>
@@ -230,15 +182,13 @@ function OverallLeaderboard() {
                               {e.model} <span className="sys-sub">×</span> {e.harness}
                             </div>
                             <div className="sys-sub lb-extra">{e.config || e.id}</div>
-                            {e.type === "baseline" && <small className="lb-mobile-label">官方基线</small>}
                           </td>
-                          <td className="lb-extra"><TypeBadge e={e} /></td>
                           <td className="num-cell">
                             {displayScore(score)}
                             {score !== null && <div className="score-bar" aria-hidden="true"><i style={{ width: `${score * 100}%` }} /></div>}
                           </td>
-                          {extraMetrics.map((key) => (
-                            <td className="num-cell lb-extra" key={key}>{displayScore(metricOf(e, key))}</td>
+                          {DETAIL_METRICS.map((key) => (
+                            <td className="num-cell lb-extra" key={key}>{displayScore(key === "retrieval_hit" ? e.retrieval_hit : e.by_difficulty[key])}</td>
                           ))}
                           <td className="num-cell lb-extra">{e.date}</td>
                         </tr>
@@ -267,7 +217,7 @@ function OverallLeaderboard() {
                             {matrix.models.map((m) => {
                               const e = matrix.map.get(`${m}||${h}`);
                               if (!e) return <td key={m} className="matrix-cell mc-na">—</td>;
-                              const v = metricOf(e, metric);
+                              const v = e.overall;
                               return (
                                 <td key={m} className={`matrix-cell ${cellClass(v)}`}>{displayScore(v)}</td>
                               );
@@ -277,7 +227,7 @@ function OverallLeaderboard() {
                       </tbody>
                     </table>
                   </div>
-                  <p className="lb-note">单元格显示{metricLabel(metric)}。— 表示该组合或指标暂无数据。</p>
+                  <p className="lb-note">单元格显示总体通过率。— 表示该组合暂无数据。</p>
                 </>
             )}
           </div>

@@ -20,32 +20,22 @@ test.describe("页面渲染与控制台错误监控", () => {
 });
 
 test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
-  test("类型 / 指标筛选与矩阵视图", async ({ page }) => {
+  test("历史榜只展示公开成绩，空榜没有预置基线", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
-    await page.goto("/leaderboard");
-
-    // 行数动态断言（避免写链路测试数据干扰写死值）
     const apiData = await (await page.request.get("/api/v1/leaderboard")).json();
-    const total = apiData.entries.length;
-    const realCount = apiData.entries.filter((e: { type: string }) => e.type === "real").length;
-
+    await page.goto("/leaderboard");
     const detail = page.getByTestId("lb-detail");
-    const rows = detail.locator("tbody tr");
-    await expect(rows).toHaveCount(total);
+    await expect(detail.locator("tbody tr")).toHaveCount(apiData.entries.length);
+    await expect(page.getByRole("button", { name: "Demo950", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".filter-groups")).not.toContainText("指标");
+    await expect(page.locator(".filter-groups")).not.toContainText("官方基线");
+    await expect(detail.locator("th[aria-sort]")).toHaveText("总体通过率");
 
-    await page.getByRole("button", { name: "真实提交" }).click();
-    await expect(rows).toHaveCount(realCount);
-    await expect(page.getByRole("button", { name: "真实提交" })).toHaveClass(/on/);
-
-    await page.getByRole("button", { name: "L1 通过率" }).click();
-    await expect(page.getByRole("button", { name: "L1 通过率" })).toHaveClass(/on/);
-
-    // 矩阵视图
-    await page.getByRole("button", { name: "全部", exact: true }).click();
-    await page.getByRole("button", { name: "矩阵总览" }).click();
-    const matrix = page.getByTestId("lb-matrix");
-    await expect(matrix.locator("thead th").first()).toContainText("Harness");
+    await page.route("**/api/v1/leaderboard", (route) => route.fulfill({ json: { ...apiData, entries: [] } }));
+    await page.reload();
+    await expect(page.getByText("该版本暂无公开成绩。")).toBeVisible();
+    await expect(page.getByTestId("lb-detail").locator("tbody tr")).toHaveCount(0);
 
     // 待评测名单
     await expect(page.getByText("待评测名单（预留槽位）")).toBeVisible();
@@ -54,7 +44,7 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
 
   test("搜索保留原榜名次，筛选可从链接恢复", async ({ page }) => {
     const source = await (await page.request.get("/api/v1/leaderboard")).json();
-    const example = source.entries[0];
+    const example = { config: "", date: "2026-12-15", verified: true, type: "real" };
     await page.route("**/api/v1/leaderboard", (route) => route.fulfill({ json: {
       ...source,
       entries: [
@@ -62,23 +52,23 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
         { ...example, id: "fixture-beta", model: "Beta Search", harness: "DSH", overall: 0.83, by_difficulty: {} },
       ],
     } }));
-    await page.goto("/leaderboard");
+    await page.goto("/leaderboard?metric=L3");
     const search = page.getByRole("searchbox", { name: "查找组合" });
     await search.fill("beta dsh");
     const rows = page.getByTestId("lb-detail").locator("tbody tr");
     await expect(rows).toHaveCount(1);
     await expect(rows.first().locator("td").first()).toHaveText("2");
-    await page.getByRole("button", { name: "L3 通过率" }).click();
+    await expect(page).not.toHaveURL(/metric=/);
     await page.reload();
     await expect(search).toHaveValue("beta dsh");
-    await expect(page.getByRole("button", { name: "L3 通过率" })).toHaveAttribute("aria-pressed", "true");
-    await expect(rows.first().locator("td").first()).toHaveText("—");
+    await expect(rows.first().locator("td").first()).toHaveText("2");
+    await expect(rows.first()).toContainText("83.0%");
     await page.getByRole("button", { name: "矩阵总览" }).click();
     await expect(page.getByTestId("lb-matrix").getByText("Beta Search")).toBeVisible();
     await expect(page.getByTestId("lb-matrix").getByText("Alpha Search")).toHaveCount(0);
   });
 
-  test("公开排行榜只加载总榜", async ({ page }) => {
+  test("默认历史榜不请求版本分组", async ({ page }) => {
     const groupRequests: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname.startsWith("/api/v2/leaderboards")) groupRequests.push(request.url());
@@ -89,6 +79,43 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     await expect(page.getByRole("link", { name: "查看评测分组" })).toHaveCount(0);
     await expect(page.locator("#evaluation-report")).toHaveCount(0);
     expect(groupRequests).toEqual([]);
+  });
+
+  test("按公开目录切换数据集、恢复版本链接并清除跨榜筛选", async ({ page }) => {
+    const items = ["demo950@demo950", "fixture@one", "fixture@two", "private@v1"].map((dataset_id) => ({
+      dataset_id, status: "frozen", visibility: dataset_id.startsWith("private") ? "hidden" : "public",
+    }));
+    await page.route(/\/api\/v2\/datasets\?/, (route) => route.fulfill({ json: { items, next_cursor: null } }));
+    await page.route(/\/api\/v2\/leaderboards\?/, (route) => {
+      const dataset = new URL(route.request().url()).searchParams.get("dataset");
+      return route.fulfill({ json: { items: dataset === "fixture@one" ? [
+        { board_id: "board_first", partition: "server_verified", environment_protocol: "Pi" },
+        { board_id: "board_second", partition: "server_verified", environment_protocol: "external" },
+      ] : [] } });
+    });
+    await page.route(/\/api\/v2\/leaderboards\/board_\w+\/entries\?/, (route) => {
+      const model = route.request().url().includes("board_first") ? "First" : "Second";
+      return route.fulfill({ json: { items: [{ submission_id: model, rank: 1, model, harness: "Demo",
+        summary: { overall: 75 } }], next_cursor: null } });
+    });
+    await page.goto("/leaderboard?type=baseline&q=foo&metric=L1");
+    const datasets = page.getByRole("group", { name: "数据集" });
+    await expect(datasets.getByRole("button")).toHaveCount(3);
+    await datasets.getByText("fixture@one").click();
+    await expect(page).toHaveURL(/\/leaderboard\?dataset=fixture%40one$/);
+    await expect(page.getByTestId("lb-detail")).toContainText("First × Demo");
+    await page.getByRole("button", { name: /external/ }).click();
+    await expect(page.getByTestId("lb-detail")).toContainText("Second × Demo");
+    await page.reload();
+    await expect(datasets.getByText("fixture@one")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("lb-detail")).toContainText("Second × Demo");
+    await datasets.getByText("fixture@two").click();
+    await expect(page).toHaveURL(/\/leaderboard\?dataset=fixture%40two$/);
+    await expect(page.getByText("该版本暂无公开成绩。")).toBeVisible();
+    await expect(page.getByTestId("lb-detail")).toHaveCount(0);
+    await datasets.getByText("Demo950").click();
+    await expect(page).toHaveURL(/\/leaderboard$/);
+    await expect(page.getByTestId("lb-detail")).toBeVisible();
   });
 
   test("终端版本展示独立的已审核成绩", async ({ page }) => {
@@ -726,10 +753,22 @@ test.describe("其它页面交互", () => {
     expect(JSON.parse(copied)).toEqual(JSON.parse((await sample.locator("pre").textContent())!));
   });
 
-  test("首页包含架构图板块", async ({ page }) => {
+  test("首页显示数据构造方案和公开榜单统计，不再展示默认基线", async ({ page }) => {
+    const source = await (await page.request.get("/api/v1/leaderboard")).json();
+    const scores = source.entries.map((entry: { overall: number }) => entry.overall);
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: /数据同步与服务架构/ })).toBeVisible();
-    await expect(page.getByRole("img", { name: /KB-Bench 数据同步与服务架构图/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "评测题是怎么构造出来的" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /数据同步与服务架构/ })).toHaveCount(0);
+    const stats = page.locator(".home-hero .stats");
+    await expect(stats).not.toContainText("官方基线");
+    await expect(stats.locator(".stat").filter({ hasText: "历史榜公开成绩" }).locator(".num"))
+      .toHaveText(String(scores.length));
+    const best = stats.locator(".stat").filter({ hasText: "历史榜最高通过率" }).locator(".num");
+    await expect(best).toHaveText(scores.length ? `${(Math.max(...scores) * 100).toFixed(1)}%` : "—");
+    await page.route("**/api/v1/leaderboard", (route) => route.fulfill({ json: { ...source, entries: [] } }));
+    await page.reload();
+    await expect(stats.locator(".stat").filter({ hasText: "历史榜公开成绩" }).locator(".num")).toHaveText("0");
+    await expect(best).toHaveText("—");
   });
 
   test("导航七入口点击切换", async ({ page }) => {

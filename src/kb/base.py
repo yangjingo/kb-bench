@@ -1,8 +1,7 @@
 """统一 KB 接入层：协议定义。
 
 约定：一切被测/引用的知识库都实现 BaseKB，分两种形态：
-- 检索型（retrieval）：本地 chunks 索引，提供 search()/get()，
-  由 harness 的 AgenticRAG 消费（评测线① knowledge）。
+- 检索型（retrieval）：本地 chunks 索引，提供 search()/get()。
 - QA 型（qa）：远程知识服务端到端问答，提供 qa() 返回 answer + 证据引用，
   由 harness 直接评测（评测线② e2e，如 WeKnora）。
 
@@ -19,7 +18,7 @@ class BaseKB:
     name: str = "base"  # 注册名 / 结果标注用
     kind: str = "unknown"  # retrieval | qa
 
-    # ---------- 检索型接口（评测线①：AgenticRAG 检索源） ----------
+    # ---------- 检索型接口 ----------
     def search(self, query: str, top_k: int = 5) -> list[dict]:
         """返回 [{id, score, text, ...}]，按相关度降序。"""
         raise NotImplementedError(f"{self.name} 不支持检索（仅 QA 型 KB）")

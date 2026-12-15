@@ -5,7 +5,7 @@
 mcp_kb_server kb_search 完全一致（文本工具唯一实现在 synth.textutil）。
 
 形态说明（对齐 WeKnora，供 MCP 层一视同仁地封装）：
-- 检索型 search()/get()：始终可用，评测线① AgenticRAG 的检索源。
+- 检索型 search()/get()：始终可用。
 - QA 型 qa()：可选。仅在配置了 VERIFY_LM_* 时启用，用 LLM 在检索片段上做
   端到端回答，并复用与 WeKnora 相同的结果契约（answer/chunk_ids/reference_texts）。
   未配置模型时显式返回 error，**不伪造答案**。

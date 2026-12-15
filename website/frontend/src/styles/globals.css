@@ -434,6 +434,8 @@ body {
   border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface);
 }
 .lb-toolbar .filter-groups { margin-bottom: 0; gap: 8px; }
+.lb-datasets { flex: 1; min-width: 0; }
+.lb-datasets .chip, .leaderboard-hero .badge { max-width: 100%; overflow-wrap: anywhere; }
 .lb-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .lb-search label { display: grid; flex: 0 1 28rem; gap: 4px; min-width: 0; font-size: 13px; font-weight: 650; }
 .lb-search input {
@@ -444,12 +446,11 @@ body {
 .lb-detail-table .score-bar { width: min(105px, 100%); }
 .lb-detail-table th, .lb-detail-table td:last-child { white-space: nowrap; }
 .lb-detail-table th:first-child { width: 4.2rem; }
-.lb-mobile-label { display: none; }
 .lb-method { color: var(--muted); font-size: 13px; margin-top: 14px; }
 .lb-method summary { color: var(--brand); cursor: pointer; font-weight: 600; }
 .lb-method p { margin-top: 5px; }
 @media (max-width: 640px) {
-  .lb-toolbar .filter-group { display: grid; grid-template-columns: 2.3rem minmax(0, 1fr); align-items: start; gap: 8px; }
+  .lb-toolbar .filter-group { display: grid; grid-template-columns: 3.2em minmax(0, 1fr); align-items: start; gap: 8px; }
   .lb-toolbar .filter-label { min-width: 0; padding-top: 5px; }
   .lb-toolbar .filter-row .chip { padding: 4px 9px; font-size: 12px; }
   .lb-detail-table table { min-width: 0; table-layout: fixed; }
@@ -458,7 +459,6 @@ body {
   .lb-detail-table th[aria-sort] { width: 29%; }
   .lb-detail-table .sys-name { overflow-wrap: anywhere; }
   .lb-detail-table .lb-extra { display: none; }
-  .lb-mobile-label { display: block; font-size: 11px; color: var(--muted); }
 }
 .seg { display: inline-flex; background: var(--info-soft); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
 .seg button {

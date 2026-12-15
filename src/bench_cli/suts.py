@@ -1,13 +1,13 @@
 """SUT（被测系统）工厂：Model × Agent(Harness) × KB 三轴组合。
 
 轴定义（对齐 harbor 的 dataset×agent×model 语义 + evalscope 的 model 参数面）：
-  Agent  -a        执行器：agentic-rag（内置 DSPy ReAct-lite）/ kb-qa（KB 端到端 QA）
+  Agent  -a        执行器：kb-qa（KB 端到端 QA）
                    / claude-code / opencode / pi / dsh（Agent Harness CLI）
   KB     --kb      知识源：local（本地文件索引，检索型）/ weknora（远程 KB，QA 型）/ none
-  Model  -m        模型：harness 经 CLI 模板 volc/{model} 注入；内置 agent 覆盖 DSPy LM
+  Model  -m        模型：harness 经 CLI 模板 volc/{model} 注入
 
 统一契约：SUT.answer(question) -> dict{answer, steps, queries, chunk_ids, evidences, error}
-评测循环只认这个契约；重依赖（dspy / mlflow）一律 lazy import，harness 模式零模型依赖。
+评测循环只认这个契约。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 from harness.registry import CMD_ENV
 
-BUILTIN_AGENTS = ("agentic-rag", "kb-qa")
+BUILTIN_AGENTS = ("kb-qa",)
 
 # CLI slug → registry key（registry 的 key 带空格，CLI 用 slug）
 HARNESS_SLUGS: dict[str, str] = {
@@ -67,20 +67,6 @@ class ModelConfig:
         if self.api_key:
             return self.api_key
         return os.getenv(self.api_key_env, "") if self.api_key_env else ""
-
-    def as_dspy_kwargs(self) -> dict:
-        """构造 dspy.LM kwargs；未显式给网关+模型时回退 .env 的 VERIFY_LM。"""
-        if not (self.model and self.api_url):
-            from harness.config import verify_lm
-
-            return verify_lm().as_dspy()
-        kwargs: dict = {
-            "model": f"openai/{self.model}",
-            "api_base": self.api_url,
-            "api_key": self.resolved_api_key() or "EMPTY",
-        }
-        kwargs.update(self.args)
-        return kwargs
 
     def as_dict(self) -> dict:
         return {
@@ -176,70 +162,6 @@ class HarnessCliSUT:
         }
 
 
-class AgenticRagSUT:
-    """内置基线：KB 检索 + DSPy ReAct-lite 循环（需要检索型 KB）。"""
-
-    kind = "rag-baseline"
-
-    def __init__(
-        self, kb, model_cfg: ModelConfig | None = None,
-        top_k: int = 3, max_steps: int = 3, use_mlflow: bool = True,
-    ):
-        import dspy
-
-        from harness.rag_baseline import AgenticRAG
-
-        if kb is None:
-            raise ValueError("agentic-rag 需要检索型 KB（--kb local），不能为 none")
-        self.model_cfg = model_cfg or ModelConfig()
-        dspy.configure(lm=dspy.LM(**self.model_cfg.as_dspy_kwargs()))
-        if use_mlflow:
-            self._setup_mlflow()
-        self.kb = kb
-        self.sut = AgenticRAG(kb, top_k=top_k, max_steps=max_steps)
-        self.top_k, self.max_steps = top_k, max_steps
-
-    @staticmethod
-    def _setup_mlflow() -> None:
-        from harness.config import mlflow_artifact_root, mlflow_experiment, mlflow_tracking_uri
-
-        try:
-            import mlflow
-
-            mlflow.set_tracking_uri(mlflow_tracking_uri())
-            try:
-                mlflow.create_experiment(
-                    mlflow_experiment() + "-harness", artifact_location=mlflow_artifact_root()
-                )
-            except Exception:  # noqa: BLE001
-                pass
-            mlflow.set_experiment(mlflow_experiment() + "-harness")
-            mlflow.dspy.autolog(log_traces=True)
-            print("[mlflow] tracing enabled", flush=True)
-        except Exception as e:  # noqa: BLE001
-            print("[mlflow] disabled: " + str(e)[:120], flush=True)
-
-    def label(self) -> str:
-        return f"AgenticRAG（{self.model_cfg.label()}）"
-
-    def describe_line(self) -> str:
-        return f"AgenticRAG · model={self.model_cfg.label()} · top_k={self.top_k} · max_steps={self.max_steps}"
-
-    def answer(self, question: str) -> dict:
-        from harness.textutil import net_retry
-
-        pred = net_retry(lambda: self.sut(question=question))
-        evidences = [self.kb.get(c) or {"text": ""} for c in pred.chunk_ids]
-        return {
-            "answer": pred.answer,
-            "steps": pred.steps,
-            "queries": pred.queries,
-            "chunk_ids": pred.chunk_ids,
-            "evidences": evidences,
-            "error": pred.error,
-        }
-
-
 class KbQaSUT:
     """被测执行器 = KB 自带的端到端 QA（WeKnora qa / LocalKB qa，评测线②）。"""
 
@@ -278,15 +200,10 @@ def build_agent(
     name: str,
     kb,
     model_cfg: ModelConfig | None = None,
-    top_k: int = 3,
-    max_steps: int = 3,
     timeout: int = _HARNESS_TIMEOUT,
-    use_mlflow: bool = True,
 ):
     """三轴组装入口：Agent × KB × Model → SUT 实例。"""
     model_cfg = model_cfg or ModelConfig()
-    if name == "agentic-rag":
-        return AgenticRagSUT(kb, model_cfg=model_cfg, top_k=top_k, max_steps=max_steps, use_mlflow=use_mlflow)
     if name == "kb-qa":
         return KbQaSUT(kb, model_cfg=model_cfg)
     if name in HARNESS_SLUGS:

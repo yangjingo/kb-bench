@@ -8,7 +8,7 @@ import { usePublicData } from "../hooks/use-public-data";
 export default function Home() {
   const { data: lb, failed: boardFailed, refresh: refreshBoard } = usePublicData(api.leaderboard);
 
-  const baseline = lb?.entries.find((e) => e.type === "baseline");
+  const bestScore = lb?.entries.length ? Math.max(...lb.entries.map((entry) => entry.overall)) : null;
 
   return (
     <>
@@ -38,13 +38,13 @@ export default function Home() {
             </div>
             <div className="stat">
               <div className="num">{lb ? lb.entries.length : "—"}</div>
-              <div className="lab">已登记 Model × Harness 组合</div>
+              <div className="lab">Demo950 历史榜公开成绩</div>
             </div>
             <div className="stat">
               <div className="num">
-                {baseline ? <>{(baseline.overall * 100).toFixed(0)}<small>%</small></> : "—"}
+                {bestScore !== null ? <>{(bestScore * 100).toFixed(1)}<small>%</small></> : "—"}
               </div>
-              <div className="lab">官方基线通过率（AgenticRAG · 真实入版）</div>
+              <div className="lab">Demo950 历史榜最高通过率</div>
             </div>
           </div>
           {boardFailed && <PublicDataStatus label="榜单摘要" failed retry={refreshBoard} />}

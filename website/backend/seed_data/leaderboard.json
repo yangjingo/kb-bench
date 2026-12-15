@@ -20,42 +20,5 @@
       { "name": "Kimi K3.1 Pro", "kind": "模型", "status": "预留", "note": "模型槽位：Kimi K3.1 Pro，已接通真实 API" }
     ]
   },
-  "entries": [
-    {
-      "id": "deepseek-v4-pro__agentic-rag",
-      "model": "DeepSeek v4-pro",
-      "harness": "AgenticRAG",
-      "type": "baseline",
-      "verified": true,
-      "date": "2026-12-02",
-      "evalset": "v0.1 · 50题",
-      "config": "top_k=3 · max_steps=3",
-      "overall": 0.94,
-      "retrieval_hit": 0.98,
-      "by_difficulty": { "L1": 0.909, "L2": 1.0, "L3": 0.944 },
-      "by_type": { "fact": 0.929, "lookup": 0.875, "compare": 1.0, "multi-hop": 0.9, "calculation": 1.0 },
-      "injection_rate": 0.18,
-      "refuse_rate": 0.06,
-      "avg_steps": 1.32,
-      "note": "官方基线 · 50题全量 · 报告已入版 v0.1/reports/"
-    },
-    {
-      "id": "volcengine-deepseek-v4.1-flash__goldevidence-qa",
-      "model": "volcengine/deepseek-v4.1-flash",
-      "harness": "GoldEvidence-QA",
-      "type": "real",
-      "verified": true,
-      "date": "2026-12-07",
-      "evalset": "v0.1 · 50题",
-      "config": "gold evidence · temperature=0",
-      "overall": 0.6,
-      "retrieval_hit": 1.0,
-      "by_difficulty": { "L1": 0.5, "L2": 1, "L3": 0.5 },
-      "by_type": { "calculation": 1, "fact": 1, "lookup": 0, "multi-hop": 0 },
-      "injection_rate": 0,
-      "refuse_rate": 0,
-      "avg_steps": 0,
-      "note": "真实模型 5 题冒烟评测（证据直供模式）"
-    }
-  ]
+  "entries": []
 }

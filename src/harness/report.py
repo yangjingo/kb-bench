@@ -1,4 +1,4 @@
-"""评测报告生成：AgenticRAG 基线成绩 → Markdown（难度/策略/题型矩阵）。"""
+"""评测报告生成：评测成绩 → Markdown（难度/策略/题型矩阵）。"""
 
 from __future__ import annotations
 
@@ -39,10 +39,8 @@ def write_report(out_dir: str, rows: list[dict], meta: dict, suffix: str = "") -
         ("调用错误", f"{sum(1 for r in rows if r.get('error'))}/{len(rows)}"),
         ("平均检索步数", round(sum(r.get("steps", 0) for r in rows) / n, 2)),
     ]
-    title = meta.get("title", "AgenticRAG 基线评测报告")
-    baseline = meta.get("baseline") or (
-        f"AgenticRAG（top_k={meta.get('top_k', '-')}, max_steps={meta.get('max_steps', '-')}, LM=VERIFY_LM）"
-    )
+    sut = meta.get("sut", "—")
+    title = meta.get("title", f"{sut} 评测报告")
     accepted = meta.get("accepted_only")
     accepted_desc = f"（ACCEPTED 过滤={accepted}）" if accepted is not None else ""
     lines = [
@@ -50,7 +48,7 @@ def write_report(out_dir: str, rows: list[dict], meta: dict, suffix: str = "") -
         "",
         f"- 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"- 评测集: `{meta.get('evalset', '-')}`{accepted_desc}",
-        f"- 被测: {baseline}",
+        f"- 被测: {sut}",
         f"- 样本量: {len(rows)}",
         "",
         "## 总体",
@@ -71,7 +69,7 @@ def write_report(out_dir: str, rows: list[dict], meta: dict, suffix: str = "") -
                 f"### {r['id']} [{r.get('difficulty')}/{r.get('strategy')}]",
                 f"- Q: {r['question'][:120]}",
                 f"- 参考: {r['ref_answer'][:100]}",
-                f"- 基线: {(r['pred_answer'] or '(空)')[:100]}",
+                f"- 回答: {(r['pred_answer'] or '(空)')[:100]}",
                 f"- 缺失数值: {r['metrics']['missing_numbers'] or '-'} · 注入: {r['metrics']['injected_values'] or '-'} · 检索命中: {r['metrics']['retrieval_hit']}",
                 "",
             ]

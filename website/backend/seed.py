@@ -59,17 +59,6 @@ def main() -> None:
             "updated_at": lb["updated_at"],
         }))
         db.merge(models.Content(key="planned_roster", data=lb.get("planned_roster", {})))
-        for e in lb["entries"]:
-            db.merge(models.Submission(
-                id=e["id"], model=e["model"], harness=e["harness"], type=e["type"],
-                evalset_version=lb["evalset_version"], config=e.get("config", ""),
-                overall=e["overall"], retrieval_hit=e.get("retrieval_hit", 0.0),
-                by_difficulty=e.get("by_difficulty", {}), by_type=e.get("by_type", {}),
-                injection_rate=e.get("injection_rate", 0.0), refuse_rate=e.get("refuse_rate", 0.0),
-                avg_steps=e.get("avg_steps", 0.0), date=e.get("date", ""),
-                note=e.get("note", ""), verified=e.get("verified", False),
-                status="verified" if e.get("verified") else "mock",
-            ))
 
         db.merge(models.Content(key="evalsets", data=load("evalsets.json")))
         db.merge(models.Content(key="question_bank", data=load_bank()))

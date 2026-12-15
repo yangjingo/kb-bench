@@ -101,12 +101,7 @@ def test_leaderboard_contract():
     assert sum(1 for e in roster if e["kind"] == "Harness") == 7
     assert sum(1 for e in roster if e["kind"] == "模型") == 5
     assert {"PI", "OpenCode", "DSH", "AICO", "AIDO", "AIDA", "Claude Code"} <= {e["name"] for e in roster if e["kind"] == "Harness"}
-    baseline = next(e for e in data["entries"] if e["type"] == "baseline")
-    assert baseline["overall"] >= 0.9 and baseline["verified"] is True
-    for e in data["entries"]:
-        # 官方基线覆盖三档难度；新提交组合允许仅覆盖部分难度
-        floor = {"L1", "L2", "L3"} if e["type"] == "baseline" else {"L1"}
-        assert set(e["by_difficulty"]) >= floor
+    assert data["entries"] == []  # 初始化只写入评测集和名单，成绩由审核流程发布。
 
 
 def test_evalsets_contract():
