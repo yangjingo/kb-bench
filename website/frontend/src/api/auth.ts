@@ -32,6 +32,7 @@ export interface ReviewSubmission {
   review_revision: number;
   reviewed_set_id: string | null;
   assessment_set_id: string | null;
+  artifact_available?: boolean;
   summary: { overall: number; coverage: { submitted: number; expected: number }; complete: boolean } | null;
 }
 
@@ -48,6 +49,7 @@ export interface ManagedDataset {
   track: string;
   version: string;
   status: "draft" | "frozen" | "retired";
+  builtin?: boolean;
   visibility: "public" | "hidden";
   task_count?: number;
   dataset_digest?: string;
@@ -71,6 +73,13 @@ export interface VerifyLMSettings {
 
 type VerifyLMDraft = Omit<VerifyLMSettings, "has_api_key"> & { api_key?: string };
 type VerifyLMConnection = Omit<VerifyLMDraft, "model">;
+
+export interface DatasetSyncItem {
+  directory: string;
+  dataset_id?: string | null;
+  status: "imported" | "unchanged" | "error";
+  message?: string | null;
+}
 
 export class AdminApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -132,6 +141,7 @@ export const adminApi = {
   datasets: (cursor: string) => request<{ items: ManagedDataset[]; next_cursor: string | null }>(
     `/api/v2/datasets?owned=true&limit=25&cursor=${encodeURIComponent(cursor)}`,
   ),
+  syncDatasets: () => request<{ items: DatasetSyncItem[] }>("/api/auth/datasets/sync", "POST"),
   createDataset: (data: DatasetDraft) => request<ManagedDataset>("/api/v2/datasets", "POST", data),
   importDataset: (id: string, tasks: Record<string, unknown>[]) =>
     request<{ imported: number; task_count: number }>(`/api/v2/datasets/${encodeURIComponent(id)}/tasks/bulk`, "POST", { tasks }),

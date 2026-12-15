@@ -126,7 +126,7 @@ export default function Leaderboard() {
 
   return (
     <>
-      <header className="hero leaderboard-hero">
+      <header className="hero browse-hero leaderboard-hero">
         <div className="wrap">
           <div className="hero-badges">
             <span className="badge hl">评测集 {lb?.evalset_version ?? "…"}</span>

@@ -12,6 +12,7 @@ website/frontend/test-results/
 website/backend/pytest-of-*/
 website/backend/kb.db*
 benchmark/
+datasets/
 knowledge/
 mlartifacts/
 mlflow.db

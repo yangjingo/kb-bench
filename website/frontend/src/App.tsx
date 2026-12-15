@@ -6,10 +6,7 @@ import { AuthProvider } from "./components/AuthProvider";
 import { api } from "./api/client";
 import Home from "./pages/Home";
 
-const Evalsets = lazy(() => {
-  void api.evalsets().catch(() => {});
-  return import("./pages/Evalsets");
-});
+const Evalsets = lazy(() => import("./pages/Evalsets"));
 const Leaderboard = lazy(() => {
   void api.leaderboard().catch(() => {});
   return import("./pages/Leaderboard");

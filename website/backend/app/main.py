@@ -13,7 +13,9 @@ from anyio import to_thread
 
 from .api import router
 from .auth import router as auth_router
-from .db import Base, engine
+from .dataset_import import router as dataset_import_router
+from .dataset_service import register_demo_dataset
+from .db import Base, SessionLocal, engine
 from .evaluation_admission import queue_limits
 from .datasets_api import router as datasets_router
 from .evaluation_api import router as evaluation_router
@@ -48,6 +50,7 @@ async def _cache_headers(request, call_next):
 
 app.include_router(router)
 app.include_router(auth_router)
+app.include_router(dataset_import_router)
 app.include_router(verify_lm_router)
 app.include_router(evaluation_router)
 app.include_router(datasets_router)
@@ -91,6 +94,8 @@ def healthz() -> dict:
 def _create_tables() -> None:
     queue_limits()
     Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        register_demo_dataset(db)
 
 
 @app.on_event("startup")

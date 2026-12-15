@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from . import dataset_service as datasets
 from .db import get_db
@@ -18,6 +18,14 @@ router = APIRouter(prefix="/api/v2", generate_unique_id_function=operation_id)
 
 class StrictBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class DatasetAttribution(StrictBody):
+    credit: str = Field(min_length=1, max_length=300)
+    source_url: HttpUrl
+    license: str = Field(min_length=1, max_length=80)
+    license_url: HttpUrl
+    changes: str = Field(min_length=1, max_length=500)
 
 
 class DatasetDraft(StrictBody):
@@ -55,6 +63,42 @@ class BulkInput(StrictBody):
     tasks: list[TaskInput] = Field(min_length=1, max_length=2000)
 
 
+class OverviewDataset(BaseModel):
+    dataset_id: str
+    track: str
+    version: str
+    status: Literal["frozen", "retired"]
+    task_count: int
+    attribution: DatasetAttribution | None = None
+
+
+class OverviewCount(BaseModel):
+    difficulty: str
+    question_type: str
+    count: int
+
+
+class OverviewOption(BaseModel):
+    label: str
+    text: str
+
+
+class OverviewExample(BaseModel):
+    id: str
+    question: str
+    difficulty: str
+    question_type: str
+    format: str
+    options: dict[str, str] | list[OverviewOption] | None = None
+    output_schema: dict | None = None
+
+
+class DatasetOverview(BaseModel):
+    dataset: OverviewDataset
+    distribution: list[OverviewCount]
+    examples: list[OverviewExample]
+
+
 @router.get("/datasets")
 def list_datasets(response: Response, track: str = "", status: str = "", cursor: str = "",
                   limit: int = Query(50, ge=1, le=200), owned: bool = False,
@@ -89,6 +133,11 @@ def download_evalset(dataset_id: str, db=Depends(get_db), principal=Depends(auth
 def dataset_tasks(dataset_id: str, cursor: str = "", limit: int = Query(50, ge=1, le=200),
                   db=Depends(get_db), principal=Depends(authenticate)):
     return datasets.dataset_tasks(db, principal, dataset_id, cursor=cursor, limit=limit)
+
+
+@router.get("/datasets/{dataset_id}/overview", response_model_exclude_none=True)
+def get_dataset_overview(dataset_id: str, db=Depends(get_db), principal=Depends(authenticate)) -> DatasetOverview:
+    return datasets.dataset_overview(db, principal, dataset_id)
 
 
 @router.post("/datasets", status_code=201)

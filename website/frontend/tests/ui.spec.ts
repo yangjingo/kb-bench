@@ -166,25 +166,72 @@ test.describe("其它页面交互", () => {
     await expect(first.locator(".faq-a")).toBeVisible();
   });
 
-  test("公共数据加载失败可重试，切换页面可复用已读评测集", async ({ page }) => {
-    let reads = 0;
+  test("公开评测集目录加载失败可重试", async ({ page }) => {
     let fail = true;
-    await page.route("**/api/v1/evalsets", async (route) => {
-      reads++;
+    await page.route(/\/api\/v2\/datasets\?status=frozen&/, async (route) => {
       if (fail) return route.fulfill({ status: 503, json: {} });
       await route.continue();
     });
     await page.goto("/evalsets");
     await expect(page.getByRole("alert")).toContainText("暂时无法加载评测集数据");
-    const failedReads = reads;
     fail = false;
     await page.getByRole("button", { name: "重试" }).click();
     await expect(page.locator(".schema-fields tbody tr").first()).toBeVisible();
-    await page.locator(".nav-links").getByRole("link", { name: "首页" }).click();
-    await expect(page.getByRole("region", { name: "知识域总览" })).toBeVisible();
-    await page.locator(".nav-links").getByRole("link", { name: "评测集与示例" }).click();
-    await expect(page.locator(".schema-fields tbody tr").first()).toBeVisible();
-    expect(reads).toBe(failedReads + 1);
+  });
+
+  test("切换评测集版本更新分布与示例", async ({ page }) => {
+    const items = ["demo950@demo950", "aime25@2025", "knowledge-fixture@v2"].map((dataset_id) => ({
+      dataset_id, task_count: 1, visibility: "public", status: "frozen",
+      ...(dataset_id === "knowledge-fixture@v2" && { attribution: {
+        credit: "Public benchmark authors", source_url: "https://fixture.example", license: "CC BY 4.0",
+        license_url: "https://creativecommons.org/licenses/by/4.0/", changes: "Sample dataset",
+      } }),
+    }));
+    await page.route(/\/api\/v2\/datasets\?status=frozen&/, (route) => route.fulfill({ json: { items } }));
+    await page.route(/\/api\/v2\/datasets\/[^/]+\/overview$/, (route) => {
+      const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[4]);
+      const [track, version] = id.split("@");
+      const difficulty = track === "demo950" ? "L1" : "L5";
+      return route.fulfill({ json: {
+        dataset: { dataset_id: id, track, version, task_count: 1, status: "frozen" },
+        distribution: [{ difficulty, question_type: "fact", count: 1 }],
+        examples: [{ id: "sample", question: `${track} 的示例题`, difficulty, question_type: "fact", format: "short_answer" }],
+      } });
+    });
+    await page.setViewportSize({ width: 360, height: 700 });
+    await page.goto("/evalsets");
+    const toolbar = page.locator(".lb-toolbar");
+    const versions = toolbar.getByRole("navigation", { name: "公开评测集版本" });
+    const sources = toolbar.getByRole("group", { name: "评测集来源" });
+    const demo = versions.getByRole("link", { name: "demo950", exact: true });
+    const knowledge = versions.getByRole("link", { name: /knowledge-fixture.*v2/ });
+    await expect(demo).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("table", { name: "难度 × 题型" })).toContainText("L1");
+    await sources.getByRole("button", { name: "公开基准" }).click();
+    await expect(sources.getByRole("button", { name: "公开基准" })).toHaveAttribute("aria-pressed", "true");
+    await expect(demo).toHaveCount(0);
+    const aime = versions.getByRole("link", { name: /aime25/ });
+    await expect(aime).toHaveAttribute("aria-current", "page");
+    await toolbar.getByRole("searchbox", { name: "查找评测集" }).fill("v2");
+    await expect(versions.getByRole("link")).toHaveCount(1);
+    await expect(knowledge).toBeVisible();
+    await toolbar.getByRole("button", { name: "清除搜索" }).click();
+    await expect(aime).toBeVisible();
+    await knowledge.focus();
+    await page.keyboard.press("Enter");
+    await expect(knowledge).toHaveAttribute("aria-current", "page");
+    await expect(page).toHaveURL(/dataset=knowledge-fixture%40v2$/);
+    await expect(page.getByRole("table", { name: "难度 × 题型" })).toContainText("L5");
+    await expect(page.locator(".dataset-example")).toContainText("knowledge-fixture 的示例题");
+    await expect(page.locator(".dataset-detail > header, .dataset-detail a[download]")).toHaveCount(0);
+    await page.reload();
+    await expect(knowledge).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".dataset-example")).toContainText("knowledge-fixture 的示例题");
+    await expect(sources.getByRole("button", { name: "公开基准" })).toHaveAttribute("aria-pressed", "true");
+    await sources.getByRole("button", { name: "自建" }).click();
+    await expect(demo).toHaveAttribute("aria-current", "page");
+    await expect(knowledge).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   });
 
   test("手机导航可打开和键盘关闭，榜单首屏无需横向滚动", async ({ page }) => {
@@ -381,6 +428,32 @@ test.describe("其它页面交互", () => {
     await expect(page.getByRole("link", { name: "MLflow" })).toHaveCount(0);
   });
 
+  test("在线判分失败时提示错误并提供原始资产包", async ({ page }) => {
+    const submission = {
+      submission_id: "sub_judge_failed", dataset: "demo950@demo950", model: "待人工核对",
+      harness: "Pi", visibility: "public", status: "manual_review", review_status: "pending", review_revision: 0,
+      assessment_set_id: null, artifact_available: true, judge_error: "request_failed", task_id: "t-1", repeat_index: 2,
+    };
+    const withoutArchive = { ...submission, submission_id: "sub_no_archive", artifact_available: false,
+      status: "failed", judge_error: undefined, task_id: undefined };
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: { username: "fixture-admin", tenant: "team" } } }));
+    await page.route("**/api/v2/submissions?**", (route) =>
+      route.fulfill({ json: { items: [submission, withoutArchive], next_cursor: null } }));
+    await page.goto("/admin");
+    const failed = page.getByRole("listitem").filter({ hasText: submission.submission_id });
+    const error = failed.getByRole("alert");
+    await expect(error).toContainText("在线判分失败，需人工核对");
+    await expect(error).toContainText("request_failed");
+    await expect(error).toContainText("题目 t-1");
+    await expect(failed.getByRole("link", { name: "下载原始资产包" }))
+      .toHaveAttribute("href", `/api/v2/submissions/${submission.submission_id}/artifact`);
+    await expect(failed.getByRole("button", { name: "整份重新评分" })).toBeVisible();
+    const missing = page.getByRole("listitem").filter({ hasText: withoutArchive.submission_id });
+    await expect(missing.getByRole("alert")).toContainText("在线判分失败");
+    await expect(missing.getByRole("link", { name: "下载原始资产包" })).toHaveCount(0);
+  });
+
   test("管理员用完整 Submission ID 查找已审核提交并恢复待审核列表", async ({ page }) => {
     const pending = {
       submission_id: "sub_current_pending", dataset: "demo950@demo950", model: "待审模型",
@@ -518,6 +591,7 @@ test.describe("其它页面交互", () => {
     });
     await page.goto("/admin");
     await page.getByRole("button", { name: "评测集", exact: true }).click();
+    await expect(page.getByRole("button", { name: "同步目录" })).toHaveCount(0);
     await expect(page.getByText("当前租户没有自建评测集")).toBeVisible();
     await page.getByRole("button", { name: "新建评测集" }).click();
     await page.getByLabel("评测集标识").fill(dataset.track);
@@ -545,14 +619,73 @@ test.describe("其它页面交互", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 
+  test("本地管理员可以退役内置 Demo950", async ({ page }) => {
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
+    await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+    await page.route("**/api/v1/admin/submissions?**", (route) => route.fulfill({ json: { items: [] } }));
+    const demo = { dataset_id: "demo950@demo950", track: "demo950", version: "demo950", builtin: true,
+      visibility: "public", status: "frozen", task_count: 30 };
+    await page.route(/\/api\/v2\/datasets\?owned=true&/, (route) =>
+      route.fulfill({ json: { items: [demo], next_cursor: null } }));
+    await page.route("**/api/v2/datasets/demo950%40demo950/retire", (route) => {
+      expect(route.request().method()).toBe("POST");
+      demo.status = "retired";
+      return route.fulfill({ json: demo });
+    });
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "评测集", exact: true }).click();
+    const row = page.getByRole("listitem").filter({ hasText: demo.dataset_id });
+    const retire = row.getByRole("button", { name: "退役", exact: true });
+    await expect(retire).toBeVisible();
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await retire.click();
+    await expect(retire).toBeVisible();
+    page.once("dialog", (dialog) => dialog.accept());
+    await retire.click();
+    await expect(row.getByText("已退役", { exact: true })).toBeVisible();
+    await expect(retire).toHaveCount(0);
+    await expect(row.getByRole("link", { name: "下载数据" })).toBeVisible();
+  });
+
+  test("本地管理员同步目录后看到新版本和失败题包", async ({ page }) => {
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
+    await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+    await page.route("**/api/v1/admin/submissions", (route) => route.fulfill({ json: { items: [] } }));
+    const dataset = { dataset_id: "directory-fixture@v1", track: "directory-fixture", version: "v1",
+      visibility: "public", status: "frozen", task_count: 1 };
+    let imported = false;
+    await page.route(/\/api\/v2\/datasets\?owned=true&/, (route) =>
+      route.fulfill({ json: { items: imported ? [dataset] : [], next_cursor: null } }));
+    await page.route("**/api/auth/datasets/sync", (route) => {
+      expect(route.request().method()).toBe("POST");
+      imported = true;
+      return route.fulfill({ json: { items: [
+        { directory: "fixture", dataset_id: dataset.dataset_id, status: "imported" },
+        { directory: "invalid", status: "error", message: "文件摘要与清单不符" },
+      ] } });
+    });
+    await page.setViewportSize({ width: 375, height: 820 });
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "评测集", exact: true }).click();
+    await expect(page.getByText("当前租户没有自建评测集")).toBeVisible();
+    await page.getByRole("button", { name: "同步目录" }).click();
+    await expect(page.getByText("发布 1 个版本", { exact: false })).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("文件摘要与清单不符");
+    await expect(page.getByText(dataset.dataset_id, { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  });
+
   test("评测项 Schema 对齐双栏并复制单行 JSONL", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/evalsets");
-    const reveal = page.getByRole("button", { name: "展开答案与证据" }).first();
-    await reveal.focus();
+    await page.goto("/evalsets?dataset=demo950%40demo950");
+    const level = page.getByRole("group", { name: "示例题难度" }).getByRole("button", { name: "L3" });
+    await level.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("button", { name: "收起答案与证据" }).first()).toHaveAttribute("aria-expanded", "true");
+    await expect(level).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".dataset-example")).toHaveCount(1);
     const schema = page.locator("#evalset-schema");
     const fields = schema.locator(".schema-fields");
     const sample = schema.locator(".codeblock");

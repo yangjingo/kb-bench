@@ -1,196 +1,199 @@
-import { useState } from "react";
-import { api } from "../api/client";
-import SectionHead from "../components/SectionHead";
+import { useCallback, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { getDatasetCatalog, getDatasetOverview, type DatasetOverview, type DatasetVersionSummary } from "../api/datasets";
 import CodeBlock from "../components/CodeBlock";
 import PublicDataStatus from "../components/PublicDataStatus";
 import { usePublicData } from "../hooks/use-public-data";
+import "./Evalsets.css";
 
-const LEVELS = [
-  { key: "all", label: "全部" },
-  { key: "L1", label: "L1 单跳事实" },
-  { key: "L2", label: "L2 同章比较" },
-  { key: "L3", label: "L3 多跳·计算" },
-];
-
-const DOMAIN_PILL: Record<string, { cls: string; label: string }> = {
-  frozen: { cls: "frozen", label: "已冻结" },
-  importing: { cls: "importing", label: "导入中" },
-  reserved: { cls: "reserved", label: "预留" },
+const FORMAT_LABELS: Record<string, string> = {
+  single: "单选", multi: "多选", boolean: "判断", short_answer: "简答",
+  numeric: "数值", structured: "结构化", set: "集合",
 };
+const TYPE_LABELS: Record<string, string> = { fact: "事实", lookup: "查找", calculation: "计算", ...FORMAT_LABELS };
+const SCHEMA_FIELDS = [
+  ["id", "题目 ID"], ["question", "题干"], ["difficulty", "难度"], ["question_type", "题型或考察点"],
+  ["format", "作答格式"], ["options", "选择题选项"], ["output_schema", "结构化作答约束"],
+];
+const SOURCES = [
+  { id: "all", label: "全部" },
+  { id: "custom", label: "自建" },
+  { id: "benchmark", label: "公开基准" },
+] as const;
+type Source = (typeof SOURCES)[number]["id"];
 
-const SAMPLE_ITEM = `{
-  "id": "950-c1-l1-0011",
-  "difficulty": "L1",
-  "question_type": "fact",
-  "format": "single",
-  "question": "Atlas950工勘预估方案中，海外液冷部署推荐使用哪一种工质液？",
-  "options": [
-    { "label": "A", "text": "乙二醇工质液" },
-    { "label": "B", "text": "丙二醇工质液" },
-    { "label": "C", "text": "去离子水加药剂" },
-    { "label": "D", "text": "未加药的去离子水" }
-  ]
-}`;
-const SAMPLE_JSONL = JSON.stringify(JSON.parse(SAMPLE_ITEM));
+function matchesSource(dataset: DatasetVersionSummary, source: Source) {
+  // AIME25 was registered before the catalog supported attribution.
+  const external = Boolean(dataset.attribution) || dataset.dataset_id === "aime25@2025";
+  return source === "all" || source === (external ? "benchmark" : "custom");
+}
 
-export default function Evalsets() {
-  const { data: es, failed, refresh } = usePublicData(api.evalsets);
-  const [level, setLevel] = useState("all");
-  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
+function Example({ task }: { task: DatasetOverview["examples"][number] }) {
+  const options = Array.isArray(task.options) ? task.options :
+    Object.entries(task.options ?? {}).map(([label, text]) => ({ label, text }));
+  return (
+    <article className="card dataset-example">
+      <div className="example-meta">
+        <span className={`pill ${task.difficulty.toLowerCase()}`}>{task.difficulty}</span>
+        <span className="pill t">{FORMAT_LABELS[task.format] ?? task.format}</span>
+        <code>{task.id}</code>
+      </div>
+      <h3>{task.question}</h3>
+      {!!options.length && <ul>{options.map(({ label, text }) => (
+        <li key={label}><b>{label}</b><span>{text}</span></li>
+      ))}</ul>}
+    </article>
+  );
+}
 
-  const toggleExample = (id: string) => {
-    setOpenIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+function DatasetDetails({ id }: { id: string }) {
+  const load = useCallback(() => getDatasetOverview(id), [id]);
+  const { data, failed, refresh } = usePublicData(load);
+  const [level, setLevel] = useState("");
 
-  const examples = (es?.examples ?? []).filter((x) => level === "all" || x.level === level);
+  if (!data) return <PublicDataStatus label="版本详情" failed={failed} retry={refresh} />;
+
+  const { dataset, distribution, examples } = data;
+  const levels = [...new Set(examples.map(({ difficulty }) => difficulty))];
+  const visibleExamples = level ? examples.filter(({ difficulty }) => difficulty === level) : examples;
+  const sample = examples[0];
 
   return (
-    <>
-      <header className="hero" style={{ padding: "64px 0 40px" }}>
+    <div className="dataset-detail">
+      {dataset.attribution && <p className="dataset-attribution">
+        <a href={dataset.attribution.source_url}>{dataset.attribution.credit}</a>
+        {" · "}<a href={dataset.attribution.license_url}>{dataset.attribution.license}</a>
+        {" · "}{dataset.attribution.changes}
+      </p>}
+
+      <section aria-labelledby="dataset-distribution-title">
+        <h2 id="dataset-distribution-title">难度 × 题型</h2>
+        <div className="table-wrap">
+          <table aria-labelledby="dataset-distribution-title">
+            <thead><tr><th scope="col">难度</th><th scope="col">题型</th><th scope="col" className="num-cell">题量</th></tr></thead>
+            <tbody>{distribution.map(({ difficulty, question_type, count }) => (
+              <tr key={`${difficulty}:${question_type}`}>
+                <th scope="row"><span className={`pill ${difficulty.toLowerCase()}`}>{difficulty}</span></th>
+                <td>{TYPE_LABELS[question_type] ?? question_type}</td><td className="num-cell">{count}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="dataset-examples-title">
+        <h2 id="dataset-examples-title">示例题</h2>
+        <div className="filter-row" role="group" aria-label="示例题难度">
+          {["", ...levels].map((value) => (
+            <button key={value} type="button" className={`chip${level === value ? " on" : ""}`}
+              aria-pressed={level === value} onClick={() => setLevel(value)}>{value || "全部"}</button>
+          ))}
+        </div>
+        <div className="dataset-examples">
+          {visibleExamples.map((task) => <Example key={task.id} task={task} />)}
+        </div>
+      </section>
+
+      {sample && <section id="evalset-schema" className="evalset-schema" aria-labelledby="dataset-schema-title">
+        <h2 id="dataset-schema-title">评测项 Schema</h2>
+        <div className="schema-grid">
+          <div className="table-wrap schema-fields">
+            <table>
+              <thead><tr><th scope="col">字段</th><th scope="col">说明</th></tr></thead>
+              <tbody>{SCHEMA_FIELDS.map(([field, description]) => (
+                <tr key={field}><th scope="row"><code>{field}</code></th><td>{description}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+          <CodeBlock title="evalset.jsonl · 下载格式示例" code={JSON.stringify(sample, null, 2)}
+            copyText={JSON.stringify(sample)} copyLabel="复制 JSONL" />
+        </div>
+      </section>}
+    </div>
+  );
+}
+
+export default function Evalsets() {
+  const { data: catalog, failed, refresh } = usePublicData(getDatasetCatalog);
+  const [search, setSearch] = useSearchParams();
+  const [filter, setFilter] = useState("");
+  const source = SOURCES.find(({ id }) => search.get("source") === id)?.id ?? "all";
+  const candidates = catalog?.filter((item) => matchesSource(item, source));
+  const selected = search.get("dataset") ?? candidates?.[0]?.dataset_id;
+  const query = filter.trim().toLowerCase();
+  const versions = candidates?.filter(({ dataset_id }) => dataset_id.toLowerCase().includes(query));
+
+  function changeSource(next: Source) {
+    if (next === source) return;
+    const params = new URLSearchParams(search);
+    if (next === "all") params.delete("source");
+    else params.set("source", next);
+    const current = catalog?.find((item) => item.dataset_id === selected);
+    if (current && matchesSource(current, next)) params.set("dataset", current.dataset_id);
+    else params.delete("dataset");
+    setFilter("");
+    setSearch(params);
+  }
+
+  return (
+    <main className="dataset-page">
+      <header className="hero browse-hero">
         <div className="wrap">
           <div className="hero-badges">
-            <span className="badge hl">Knowledge Domains</span>
-            <span className="badge">冻结快照 · sha256</span>
+            <span className="badge hl">{catalog ? `${catalog.length} 个公开版本` : "公开评测集"}</span>
           </div>
-          <h1 style={{ fontSize: 40 }}>
-            评测<span className="grad">细领域</span>与示例
-          </h1>
-          <p className="sub">
-            站点托管单一 Demo 数据集：950 基础知识选择题 30 题（demo950 · 单选 22 + 多选 8）。
-            完整评测集在评测仓库按分支管理（knowledge / basic 两线），经 bench/&lt;line&gt;/vX.Y tag 发布。
-          </p>
+          <h1><span className="grad">评测集与示例</span></h1>
+          <p className="sub">按来源浏览题集，下载题目后请使用同一版本提交评测。</p>
+          <div className="lb-links">
+            <Link className="chip" to="/submit">查看提交指南</Link>
+          </div>
         </div>
       </header>
-
-      <section className="section" style={{ paddingTop: 24 }}>
+      <section className="section dataset-content">
         <div className="wrap">
-          <SectionHead kicker="Domains" title="知识域" />
-          {!es && <PublicDataStatus label="评测集数据" failed={failed} retry={refresh} />}
-          {es && <div className="table-wrap" role="region" aria-label="知识域表格" tabIndex={0}>
-            <table>
-              <thead><tr><th>知识域</th><th>状态</th><th>题量</th><th>知识原子</th><th>说明</th></tr></thead>
-              <tbody>
-                {(es?.knowledge_domains ?? []).map((d) => {
-                  const p = DOMAIN_PILL[d.status] ?? { cls: "reserved", label: d.status };
-                  return (
-                    <tr key={d.id}>
-                      <td>
-                        <b>{d.name}</b>
-                        <div className="sys-sub">{d.id} · {d.sha256}</div>
-                      </td>
-                      <td><span className={`pill ${p.cls}`}>{p.label}</span></td>
-                      <td className="num-cell">{d.questions || "—"}</td>
-                      <td className="num-cell">{d.atoms || "—"}</td>
-                      <td style={{ color: "var(--muted)", fontSize: 13 }}>{d.note}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>}
-        </div>
-      </section>
-
-      <section className="section" style={{ paddingTop: 0 }}>
-        <div className="wrap">
-          <SectionHead kicker="Taxonomy" title="难度 × 题型（demo950 · 950 产品与训推）" />
-          <div className="grid-3">
-            {(es?.difficulty ?? []).map((d) => (
-              <div key={d.level} className="card">
-                <span className={`pill ${d.level.toLowerCase()}`} style={{ fontSize: 13 }}>{d.level}</span>
-                <h3>{d.name} · {d.count} 题</h3>
-                <p>{d.def}</p>
-                <div className="score-bar" style={{ width: "100%", marginTop: 12 }}>
-                    <i style={{ width: `${(d.count / Math.max(...(es?.difficulty ?? [{ count: 1 }]).map((x) => x.count))) * 100}%` }} />
+          {!catalog && <PublicDataStatus label="评测集数据" failed={failed} retry={refresh} />}
+          {!!catalog?.length && (
+            <div className="lb-toolbar">
+              <div className="lb-search">
+                <label>查找评测集<input type="search" value={filter} placeholder="输入评测集或版本"
+                  onChange={(event) => setFilter(event.target.value)} /></label>
+                {filter && <button type="button" className="chip" onClick={() => setFilter("")}>清除搜索</button>}
+              </div>
+              <div className="filter-groups">
+                <div className="filter-group">
+                  <span className="filter-label">来源</span>
+                  <div className="filter-row" role="group" aria-label="评测集来源">
+                    {SOURCES.map(({ id, label }) => (
+                      <button key={id} type="button" className={`chip${id === source ? " on" : ""}`}
+                        aria-pressed={id === source} onClick={() => changeSource(id)}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="filter-group">
+                  <span className="filter-label">版本</span>
+                  <nav className="filter-row dataset-versions" aria-label="公开评测集版本">
+                    {versions?.map(({ dataset_id }) => {
+                      const [track, version] = dataset_id.split("@");
+                      const current = dataset_id === selected;
+                      const params = new URLSearchParams(search);
+                      params.set("dataset", dataset_id);
+                      return (
+                        <Link key={dataset_id} className={`chip${current ? " on" : ""}`}
+                          to={`?${params}`} aria-current={current ? "page" : undefined}>
+                          <span>{track}</span>{version && version !== track && <small>{version}</small>}
+                        </Link>
+                      );
+                    })}
+                    {versions?.length === 0 && <p className="lb-empty" role="status">没有匹配的公开版本。</p>}
+                  </nav>
                 </div>
               </div>
-            ))}
-          </div>
-          {es && <div className="table-wrap" role="region" aria-label="难度与题型表格" tabIndex={0} style={{ marginTop: 20 }}>
-            <table>
-              <thead><tr><th>策略</th><th>题型</th><th>难度</th><th>题量</th><th>考察点</th></tr></thead>
-              <tbody>
-                {(es?.types ?? []).map((t) => (
-                  <tr key={t.code}>
-                    <td className="num-cell">{t.code}</td>
-                    <td><span className="pill t">{t.name}</span></td>
-                    <td><span className={`pill ${t.level.toLowerCase()}`}>{t.level}</span></td>
-                    <td className="num-cell">{t.count}</td>
-                    <td style={{ color: "var(--muted)", fontSize: 13 }}>{t.desc}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>}
-        </div>
-      </section>
-
-      <section className="section" style={{ paddingTop: 0 }}>
-        <div className="wrap">
-          <SectionHead
-            kicker="Examples"
-            title="示例题"
-            desc="先按难度选题，再展开参考答案和原文证据。示例来自 Demo950。"
-          />
-          <div className="filter-row">
-            {LEVELS.map((l) => (
-              <button key={l.key} type="button" className={`chip${level === l.key ? " on" : ""}`}
-                aria-pressed={level === l.key} onClick={() => setLevel(l.key)}>
-                {l.label}
-              </button>
-            ))}
-          </div>
-          {es && !examples.length && <p className="lb-empty">此难度暂无示例题。</p>}
-          <div className="grid-2 example-grid">
-            {examples.map((x) => (
-              <article key={x.id} className="card example-card">
-                <div className="example-meta">
-                  <span className="pill id">{x.id}</span>
-                  <span className={`pill ${x.level.toLowerCase()}`}>{x.level}</span>
-                  <span className="pill t">{x.type}</span>
-                  <span className="pill s">{x.domain}</span>
-                </div>
-                <h3>{x.q}</h3>
-                <button type="button" className="chip" aria-expanded={openIds.has(x.id)}
-                  aria-controls={`answer-${x.id}`} onClick={() => toggleExample(x.id)}>
-                  {openIds.has(x.id) ? "收起答案与证据" : "展开答案与证据"}
-                </button>
-                <div className="answer-zone" id={`answer-${x.id}`} hidden={!openIds.has(x.id)}>
-                  <div className="ans-box"><b>参考答案：</b>{x.a}</div>
-                  <div className="ev-box"><b>证据</b>：{x.evidence}</div>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="section evalset-schema" id="evalset-schema">
-        <div className="wrap">
-          <SectionHead kicker="Schema" title="评测项 Schema" />
-          <div className="schema-grid">
-            <div className="table-wrap schema-fields">
-              <table>
-                <thead><tr><th scope="col">字段</th><th scope="col">说明</th></tr></thead>
-                <tbody>
-                  {(es?.schema_fields ?? []).map((f) => (
-                    <tr key={f.field}>
-                      <th scope="row"><code>{f.field}</code></th>
-                      <td>{f.desc}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             </div>
-            <CodeBlock title="evalset.jsonl · 下载格式示例" code={SAMPLE_ITEM} copyText={SAMPLE_JSONL} copyLabel="复制 JSONL" />
-          </div>
+          )}
+          {catalog && selected && <DatasetDetails key={selected} id={selected} />}
+          {catalog?.length === 0 && !selected && <p className="lb-empty">暂无公开评测集。</p>}
         </div>
       </section>
-    </>
+    </main>
   );
 }

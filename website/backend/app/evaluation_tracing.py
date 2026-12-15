@@ -13,7 +13,7 @@ from src.kb_core.tracing import SPAN_KINDS, redact_spans, valid_window
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.trace_protocol import trace_payload, trace_timestamp_ns
 
-from .dataset_service import DEMO, accepted_task, demo_bank, public_demo_task
+from .dataset_service import accepted_task
 from .evaluation_service import _identifier
 from .evaluation_queue import enqueue, fenced, finish
 from .models import (
@@ -152,9 +152,7 @@ def export_trace(session_factory, job, exporter=None):
         window = attempt.detail.get("observed_window")
         if isinstance(window, list) and len(window) == 2 and valid_window(*window):
             data["observed_window"] = window
-        dataset = snapshot["dataset"]
-        task = (public_demo_task(demo_bank()[2][trial.task_id]) if dataset == DEMO
-                else accepted_task(db, dataset, trial.task_id))
+        task = accepted_task(db, snapshot["dataset"], trial.task_id)
         data["question"], data["answer"] = trial_io(task, trial.outcome)
         tenant = run.tenant
         db.commit()

@@ -1839,6 +1839,8 @@ def test_online_resume_and_immutable_review(online_store, monkeypatch, tmp_path)
 def test_online_uncertain_exhaustion_and_recovery(online_store, monkeypatch, tmp_path):
     client, auth, sessions = online_store
     path, _ = _online_submission(client, auth)
+    original = client.get(path + "/artifact", headers=auth)
+    assert original.status_code == 200
 
     def unavailable(*args):
         raise JudgeUnavailable("uncertain")
@@ -1852,6 +1854,17 @@ def test_online_uncertain_exhaustion_and_recovery(online_store, monkeypatch, tmp
     assert view["status"] == "manual_review" and view["judge_error"] == "uncertain"
     assert view["task_id"] == "t-1" and view["repeat_index"] == 1
     assert view["summary"] is None and not run_once("score", session_factory=sessions)
+    with sessions() as db:
+        set_admin_password(db, "artifact-reviewer", "a", "fixture-password")
+    reviewer = TestClient(app, base_url="https://review.test")
+    assert reviewer.post("/api/auth/login", headers={"Origin": "https://review.test"},
+                         json={"username": "artifact-reviewer", "password": "fixture-password"}).status_code == 200
+    pending = reviewer.get("/api/v2/submissions", params={"submission_id": view["submission_id"]})
+    [item] = pending.json()["items"]
+    assert item["assessment_set_id"] is None and item["judge_error"] == "uncertain"
+    assert item["artifact_available"] is True
+    archive = reviewer.get(f"/api/v2/submissions/{view['submission_id']}/artifact")
+    assert archive.status_code == 200 and archive.content == original.content
     from mlflow import MlflowClient
     from app.mlflow_score_runs import run_publication_once
     tracking = MlflowClient(tracking_uri=f"sqlite:///{tmp_path.as_posix()}/recovery.db")

@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from unicodedata import normalize
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import undefer
 from sqlalchemy.orm.exc import StaleDataError
@@ -38,7 +40,7 @@ def bytes_digest(payload):
 
 
 def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_digest=None, knowledge_snapshot=None,
-              profile_config_digest=None):
+              profile_config_digest=None, attribution=None):
     manifest = {
         "schema_version": "dataset_manifest/v2", "track": track, "version": version,
         "source_revision": source_revision, "visibility": visibility, "task_count": tasks,
@@ -50,6 +52,8 @@ def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_
         manifest["knowledge_snapshot"] = knowledge_snapshot
     if profile_config_digest:
         manifest["profile_config_digest"] = profile_config_digest
+    if attribution:
+        manifest["attribution"] = attribution
     return {**manifest, "manifest_digest": manifest_digest(manifest)}
 
 
@@ -77,22 +81,28 @@ def _metadata(row):
               "visibility": row.visibility, "status": row.status}
     if row.manifest:
         public.update(task_count=row.manifest["task_count"], dataset_digest=row.manifest["manifest_digest"])
+        if row.manifest.get("attribution"):
+            public["attribution"] = row.manifest["attribution"]
         if row.manifest.get("scoring_rules_digest"):
             public["scoring_rules_digest"] = row.manifest["scoring_rules_digest"]
         if row.manifest.get("knowledge_snapshot"):
             public["knowledge_snapshot"] = row.manifest["knowledge_snapshot"]
+    if row.id == DEMO:
+        public.update(builtin=True, file_sha256=row.profile_config["file_sha256"],
+                      scoring_rules_digest=row.profile_config["scoring_rules_digest"])
     public["profiles"] = _dataset_profiles(row.status, row.visibility, public.get("task_count"),
                                           has_regression=bool(row.profile_config.get("regression_tasks")))
     return public
 
 
+@lru_cache(maxsize=1)
 def _demo_metadata():
     manifest, _, _ = demo_bank()
     return {
-        "dataset_id": DEMO, "track": "demo950", "version": "demo950", "status": "frozen",
+        "dataset_id": DEMO, "track": "demo950", "version": "demo950", "status": "frozen", "builtin": True,
         "visibility": "public", "task_count": manifest["task_count"], "dataset_digest": manifest["manifest_digest"],
         "profiles": _dataset_profiles("frozen", "public", manifest["task_count"]),
-        "file_sha256": bytes_digest(_demo_query_file()), "scoring_rules_digest": scoring_rules_digest(trusted_bank(None, DEMO)),
+        "file_sha256": bytes_digest(_demo_query_file()), "scoring_rules_digest": scoring_rules_digest(_demo_trusted_bank()),
     }
 
 
@@ -103,9 +113,9 @@ def _readable(row, principal):
 
 
 def dataset_record(db, dataset_id, principal=ANONYMOUS):
-    if dataset_id == DEMO:
-        return _demo_metadata(), None
     row = db.get(DatasetVersion, dataset_id)
+    if dataset_id == DEMO and row is None:
+        return _demo_metadata(), None
     if not row or not _readable(row, principal):
         fail(404, "DATASET_NOT_FOUND", "未找到该评测集")
     return _metadata(row), row
@@ -115,18 +125,41 @@ def public_demo_task(task):
     return {key: task[key] for key in ("id", "format", "options", "question", "difficulty", "question_type")}
 
 
+def _demo_trusted_bank():
+    return {
+        task_id: (
+            public_demo_task(task), {"answer": task["answer_labels"]},
+            {"kind": "set_match" if task["format"] == "multi" else "exact_match"},
+        )
+        for task_id, task in demo_bank()[2].items()
+    }
+
+
+def register_demo_dataset(db):
+    if db.get(DatasetVersion, DEMO) is not None:
+        return
+    manifest, raw, _ = demo_bank()
+    info = _demo_metadata()
+    statement = insert(DatasetVersion).values(
+        id=DEMO, track="demo950", version="demo950", tenant="local", visibility="public", status="frozen",
+        source_revision=manifest["source_revision"], manifest=manifest, payload=raw,
+        profile_config={"smoke_count": 5, "repeat": 1, "regression_tasks": [],
+                        "file_sha256": info["file_sha256"], "scoring_rules_digest": info["scoring_rules_digest"]},
+    ).on_conflict_do_nothing(index_elements=["id"])
+    if db.execute(statement).rowcount == 1:
+        db.add_all(DatasetTask(dataset_id=DEMO, task_id=task_id, position=position,
+                               public={**task, "status": "ACCEPTED"}, golden=golden, rules=rules)
+                   for position, (task_id, (task, golden, rules)) in enumerate(_demo_trusted_bank().items(), start=1))
+    db.commit()
+
+
 def trusted_bank(db, dataset_id):
-    if dataset_id == DEMO:
-        return {
-            task_id: (
-                public_demo_task(task), {"answer": task["answer_labels"]},
-                {"kind": "set_match" if task["format"] == "multi" else "exact_match"},
-            )
-            for task_id, task in demo_bank()[2].items()
-        }
+    if dataset_id == DEMO and db.get(DatasetVersion, DEMO) is None:
+        return _demo_trusted_bank()
     rows = db.scalars(select(DatasetTask).options(undefer(DatasetTask.golden), undefer(DatasetTask.rules))
                       .where(DatasetTask.dataset_id == dataset_id).order_by(DatasetTask.position, DatasetTask.task_id))
-    return {row.task_id: (row.public, row.golden, row.rules) for row in rows if row.public["status"] == "ACCEPTED"}
+    return {row.task_id: (public_demo_task(row.public) if dataset_id == DEMO else row.public, row.golden, row.rules)
+            for row in rows if row.public["status"] == "ACCEPTED"}
 
 
 def scoring_rules_digest(bank):
@@ -134,11 +167,11 @@ def scoring_rules_digest(bank):
 
 
 def public_tasks(db, dataset_id):
-    if dataset_id == DEMO:
+    if dataset_id == DEMO and db.get(DatasetVersion, DEMO) is None:
         return [public_demo_task(task) for task in demo_bank()[2].values()]
     public = db.scalars(select(DatasetTask.public).where(DatasetTask.dataset_id == dataset_id)
                         .order_by(DatasetTask.position, DatasetTask.task_id))
-    return [task for task in public if task["status"] == "ACCEPTED"]
+    return [public_demo_task(task) if dataset_id == DEMO else task for task in public if task["status"] == "ACCEPTED"]
 
 
 def _accepted_tasks(dataset_id):
@@ -151,7 +184,12 @@ def accepted_task_ids(db, dataset_id):
 
 
 def accepted_task(db, dataset_id, task_id):
-    return db.scalar(select(DatasetTask.public).where(*_accepted_tasks(dataset_id), DatasetTask.task_id == task_id))
+    task = db.scalar(select(DatasetTask.public).where(*_accepted_tasks(dataset_id), DatasetTask.task_id == task_id))
+    if dataset_id != DEMO:
+        return task
+    if task is None and db.get(DatasetVersion, DEMO) is None:
+        task = demo_bank()[2].get(task_id)
+    return public_demo_task(task) if task else None
 
 
 def page(items, cursor, limit, identifier):
@@ -170,7 +208,7 @@ def list_datasets(db, principal, *, track, status, cursor, limit, owned):
     if status:
         statement = statement.where(DatasetVersion.status == status)
     items = [_metadata(row) for row in db.scalars(statement) if _readable(row, principal)]
-    if not owned and track in ("", "demo950") and status in ("", "frozen"):
+    if not owned and track in ("", "demo950") and status in ("", "frozen") and db.get(DatasetVersion, DEMO) is None:
         items.append(_demo_metadata())
     result = page(sorted(items, key=lambda item: item["dataset_id"]), cursor, limit, lambda item: item["dataset_id"])
     if owned:
@@ -219,20 +257,40 @@ def dataset_tasks(db, principal, dataset_id, *, cursor, limit):
     return page(tasks, cursor, limit, lambda task: task["id"])
 
 
+def dataset_overview(db, principal, dataset_id):
+    info, _ = dataset_record(db, dataset_id, principal)
+    if info["visibility"] != "public" or info["status"] == "draft":
+        fail(404, "DATASET_OVERVIEW_NOT_FOUND", "此评测集没有公开详情")
+    counts = Counter()
+    examples = defaultdict(list)
+    for task in public_tasks(db, dataset_id):
+        level, question_type = task["difficulty"], task["question_type"]
+        counts[level, question_type] += 1
+        if len(examples[level]) < 2:
+            examples[level].append({key: task[key] for key in QUERY_FIELDS if key in task})
+    return {"dataset": info,
+            "distribution": [{"difficulty": level, "question_type": question_type, "count": count}
+                             for (level, question_type), count in sorted(counts.items())],
+            "examples": [task for level in sorted(examples) for task in examples[level]]}
+
+
 def audit(db, principal, resource_id, action, **data):
     db.add(EvaluationAuditEvent(resource_id=resource_id, tenant=principal.tenant, actor=principal.actor,
                                 action=action, event_data=data))
 
 
-def _commit(db):
+def _commit(db, *, commit=True):
     try:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except (StaleDataError, IntegrityError):
         db.rollback()
         fail(409, "DATASET_EDIT_CONFLICT", "该数据版本已被其他请求修改")
 
 
-def create_dataset(db, principal, body):
+def create_dataset(db, principal, body, *, commit=True):
     require(principal, "dataset:publish")
     if body.repeat_seeds and len(body.repeat_seeds) != body.repeat:
         fail(422, "INVALID_REPEAT_SEEDS", "种子数必须与冻结重复轮数一致")
@@ -247,13 +305,13 @@ def create_dataset(db, principal, body):
                          }))
     db.add(row)
     audit(db, principal, dataset_id, "dataset.created")
-    _commit(db)
+    _commit(db, commit=commit)
     return _metadata(row)
 
 
-def _editable(db, dataset_id, principal):
+def _editable(db, dataset_id, principal, *, allow_builtin=False):
     require(principal, "dataset:publish")
-    if dataset_id == DEMO:
+    if dataset_id == DEMO and not allow_builtin:
         fail(409, "DATASET_FROZEN", "数据集已经冻结")
     row = db.get(DatasetVersion, dataset_id)
     if row is None or row.tenant != principal.tenant:
@@ -306,7 +364,7 @@ def _validate_task(task):
         fail(422, "INVALID_TASK_GOLDEN", "题目参考值、证据或 Schema 无法按规则校验")
 
 
-def import_tasks(db, principal, dataset_id, body):
+def import_tasks(db, principal, dataset_id, body, *, commit=True):
     dataset = _editable(db, dataset_id, principal)
     if dataset.status != "draft":
         fail(409, "DATASET_FROZEN", "冻结或退役评测集不可改写")
@@ -327,7 +385,7 @@ def import_tasks(db, principal, dataset_id, body):
         row.golden, row.rules = task.golden, task.rules
     dataset.revision += 1
     audit(db, principal, dataset_id, "dataset.tasks_imported", count=len(body.tasks))
-    _commit(db)
+    _commit(db, commit=commit)
     return {"dataset_id": dataset_id, "imported": len(body.tasks),
             "task_count": len(existing.keys() | {task.id for task in body.tasks})}
 
@@ -349,7 +407,7 @@ def _overlap(tasks, public):
     return False
 
 
-def publish_dataset(db, principal, dataset_id):
+def publish_dataset(db, principal, dataset_id, *, commit=True):
     dataset = _editable(db, dataset_id, principal)
     if dataset.status == "frozen":
         return _metadata(dataset)
@@ -378,24 +436,25 @@ def publish_dataset(db, principal, dataset_id):
         published = db.scalars(select(DatasetVersion.id).where(
             DatasetVersion.visibility == "public", DatasetVersion.status.in_(["frozen", "retired"]),
         ))
-        known = (task["question"] for ref in [DEMO, *published] for task in public_tasks(db, ref))
+        known = (task["question"] for ref in dict.fromkeys([DEMO, *published]) for task in public_tasks(db, ref))
         if _overlap([record[0] for record in bank.values()], known):
             audit(db, principal, dataset_id, "dataset.overlap_detected")
-            _commit(db)
+            _commit(db, commit=commit)
             fail(409, "DATASET_OVERLAP", "隐藏题与已公开题目存在重叠")
     raw = b"".join(canonical_json({**task, "golden": golden, "rules": rules}) + b"\n"
                    for task, golden, rules in bank.values())
     manifest = _manifest(dataset.track, dataset.version, dataset.source_revision, dataset.visibility, len(bank), raw,
                          rules_digest=scoring_rules_digest(bank), knowledge_snapshot=knowledge_snapshot,
-                         profile_config_digest=digest(dataset.profile_config))
+                         profile_config_digest=digest(dataset.profile_config),
+                         attribution=dataset.profile_config.get("attribution"))
     dataset.status, dataset.manifest, dataset.payload = "frozen", manifest, raw
     audit(db, principal, dataset_id, "dataset.published", manifest_digest=manifest["manifest_digest"])
-    _commit(db)
+    _commit(db, commit=commit)
     return _metadata(dataset)
 
 
 def retire_dataset(db, principal, dataset_id):
-    dataset = _editable(db, dataset_id, principal)
+    dataset = _editable(db, dataset_id, principal, allow_builtin=True)
     if dataset.status == "draft":
         fail(409, "DATASET_NOT_FROZEN", "只有冻结版本可以退役")
     if dataset.status == "frozen":

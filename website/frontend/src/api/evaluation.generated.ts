@@ -90,6 +90,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/datasets/{dataset_id}/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dataset Overview */
+        get: operations["get_dataset_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/datasets/{dataset_id}/publish": {
         parameters: {
             query?: never;
@@ -781,6 +798,25 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** DatasetAttribution */
+        DatasetAttribution: {
+            /** Changes */
+            changes: string;
+            /** Credit */
+            credit: string;
+            /** License */
+            license: string;
+            /**
+             * License Url
+             * Format: uri
+             */
+            license_url: string;
+            /**
+             * Source Url
+             * Format: uri
+             */
+            source_url: string;
+        };
         /** DatasetDraft */
         DatasetDraft: {
             /** Knowledge Snapshot */
@@ -823,6 +859,14 @@ export interface components {
              * @enum {string}
              */
             visibility: "public" | "hidden";
+        };
+        /** DatasetOverview */
+        DatasetOverview: {
+            dataset: components["schemas"]["OverviewDataset"];
+            /** Distribution */
+            distribution: components["schemas"]["OverviewCount"][];
+            /** Examples */
+            examples: components["schemas"]["OverviewExample"][];
         };
         /** EvaluationCoverage */
         EvaluationCoverage: {
@@ -990,6 +1034,60 @@ export interface components {
             requested?: string | null;
             /** Snapshot */
             snapshot?: string | null;
+        };
+        /** OverviewCount */
+        OverviewCount: {
+            /** Count */
+            count: number;
+            /** Difficulty */
+            difficulty: string;
+            /** Question Type */
+            question_type: string;
+        };
+        /** OverviewDataset */
+        OverviewDataset: {
+            attribution?: components["schemas"]["DatasetAttribution"] | null;
+            /** Dataset Id */
+            dataset_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "frozen" | "retired";
+            /** Task Count */
+            task_count: number;
+            /** Track */
+            track: string;
+            /** Version */
+            version: string;
+        };
+        /** OverviewExample */
+        OverviewExample: {
+            /** Difficulty */
+            difficulty: string;
+            /** Format */
+            format: string;
+            /** Id */
+            id: string;
+            /** Options */
+            options?: {
+                [key: string]: string;
+            } | components["schemas"]["OverviewOption"][] | null;
+            /** Output Schema */
+            output_schema?: {
+                [key: string]: unknown;
+            } | null;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+        };
+        /** OverviewOption */
+        OverviewOption: {
+            /** Label */
+            label: string;
+            /** Text */
+            text: string;
         };
         /** PairedTrialChange */
         PairedTrialChange: {
@@ -1438,6 +1536,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataset_overview: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string;
+            };
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetOverview"];
                 };
             };
             /** @description Validation Error */

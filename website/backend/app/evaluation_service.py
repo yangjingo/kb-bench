@@ -161,10 +161,11 @@ def expected_trials(snapshot):
 
 
 def _frozen_bank(db, snapshot):
-    info, _ = dataset_record(db, snapshot["dataset"], _VerifierAccess(snapshot))
+    info, registered = dataset_record(db, snapshot["dataset"], _VerifierAccess(snapshot))
     allowed_digests = {info["dataset_digest"]}
     if snapshot["dataset"] == DEMO:
-        allowed_digests.add(demo_bank()[0]["files"][0]["sha256"])
+        manifest = registered.manifest if registered else demo_bank()[0]
+        allowed_digests.add(manifest["files"][0]["sha256"])
     if snapshot["dataset_digest"] not in allowed_digests:
         _fail(409, "DATASET_DIGEST_MISMATCH", "评测集摘要与计划不一致")
     if (binding := snapshot.get("retrieval_binding")) and binding["corpus_snapshot"] != info.get("knowledge_snapshot"):

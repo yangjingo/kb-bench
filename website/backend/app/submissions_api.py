@@ -123,7 +123,7 @@ def _submission(db, submission_id, principal):
 def _view(db, row):
     latest = latest_assessment(db, row)
     details = {}
-    if row.scoring_status in {"retrying", "manual_review"}:
+    if row.scoring_status in {"retrying", "manual_review", "failed"}:
         payload = db.scalar(select(EvaluationJob.payload).where(
             EvaluationJob.resource_id == row.id, EvaluationJob.kind.in_(SCORING_JOBS)
         ).order_by(EvaluationJob.created_at.desc()).limit(1)) or {}
@@ -142,16 +142,24 @@ def list_submissions(status: str = "pending", cursor: str = "", limit: int = Que
                      submission_id: str | None = Query(None, min_length=1, max_length=64),
                      db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "submission:review")
-    statement = (select(EvaluationSubmission, EvaluationPlan.snapshot).join(EvaluationPlan)
-                 .where(EvaluationSubmission.tenant == principal.tenant))
+    can_download = principal.has("eval:read") and principal.has("trace:read")
+    statement = (
+        select(EvaluationSubmission, EvaluationPlan.snapshot, SubmissionArtifact.submission_id)
+        .join(EvaluationPlan)
+        .outerjoin(SubmissionArtifact, (SubmissionArtifact.submission_id == EvaluationSubmission.id)
+                   & (SubmissionArtifact.tenant == EvaluationSubmission.tenant))
+        .where(EvaluationSubmission.tenant == principal.tenant)
+    )
     if status != "all":
         statement = statement.where(EvaluationSubmission.review_status == status)
     if submission_id is not None:
         statement = statement.where(EvaluationSubmission.id == submission_id)
     items = [{**_view(db, row), "dataset": snapshot["dataset"], "visibility": snapshot.get("visibility", "public"),
               "model": snapshot["agent_config"]["model"]["name"],
-              "harness": snapshot["agent_config"]["harness"]["name"]}
-             for row, snapshot in db.execute(statement.order_by(EvaluationSubmission.id))
+              "harness": snapshot["agent_config"]["harness"]["name"],
+              "artifact_available": can_download and artifact_id is not None
+              and snapshot.get("visibility", "public") == "public"}
+             for row, snapshot, artifact_id in db.execute(statement.order_by(EvaluationSubmission.id))
              if snapshot.get("visibility") != "hidden" or principal.has("dataset:read")]
     return page(items, cursor, limit, lambda item: item["submission_id"])
 

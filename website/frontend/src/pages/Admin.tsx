@@ -21,6 +21,14 @@ const scopeChoices = [
 
 const formatDate = (value: string) => new Date(value).toLocaleString("zh-CN");
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请重试";
+const judgeErrors: Record<string, string> = {
+  request_failed: "调用在线裁判失败",
+  invalid_response: "裁判返回的结果格式无效",
+  uncertain: "裁判未能给出确定结论",
+  invalid_configuration: "在线裁判配置缺失或无效",
+  binding_mismatch: "当前裁判配置与评测计划不一致",
+  attempt_limit: "已达到重试上限",
+};
 const adminViews = [
   { id: "pending", label: "待审核", icon: ClipboardCheck },
   { id: "datasets", label: "评测集", icon: Database },
@@ -367,6 +375,9 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
         {page?.items.map((item) => {
           const pending = item.review_status === "pending";
           const verified = item.review_status === "verified";
+          const judgeFailed = item.status === "manual_review" || item.status === "failed";
+          const judgeRetrying = item.status === "retrying";
+          const canDownload = item.artifact_available ?? Boolean(item.assessment_set_id && item.visibility === "public");
           const status = verified
             ? item.reviewed_set_id === item.assessment_set_id ? "已通过审核" : "旧评分已审核"
             : item.review_status === "rejected" ? "已驳回"
@@ -381,9 +392,11 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
               <span className={`pill ${tone}`}>{status}</span>
             </div>
             <p className="admin-muted">{item.dataset} · <code>{item.submission_id}</code></p>
-            {item.judge_error && <p className="admin-muted">
-              裁判状态 <code>{item.judge_error}</code>
-              {item.task_id && <> · 题目 {item.task_id} · 第 {item.repeat_index} 次</>}
+            {(judgeFailed || judgeRetrying) && <p className={judgeFailed ? "admin-error" : "admin-muted"}
+              role={judgeFailed ? "alert" : "status"}>
+              {judgeFailed ? "在线判分失败，需人工核对。" : "在线判分失败，等待自动重试。"}
+              {item.judge_error && <> {judgeErrors[item.judge_error] ?? "错误码"} <code>{item.judge_error}</code></>}
+              {item.task_id && <> · 题目 {item.task_id}{item.repeat_index != null && <> · 第 {item.repeat_index} 次</>}</>}
             </p>}
             {item.summary && <dl className="admin-metrics">
               <div><dt>通过率</dt><dd>{item.summary.overall}%</dd></div>
@@ -394,8 +407,8 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
                 disabled={!!busy || loading} onClick={() => retryJudge(item)}>整份重新评分</button>}
               {item.evaluation_id && <Link className="board-report-link"
                 to={`/leaderboard?evaluation=${encodeURIComponent(item.evaluation_id)}#evaluation-report`}>评测报告</Link>}
-              {item.assessment_set_id && item.visibility === "public" && <a className="board-report-link"
-                href={`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/artifact`}>下载证据</a>}
+              {canDownload && <a className="board-report-link"
+                href={`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/artifact`}>下载原始资产包</a>}
               {item.assessment_set_id && item.visibility === "public" && <a className="board-report-link"
                 href={`/api/auth/mlflow?submission_id=${encodeURIComponent(item.submission_id)}`}
                 target="_blank" rel="noreferrer">MLflow 评分</a>}
@@ -480,7 +493,7 @@ export default function Admin() {
           <div className="admin-content">
             {error && <p role="alert" className="admin-error">{error}</p>}
             {activeView === "tokens" && <TokenManager onError={onError} />}
-            {activeView === "datasets" && <AdminDatasets key={user.tenant} onError={onError} />}
+            {activeView === "datasets" && <AdminDatasets key={user.tenant} canSync={local} onError={onError} />}
             {activeView === "pending" && <PendingManager local={local} onError={onError} />}
             {activeView === "verify-lm" && <AdminVerifyLM onError={onError} />}
             {activeView === "password" && <PasswordForm onError={onError} onSuccess={() => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Database, Download, Plus, Upload } from "lucide-react";
-import { adminApi, type ManagedDataset } from "../api/auth";
+import { Link } from "react-router-dom";
+import { adminApi, type DatasetSyncItem, type ManagedDataset } from "../api/auth";
 
 const statuses = {
   draft: { label: "草稿", tone: "pending" },
@@ -39,13 +40,14 @@ async function readTasks(file: File) {
   return tasks;
 }
 
-export default function AdminDatasets({ onError }: { onError: (error: unknown) => void }) {
+export default function AdminDatasets({ canSync, onError }: { canSync: boolean; onError: (error: unknown) => void }) {
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof adminApi.datasets>>>();
   const [cursors, setCursors] = useState([""]);
   const cursor = cursors[cursors.length - 1];
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [syncIssues, setSyncIssues] = useState<DatasetSyncItem[]>([]);
   const [creating, setCreating] = useState<{ track: string; visibility: ManagedDataset["visibility"] }>();
   const [draft, setDraft] = useState<ManagedDataset>();
   const [notice, setNotice] = useState("");
@@ -73,6 +75,7 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
   async function act(operation: () => Promise<void>) {
     onError(null);
     setNotice("");
+    setSyncIssues([]);
     setBusy(true);
     try {
       await operation();
@@ -82,6 +85,19 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
     } finally {
       setBusy(false);
     }
+  }
+
+  function syncDirectory() {
+    void act(async () => {
+      const { items } = await adminApi.syncDatasets();
+      const issues = items.filter((item) => item.status === "error");
+      const imported = items.filter((item) => item.status === "imported").length;
+      setSyncIssues(issues);
+      setNotice(items.length
+        ? `目录同步完成，发布 ${imported} 个版本，跳过 ${items.length - imported - issues.length} 个已同步版本，失败 ${issues.length} 个。`
+        : "目录中没有发现包含 manifest.json 的题包。");
+      setCursors([""]);
+    });
   }
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -144,6 +160,13 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
         }}><Plus size={16} aria-hidden="true" />新建评测集</button>
       </div>
       {notice && <p className="admin-notice" role="status">{notice}</p>}
+      {syncIssues.length > 0 && (
+        <ul className="admin-list admin-error" role="alert">
+          {syncIssues.map(({ directory, dataset_id, message }) => (
+            <li key={directory}><code>{dataset_id || directory}</code>　{message}</li>
+          ))}
+        </ul>
+      )}
       {creating && (
         <section className="admin-surface admin-dataset-editor" aria-labelledby="dataset-draft-title" tabIndex={-1} ref={editor}>
           <h3 id="dataset-draft-title">新建草稿</h3>
@@ -200,7 +223,11 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
       <div className="admin-surface admin-list-panel" aria-busy={loading}>
         <div className="admin-panel-head admin-list-head">
           <h3>版本目录</h3>
-          <button className="btn btn-ghost" type="button" disabled={busy || loading} onClick={reload}>刷新版本</button>
+          <div className="admin-actions">
+            {canSync && <button className="btn btn-ghost" type="button" disabled={busy || loading}
+              onClick={syncDirectory} title="导入服务器 datasets 目录并发布新增版本">同步目录</button>}
+            <button className="btn btn-ghost" type="button" disabled={busy || loading} onClick={reload}>刷新版本</button>
+          </div>
         </div>
         {loading && !catalog && <p className="admin-empty" role="status">正在加载评测集</p>}
         {!loading && !catalog && <p className="admin-empty">加载失败，可以刷新版本后重试。</p>}
@@ -219,7 +246,7 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
                   <strong>{item.dataset_id}</strong>
                   <span className={`pill ${statuses[item.status].tone}`}>{statuses[item.status].label}</span>
                 </div>
-                <p>{item.visibility === "public" ? "公开下载" : "隐藏 · 受控评测"} · {item.task_count ?? 0} 道题</p>
+                <p>{item.builtin ? "内置公开题集" : item.visibility === "public" ? "公开下载" : "隐藏 · 受控评测"} · {item.task_count ?? 0} 道题</p>
                 {item.dataset_digest && <code className="admin-muted" title={item.dataset_digest}>SHA-256 {item.dataset_digest.slice(0, 16)}…</code>}
               </div>
               <div className="admin-actions">
@@ -230,15 +257,20 @@ export default function AdminDatasets({ onError }: { onError: (error: unknown) =
                 ) : (
                   <>
                     {item.visibility === "public" && (
-                      <a className="btn btn-ghost" download
-                        href={`/api/v2/datasets/${encodeURIComponent(item.dataset_id)}/files/evalset.jsonl`}>
-                        <Download size={15} aria-hidden="true" />下载数据
-                      </a>
+                      <>
+                        <Link className="btn btn-ghost" to={`/evalsets?dataset=${encodeURIComponent(item.dataset_id)}`}>
+                          查看详情
+                        </Link>
+                        <a className="btn btn-ghost" download
+                          href={`/api/v2/datasets/${encodeURIComponent(item.dataset_id)}/files/evalset.jsonl`}>
+                          <Download size={15} aria-hidden="true" />下载数据
+                        </a>
+                      </>
                     )}
                     <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => {
                       setDraft(undefined); setCreating({ track: item.track, visibility: item.visibility }); setNotice(""); onError(null);
                     }}>新建版本</button>
-                    {item.status === "frozen" && <button className="btn btn-ghost" type="button" disabled={busy}
+                    {item.status === "frozen" && <button className="btn btn-ghost" type="button" disabled={busy || loading}
                       onClick={() => changeStatus(item, false)}>退役</button>}
                   </>
                 )}

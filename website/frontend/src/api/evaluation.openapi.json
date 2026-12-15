@@ -857,6 +857,52 @@
         "title": "ComparisonSide",
         "type": "object"
       },
+      "DatasetAttribution": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Changes",
+            "type": "string"
+          },
+          "credit": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Credit",
+            "type": "string"
+          },
+          "license": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "License",
+            "type": "string"
+          },
+          "license_url": {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "title": "License Url",
+            "type": "string"
+          },
+          "source_url": {
+            "format": "uri",
+            "maxLength": 2083,
+            "minLength": 1,
+            "title": "Source Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credit",
+          "source_url",
+          "license",
+          "license_url",
+          "changes"
+        ],
+        "title": "DatasetAttribution",
+        "type": "object"
+      },
       "DatasetDraft": {
         "additionalProperties": false,
         "properties": {
@@ -964,6 +1010,34 @@
           "source_revision"
         ],
         "title": "DatasetDraft",
+        "type": "object"
+      },
+      "DatasetOverview": {
+        "properties": {
+          "dataset": {
+            "$ref": "#/components/schemas/OverviewDataset"
+          },
+          "distribution": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewCount"
+            },
+            "title": "Distribution",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewExample"
+            },
+            "title": "Examples",
+            "type": "array"
+          }
+        },
+        "required": [
+          "dataset",
+          "distribution",
+          "examples"
+        ],
+        "title": "DatasetOverview",
         "type": "object"
       },
       "EvaluationCoverage": {
@@ -1527,6 +1601,159 @@
           "mode"
         ],
         "title": "ModelResolution",
+        "type": "object"
+      },
+      "OverviewCount": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "difficulty": {
+            "title": "Difficulty",
+            "type": "string"
+          },
+          "question_type": {
+            "title": "Question Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "difficulty",
+          "question_type",
+          "count"
+        ],
+        "title": "OverviewCount",
+        "type": "object"
+      },
+      "OverviewDataset": {
+        "properties": {
+          "attribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DatasetAttribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "frozen",
+              "retired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_count": {
+            "title": "Task Count",
+            "type": "integer"
+          },
+          "track": {
+            "title": "Track",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "track",
+          "version",
+          "status",
+          "task_count"
+        ],
+        "title": "OverviewDataset",
+        "type": "object"
+      },
+      "OverviewExample": {
+        "properties": {
+          "difficulty": {
+            "title": "Difficulty",
+            "type": "string"
+          },
+          "format": {
+            "title": "Format",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OverviewOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "question_type": {
+            "title": "Question Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "difficulty",
+          "question_type",
+          "format"
+        ],
+        "title": "OverviewExample",
+        "type": "object"
+      },
+      "OverviewOption": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "text"
+        ],
+        "title": "OverviewOption",
         "type": "object"
       },
       "PairedTrialChange": {
@@ -2561,6 +2788,55 @@
           }
         },
         "summary": "Dataset Manifest"
+      }
+    },
+    "/api/v2/datasets/{dataset_id}/overview": {
+      "get": {
+        "operationId": "get_dataset_overview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dataset Overview"
       }
     },
     "/api/v2/datasets/{dataset_id}/publish": {

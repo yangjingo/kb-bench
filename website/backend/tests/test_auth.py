@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
@@ -10,9 +11,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.auth import ADMIN_COOKIE, set_admin_password
+from app.dataset_service import DEMO, register_demo_dataset, trusted_bank
 from app.db import Base, get_db
 from app.main import app
-from app.models import AssessmentSet, EvaluationPlan, EvaluationSubmission, ManagedEvaluationToken
+from app.models import AssessmentSet, DatasetTask, DatasetVersion, EvaluationPlan, EvaluationSubmission, ManagedEvaluationToken
 from app.verify_lm import active_config
 
 
@@ -258,6 +260,7 @@ def test_admin_manages_own_dataset_versions_and_private_downloads(auth_store):
     assert listing.json()["items"][0]["task_count"] == 0
     assert other.get(owned).json()["items"] == []
     assert public.get(prefix).status_code == 404
+    assert admin.get(prefix + "/overview").status_code == 404
 
     question = {"id": "fixture-001", "difficulty": "L1", "question_type": "short_answer",
                 "question": "How many minutes are in an hour?", "golden": {"answer": "60"},
@@ -272,6 +275,10 @@ def test_admin_manages_own_dataset_versions_and_private_downloads(auth_store):
     download = prefix + "/files/evalset.jsonl"
     original = public.get(download)
     assert original.status_code == 200 and b"one-hour timer" in original.content
+    overview = public.get(prefix + "/overview").json()
+    assert overview["distribution"] == [{"difficulty": "L1", "question_type": "short_answer", "count": 1}]
+    assert overview["examples"][0]["question"] == "How many minutes does a one-hour timer count?"
+    assert "golden" not in overview["examples"][0] and "rules" not in overview["examples"][0]
     assert admin.post(bulk, headers=HEADERS, json={"tasks": [question]}).status_code == 409
 
     hidden = {**draft, "version": "2027.01", "visibility": "hidden"}
@@ -282,8 +289,147 @@ def test_admin_manages_own_dataset_versions_and_private_downloads(auth_store):
     assert admin.post(hidden_prefix + "/publish", headers=HEADERS).status_code == 200
     assert public.get(hidden_prefix).status_code == 404
     assert admin.get(hidden_prefix + "/files/evalset.jsonl").status_code == 404
+    assert admin.get(hidden_prefix + "/overview").status_code == 404
     assert admin.post(prefix + "/retire", headers=HEADERS).json()["status"] == "retired"
     assert public.get(download).content == original.content
+
+
+def test_local_admin_can_retire_registered_demo_without_changing_its_identity(auth_store, monkeypatch):
+    public, local, other = [TestClient(app, base_url=ORIGIN) for _ in range(3)]
+    catalog = "/api/v2/datasets"
+    prefix = f"{catalog}/{DEMO}"
+    download = prefix + "/files/evalset.jsonl"
+    public_manifest = public.get(prefix + "/manifest").json()
+    original = public.get(download)
+    assert original.status_code == 200
+    with auth_store() as db:
+        set_admin_password(db, "operator", "local", PASSWORD)
+        bank = trusted_bank(db, DEMO)
+        register_demo_dataset(db)
+        register_demo_dataset(db)
+        assert list(trusted_bank(db, DEMO).items()) == list(bank.items())
+
+    assert public.get(prefix + "/manifest").json() == public_manifest
+    updated = public.get(download)
+    assert updated.content == original.content and updated.headers["ETag"] == original.headers["ETag"]
+    assert [item["dataset_id"] for item in public.get(catalog).json()["items"]].count(DEMO) == 1
+    assert _login(local, "operator").status_code == _login(other, "alpha").status_code == 200
+    [registered] = local.get(catalog + "?owned=true").json()["items"]
+    assert registered["dataset_id"] == DEMO and registered["builtin"] and registered["status"] == "frozen"
+    assert other.get(catalog + "?owned=true").json()["items"] == []
+    retire = prefix + "/retire"
+    assert public.post(retire, headers=HEADERS).status_code == 401
+    assert other.post(retire, headers=HEADERS).status_code == 404
+    assert local.post(retire, headers={"Origin": "https://other.test"}).status_code == 403
+    for _ in range(2):
+        retired = local.post(retire, headers=HEADERS)
+        assert retired.status_code == 200, retired.text
+        assert retired.json() == {**registered, "status": "retired", "profiles": []}
+    with auth_store() as db:
+        register_demo_dataset(db)
+        assert db.get(DatasetVersion, DEMO).status == "retired"
+        assert trusted_bank(db, DEMO) == bank
+
+    overview = public.get(prefix + "/overview")
+    assert overview.status_code == 200, overview.text
+    assert overview.json()["dataset"]["status"] == "retired"
+    assert sum(row["count"] for row in overview.json()["distribution"]) == len(bank) == 30
+    assert public.get(prefix + "/manifest").json() == public_manifest
+    assert public.get(download).content == original.content
+    assert public.get(catalog + "?status=frozen&track=demo950").json()["items"] == []
+
+    monkeypatch.setenv("KB_EVAL_TOKENS", json.dumps({
+        "retirement-test": {"tenant": "local", "actor": "runner", "scopes": ["eval:run"]},
+    }))
+    plan = public.post("/api/v2/evaluations/plan", headers={"Authorization": "Bearer retirement-test"}, json={
+        "dataset": DEMO, "profile": "smoke", "execution_mode": "external", "dry_run": True,
+        "agent_config": {"schema_version": "agent_config/v2",
+                         "model": {"name": "fixture", "provider": "test", "snapshot": "fixture"},
+                         "harness": {"name": "fixture", "revision": "1", "adapter": "external"}},
+    })
+    assert plan.status_code == 409
+    assert plan.json()["error"]["code"] == "DATASET_NOT_FROZEN"
+
+
+def test_sync_on_disk_packages_uses_existing_registry_without_overwriting_versions(auth_store, tmp_path, monkeypatch):
+    root = tmp_path / "datasets"
+    monkeypatch.setenv("KB_DATASET_ROOT", str(root))
+    with auth_store() as db:
+        set_admin_password(db, "operator", "local", PASSWORD)
+    admin, other, public = [TestClient(app, base_url=ORIGIN) for _ in range(3)]
+    path = "/api/auth/datasets/sync"
+    assert public.post(path, headers=HEADERS).status_code == 401
+    assert _login(admin, "operator").status_code == _login(other, "alpha").status_code == 200
+    assert other.post(path, headers=HEADERS).status_code == 403
+    assert admin.post(path, headers={"Origin": "https://other.test"}).status_code == 403
+    assert admin.post(path, headers=HEADERS).status_code == 409
+
+    def package(folder, track, version="v1", answer="fixture-private-answer", **extra):
+        question = {"id": "q1", "question": "What is the fixture label?", "difficulty": "L2",
+                    "question_type": "short_answer", "format": "short_answer"}
+        reference = {"id": "q1", "golden": {"answer": answer}, "rules": {"kind": "exact_match"}}
+        files = {
+            "public/evalset.jsonl": json.dumps(question) + "\n",
+            "private/grading.jsonl": json.dumps(reference) + "\n",
+            "public/instruction.md": "# Fixture instructions\n",
+            "public/examples/results.jsonl": '{"task_id":"example","output":{"answer":"example"}}\n',
+        }
+        manifest = {"schema_version": "dataset_directory/v1", "track": track, "version": version,
+                    "source_revision": "fixture", "task_count": 1, "files": [], **extra}
+        for name, content in files.items():
+            file = root / folder / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            raw = content.encode("utf-8")
+            file.write_bytes(raw)
+            manifest["files"].append({"path": name, "size": len(raw), "sha256": sha256(raw).hexdigest()})
+        (root / folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    attribution = {
+        "credit": "Dataset author", "source_url": "https://source.test/revision", "license": "CC BY 4.0",
+        "license_url": "https://creativecommons.org/licenses/by/4.0/", "changes": "Choices relabeled.",
+    }
+    package("a-invalid", "invalid", regression_tasks=["missing"])
+    package("knowledge", "fixture-sync", attribution=attribution)
+    package("terminal2.0", "terminal-fixture", submission_kind="artifact")
+
+    def sync():
+        response = admin.post(path, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert "fixture-private-answer" not in response.text
+        return {item["directory"]: item for item in response.json()["items"]}
+
+    result = sync()
+    assert result["a-invalid"]["status"] == "error"
+    assert result["knowledge"]["status"] == "imported"
+    assert result["terminal2.0"]["status"] == "error"
+    with auth_store() as db:
+        assert db.get(DatasetVersion, "invalid@v1") is None
+        assert db.get(DatasetTask, ("invalid@v1", "q1")) is None
+        assert db.get(DatasetVersion, "terminal-fixture@v1") is None
+
+    version = "/api/v2/datasets/fixture-sync@v1"
+    overview = public.get(version + "/overview").json()
+    assert overview["dataset"]["task_count"] == 1 and overview["dataset"]["status"] == "frozen"
+    assert overview["dataset"]["attribution"] == attribution
+    assert public.get(version + "/manifest").json()["manifest"]["attribution"] == attribution
+    raw = public.get(version + "/files/evalset.jsonl").content
+    assert b"fixture-private-answer" not in raw and b"golden" not in raw
+    digest = public.get(version).json()["dataset_digest"]
+    assert sync()["knowledge"]["status"] == "unchanged"
+
+    package("knowledge", "fixture-sync", answer="new-fixture-answer")
+    assert sync()["knowledge"]["status"] == "error"
+    assert public.get(version).json()["dataset_digest"] == digest
+    package("knowledge", "fixture-sync", version="v2", answer="new-fixture-answer")
+    questions = root / "knowledge/public/evalset.jsonl"
+    original = questions.read_bytes()
+    questions.write_bytes(original.replace(b"fixture label", b"fixture value"))
+    assert "SHA-256" in sync()["knowledge"]["message"]
+    assert public.get("/api/v2/datasets/fixture-sync@v2").status_code == 404
+    questions.write_bytes(original)
+    assert sync()["knowledge"]["status"] == "imported"
+    assert public.get("/api/v2/datasets/fixture-sync@v2/overview").status_code == 200
+    assert public.get(version + "/files/evalset.jsonl").content == raw
 
 
 def test_cli_admin_initialization_accepts_a_short_password(auth_store):

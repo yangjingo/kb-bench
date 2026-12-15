@@ -45,6 +45,7 @@ tmp*/
 website/backend/pytest-of-*/
 docker/pytest-of-*/
 /docker/data/
+/datasets/
 
 # kb-bench 评测产物（job 目录：config.json + results.jsonl + report.md）
 outputs/

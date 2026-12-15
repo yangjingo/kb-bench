@@ -23,6 +23,7 @@ services:
       - "${MLFLOW_BIND_HOST:-0.0.0.0}:${MLFLOW_PORT:-8501}:8501"
     volumes:
       - ./data:/app/data
+      - ../datasets:/app/datasets:ro
       - type: bind
         source: ./start.sh
         target: /app/start.sh
