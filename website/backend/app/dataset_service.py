@@ -18,12 +18,10 @@ from sqlalchemy.orm import undefer
 from sqlalchemy.orm.exc import StaleDataError
 
 from src.kb_core.bundle import ARTIFACT_PACKAGE, QUERY_FIELDS, manifest_digest
-from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import canonical_json, digest
 from src.kb_core.verifier import RULE_NAMES, validate_reference
 
 from .evaluation_auth import ANONYMOUS, fail, require
-from .evaluation_knowledge import load_corpus
 from .models import DatasetTask, DatasetVersion, EvaluationAuditEvent
 
 
@@ -39,7 +37,7 @@ def bytes_digest(payload):
     return hashlib.sha256(payload).hexdigest()
 
 
-def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_digest=None, knowledge_snapshot=None,
+def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_digest=None,
               profile_config_digest=None, attribution=None, artifact=False):
     manifest = {
         "schema_version": "dataset_manifest/v2", "track": track, "version": version,
@@ -50,8 +48,6 @@ def _manifest(track, version, source_revision, visibility, tasks, raw, *, rules_
         manifest["submission_kind"] = "artifact"
     if rules_digest:
         manifest["scoring_rules_digest"] = rules_digest
-    if knowledge_snapshot:
-        manifest["knowledge_snapshot"] = knowledge_snapshot
     if profile_config_digest:
         manifest["profile_config_digest"] = profile_config_digest
     if attribution:
@@ -97,6 +93,8 @@ def _metadata(row):
     if row.manifest and row.manifest.get("submission_kind") == "artifact":
         public["submission_kind"] = "artifact"
         public["profiles"] = [{"profile": "full", "modes": ["external"]}] if row.status == "frozen" else []
+    if public.get("knowledge_snapshot"):
+        public["profiles"] = []
     return public
 
 
@@ -183,11 +181,6 @@ def _accepted_tasks(dataset_id):
     return (DatasetTask.dataset_id == dataset_id, DatasetTask.public["status"].as_string() == "ACCEPTED")
 
 
-def accepted_task_ids(db, dataset_id):
-    return list(db.scalars(select(DatasetTask.task_id).where(*_accepted_tasks(dataset_id))
-                           .order_by(DatasetTask.position, DatasetTask.task_id)))
-
-
 def accepted_task(db, dataset_id, task_id):
     task = db.scalar(select(DatasetTask.public).where(*_accepted_tasks(dataset_id), DatasetTask.task_id == task_id))
     if dataset_id != DEMO:
@@ -263,29 +256,56 @@ def query_download(db, principal, dataset_id, *, package=False):
     return manifest, raw
 
 
+# A small bank fits in a single read. Avoid a second round trip for ids or example bodies.
+SMALL_BANK = 256
+
+
 def dataset_tasks(db, principal, dataset_id, *, cursor, limit):
-    info, _ = dataset_record(db, dataset_id, principal)
+    info, row = dataset_record(db, dataset_id, principal)
     if info["visibility"] != "public":
         fail(404, "TASKS_NOT_FOUND", "此评测集的题目由受控执行按需读取")
-    tasks = sorted(public_tasks(db, dataset_id), key=lambda task: task["id"])
+    if row is None or info.get("task_count", 0) <= SMALL_BANK:
+        tasks = sorted(public_tasks(db, dataset_id), key=lambda task: task["id"])
+    else:
+        # Use the composite key unless a legacy import has different public ids.
+        key, public_id = DatasetTask.task_id, DatasetTask.public["id"].as_string()
+        mismatch = select(key).where(DatasetTask.dataset_id == dataset_id, key != public_id).limit(1)
+        if db.scalar(mismatch) is not None:
+            key = public_id
+        query = select(DatasetTask.public).where(*_accepted_tasks(dataset_id), key > cursor).order_by(key)
+        tasks = [public_demo_task(t) if dataset_id == DEMO else t for t in db.scalars(query.limit(limit + 1))]
     return page(tasks, cursor, limit, lambda task: task["id"])
 
 
 def dataset_overview(db, principal, dataset_id):
-    info, _ = dataset_record(db, dataset_id, principal)
+    info, row = dataset_record(db, dataset_id, principal)
     if info["visibility"] != "public" or info["status"] == "draft":
         fail(404, "DATASET_OVERVIEW_NOT_FOUND", "此评测集没有公开详情")
-    counts = Counter()
-    examples = defaultdict(list)
-    for task in public_tasks(db, dataset_id):
-        level, question_type = task["difficulty"], task["question_type"]
-        counts[level, question_type] += 1
-        if len(examples[level]) < 2:
-            examples[level].append({key: task[key] for key in QUERY_FIELDS if key in task})
+    counts, samples = Counter(), defaultdict(list)
+    tasks = None
+    if row is None or info.get("task_count", 0) <= SMALL_BANK:
+        tasks = public_tasks(db, dataset_id)
+        labels = ((key, t["difficulty"], t["question_type"]) for key, t in enumerate(tasks))
+    else:
+        task = DatasetTask
+        ordered = (select(task.task_id, task.public["difficulty"].as_string(), task.public["question_type"].as_string())
+                   .where(*_accepted_tasks(dataset_id)).order_by(task.position, task.task_id).subquery())
+        # Fetch only the three ordered labels in one SQLite result, avoiding one cursor step per question.
+        labels = json.loads(db.scalar(select(func.json_group_array(func.json_array(*ordered.c)))))
+    for key, level, kind in labels:
+        counts[level, kind] += 1
+        if len(samples[level]) < 2:
+            samples[level].append(key)
+    keys = [key for level in sorted(samples) for key in samples[level]]
+    if tasks is None:
+        tasks = dict(db.execute(select(task.task_id, task.public)
+                                .where(task.dataset_id == dataset_id, task.task_id.in_(keys))).all())
+        if dataset_id == DEMO:
+            tasks = {key: public_demo_task(tasks[key]) for key in keys}
     return {"dataset": info,
-            "distribution": [{"difficulty": level, "question_type": question_type, "count": count}
-                             for (level, question_type), count in sorted(counts.items())],
-            "examples": [task for level in sorted(examples) for task in examples[level]]}
+            "distribution": [{"difficulty": level, "question_type": kind, "count": count}
+                             for (level, kind), count in sorted(counts.items())],
+            "examples": [{k: tasks[key][k] for k in QUERY_FIELDS if k in tasks[key]} for key in keys]}
 
 
 def audit(db, principal, resource_id, action, **data):
@@ -306,6 +326,8 @@ def _commit(db, *, commit=True):
 
 def create_dataset(db, principal, body, *, commit=True):
     require(principal, "dataset:publish")
+    if body.knowledge_snapshot is not None:
+        fail(422, "RETRIEVAL_REMOVED", "请移除 knowledge_snapshot，并将必要材料放在题目或公开题包中")
     if body.repeat_seeds and len(body.repeat_seeds) != body.repeat:
         fail(422, "INVALID_REPEAT_SEEDS", "种子数必须与冻结重复轮数一致")
     dataset_id = f"{body.track}@{body.version}"
@@ -334,6 +356,8 @@ def _editable(db, dataset_id, principal, *, allow_builtin=False):
 
 
 def _validate_task(task):
+    if task.evidence_policy == "cite_source":
+        fail(422, "RETRIEVAL_REMOVED", "不再支持依赖知识库快照的题目")
     kind = task.rules.get("kind")
     format_rules = {
         "single": {"exact_match"}, "multi": {"set_match"}, "boolean": {"exact_match"},
@@ -433,19 +457,10 @@ def publish_dataset(db, principal, dataset_id, *, commit=True, public_package=No
     regression = dataset.profile_config["regression_tasks"]
     if len(set(regression)) != len(regression) or not set(regression) <= bank.keys():
         fail(422, "INVALID_REGRESSION_TASKS", "回归清单必须引用不同的 ACCEPTED 题")
-    knowledge_snapshot = dataset.profile_config.get("knowledge_snapshot")
-    if knowledge_snapshot:
-        try:
-            chunks = load_corpus(dataset.tenant, knowledge_snapshot)
-        except BenchmarkError as error:
-            fail(503, error.code, str(error))
-        for task, golden, _ in bank.values():
-            citations = golden.get("citations", [])
-            if (not chunks.keys() >= set(golden.get("source_citations", citations))
-                    or task.get("evidence_policy") == "cite_source" and not citations):
-                fail(422, "EVIDENCE_NOT_IN_SNAPSHOT", "参考证据必须指向冻结知识库中的有效片段")
-    elif any(task.get("evidence_policy") == "cite_source" for task, _, _ in bank.values()):
-        fail(422, "KNOWLEDGE_SNAPSHOT_REQUIRED", "带证据题需要绑定冻结知识库快照")
+    if dataset.profile_config.get("knowledge_snapshot") or any(
+        task.get("evidence_policy") == "cite_source" for task, _, _ in bank.values()
+    ):
+        fail(409, "RETRIEVAL_REMOVED", "旧知识库草稿无法发布，请创建独立的评测集版本")
     if dataset.visibility == "hidden":
         published = db.scalars(select(DatasetVersion.id).where(
             DatasetVersion.visibility == "public", DatasetVersion.status.in_(["frozen", "retired"]),
@@ -459,7 +474,7 @@ def publish_dataset(db, principal, dataset_id, *, commit=True, public_package=No
         canonical_json({**task, "golden": golden, "rules": rules}) + b"\n" for task, golden, rules in bank.values()
     )
     manifest = _manifest(dataset.track, dataset.version, dataset.source_revision, dataset.visibility, len(bank), raw,
-                         rules_digest=scoring_rules_digest(bank), knowledge_snapshot=knowledge_snapshot,
+                         rules_digest=scoring_rules_digest(bank),
                          profile_config_digest=digest(dataset.profile_config),
                          attribution=dataset.profile_config.get("attribution"), artifact=public_package is not None)
     dataset.status, dataset.manifest, dataset.payload = "frozen", manifest, raw

@@ -12,36 +12,25 @@ from .models import EvaluationJob, EvaluationJobTiming
 
 
 LEASE_SECONDS = 30
-RETRIEVAL_EXECUTION_JOB = "execute_retrieval"
-RETRIEVAL_SCORE_JOB = "score_retrieval"
-CERTIFIED_EXECUTION_JOB = "execute_certified"
-CERTIFIED_RETRIEVAL_JOB = "certified_retrieval"
-EXECUTION_JOBS = ("execute_bound", "execute", RETRIEVAL_EXECUTION_JOB)
-CERTIFIED_JOBS = (CERTIFIED_EXECUTION_JOB, CERTIFIED_RETRIEVAL_JOB)
-SCORING_JOBS = ("score_artifact", "score", RETRIEVAL_SCORE_JOB)
+# The last kind in each tuple is only claimed to finish pre-upgrade jobs safely.
+EXECUTION_JOBS = ("execute_bound", "execute", "execute_retrieval")
+CERTIFIED_JOBS = ("execute_certified", "certified_retrieval")
+SCORING_JOBS = ("score_artifact", "score", "score_retrieval")
 EXPORT_JOBS = ("export", "feedback")
 PUBLICATION_JOBS = ("score_export", "client_trace", "run_event")
 
 
-def execution_job_for(snapshot):
-    retrieval = bool(snapshot.get("retrieval_binding"))
-    if snapshot["visibility"] == "hidden":
-        return CERTIFIED_RETRIEVAL_JOB if retrieval else CERTIFIED_EXECUTION_JOB
-    return RETRIEVAL_EXECUTION_JOB if retrieval else EXECUTION_JOBS[0]
-
-
-def scoring_job_for(snapshot):
-    return RETRIEVAL_SCORE_JOB if snapshot.get("retrieval_binding") else SCORING_JOBS[0]
+def active_scoring(submission_id):
+    return select(EvaluationJob.id).where(
+        EvaluationJob.resource_id == submission_id, EvaluationJob.kind.in_(SCORING_JOBS),
+        EvaluationJob.status == "running", EvaluationJob.lease_until > datetime.now(timezone.utc),
+    ).exists()
 
 
 def submission_scoring_status(db, submission):
-    if submission.scoring_status != "pending":
-        return submission.scoring_status
-    active = db.scalar(select(EvaluationJob.id).where(
-        EvaluationJob.resource_id == submission.id, EvaluationJob.kind.in_(SCORING_JOBS),
-        EvaluationJob.status == "running", EvaluationJob.lease_until > datetime.now(timezone.utc),
-    ).limit(1))
-    return "scoring" if active is not None else "pending"
+    if submission.scoring_status == "pending" and db.scalar(select(active_scoring(submission.id))):
+        return "scoring"
+    return submission.scoring_status
 
 
 def enqueue(db, kind, resource, *, key=None, payload=None):
@@ -73,14 +62,9 @@ def enqueue_publication(db, kind, submission_id, assessment_id, *, revision=None
 def defer_publication(db, job, reason, *, now=None):
     """Retain a failed delivery for capped-backoff retry, without losing the score."""
     now = now or datetime.now(timezone.utc)
-    if not fenced(db, job, now=now):
-        return False
     delay = min(300, 2 ** min(job.fence, 8))
-    db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(
-        lease_until=now + timedelta(seconds=delay),
-        payload={**job.payload, "export_status": "publication_failed", "last_error": reason},
-    ).execution_options(synchronize_session=False))
-    return True
+    return _update_owned(db, job, now, lease_until=now + timedelta(seconds=delay),
+                         payload={**job.payload, "export_status": "publication_failed", "last_error": reason})
 
 
 def _claimable(now):
@@ -110,31 +94,31 @@ def claim(db, kinds, *, now=None, lease_seconds=LEASE_SECONDS):
     return row
 
 
-def fenced(db, job, *, now=None):
-    now = now or datetime.now(timezone.utc)
-    return db.execute(
+def _update_owned(db, job, now, **changes):
+    # Check the fence and lease in the write itself, including terminal transitions.
+    return db.scalar(
         update(EvaluationJob)
         .where(EvaluationJob.id == job.id, EvaluationJob.fence == job.fence,
                EvaluationJob.status == "running", EvaluationJob.lease_until > now)
-        .values(lease_until=now + timedelta(seconds=LEASE_SECONDS))
-        .execution_options(synchronize_session=False)
+        .values(**changes).execution_options(synchronize_session=False)
         .returning(EvaluationJob.id)
-    ).scalar_one_or_none() is not None
+    ) is not None
 
 
-def finish(db, job, status="completed", *, now=None):
+def fenced(db, job, *, now=None):
     now = now or datetime.now(timezone.utc)
-    if not fenced(db, job, now=now):
+    return _update_owned(db, job, now, lease_until=now + timedelta(seconds=LEASE_SECONDS))
+
+
+def finish(db, job, status="completed", *, now=None, payload=None):
+    now = now or datetime.now(timezone.utc)
+    changes = {"payload": payload} if payload is not None else {}
+    if not _update_owned(db, job, now, status=status, lease_until=None, **changes):
         return False
-    db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(status=status, lease_until=None)
-               .execution_options(synchronize_session=False))
     record_job_finished(db, job.id, now)
     return True
 
 
 def record_job_finished(db, job_id, now):
-    timing = db.get(EvaluationJobTiming, job_id)
-    if timing is None:
-        db.add(EvaluationJobTiming(job_id=job_id, finished_at=now))
-    else:
-        timing.finished_at = now
+    statement = insert(EvaluationJobTiming).values(job_id=job_id, finished_at=now)
+    db.execute(statement.on_conflict_do_update(index_elements=["job_id"], set_={"finished_at": now}))

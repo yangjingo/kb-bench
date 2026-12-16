@@ -11,7 +11,6 @@ export interface LeaderboardEntry {
   evalset: string;
   config: string;
   overall: number;
-  retrieval_hit: number;
   by_difficulty: Record<string, number>;
   by_type: Record<string, number>;
   injection_rate: number;

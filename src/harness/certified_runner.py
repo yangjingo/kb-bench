@@ -23,7 +23,7 @@ else:
     from kb_core.certification import PROTOCOL, execution_proof
     from kb_core.identity import agent_identity, digest
 
-from .subprocess_runner import _run_one
+from .subprocess_runner import _run_one, trial_payload
 
 
 _MAX_ARCHIVE_SIZE = 512 * 1024 * 1024
@@ -134,14 +134,8 @@ def certified_session(snapshot, heartbeat):
         work = Path(directory)
         rootfs = _extract_verified_rootfs(record, work, heartbeat)
 
-        def answer(task, repeat, beat, *, knowledge_context=None):
-            seeds = snapshot.get("repeat_seeds", [])
-            payload = {
-                "task": task, "repeat_index": repeat, "seed": seeds[repeat - 1] if seeds else None,
-                "budget": {"timeout_s": snapshot["timeout_s"], "trial_token_limit": snapshot["budget"].get("trial_token_limit")},
-            }
-            if knowledge_context is not None:
-                payload["knowledge_context"] = knowledge_context
+        def answer(task, repeat, beat):
+            payload = trial_payload(snapshot, task, repeat)
             with TemporaryFile(dir=work) as info:
                 fd = info.fileno()
                 argv = _sandbox_command(rootfs, record["entrypoint"], snapshot["timeout_s"], fd)

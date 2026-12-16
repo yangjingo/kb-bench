@@ -1,9 +1,7 @@
 """Export answers and observed telemetry from approved public submissions."""
 
-import io
 import logging
 from datetime import timezone
-from zipfile import ZipFile
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -11,11 +9,11 @@ from sqlalchemy import func, select
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
-from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_records, trace_timestamp_ns
+from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_timestamp_ns, validate_trace
 from src.kb_core.tracing import SPAN_KINDS
 
 from .db import SessionLocal
-from .evaluation_service import BundleReference, _bundle_rows, load_artifact
+from .evaluation_service import BundleReference, load_artifact, verify_bundle
 from .evaluation_tracing import trace_secrets, trial_io
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
@@ -111,8 +109,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         reference = BundleReference(plan_id=submission.plan_id, manifest_digest=manifest_digest(artifact.manifest),
                                     upload_id=submission.upload_id or "")
         try:
-            raw = load_artifact(artifact)
-            _, rows = _bundle_rows(raw, reference, snapshot)
+            evidence = verify_bundle(load_artifact(artifact), reference, snapshot)
+            rows, records = evidence.trials, evidence.traces
         except HTTPException as error:
             raise ValueError("Unable to validate the sealed evidence against its frozen plan") from error
         if len(rows) != score.summary["coverage"]["submitted"]:
@@ -121,10 +119,10 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         if run is None:
             raise ValueError("Synchronize the approved score to its MLflow Run first")
 
-        records = {}
-        if any(item["path"] == CLIENT_TRACE_PATH for item in artifact.manifest["files"]):
-            with ZipFile(io.BytesIO(raw)) as archive, archive.open(CLIENT_TRACE_PATH) as source:
-                records = trace_records(source, {trace_attempt(row) for row in rows.values()}, secrets=trace_secrets())
+        # Reject private fields during verification, then redact server secrets before any export.
+        if records and (secrets := trace_secrets()):
+            for key, record in records.items():
+                records[key] = validate_trace(record, secrets=secrets)
         tasks = {t["id"]: t for t in snapshot["tasks"]} if "judge" in snapshot else {}
         observed = exported = token_observed = input_tokens = output_tokens = 0
         for trial, row in rows.items():

@@ -22,14 +22,13 @@ from .dataset_service import (
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_auth import authenticate, fail as _fail, operation_id, owns, require
-from .evaluation_knowledge import retrieval_binding
 from .evaluation_pricing import estimated_cost, plan_pricing
 from .evaluation_queue import SCORING_JOBS, enqueue
 from .models import (
     Evaluation, EvaluationPlan, EvaluationRequestKey, EvaluationSubmission, EvidenceUpload, RegisteredAgentConfig,
 )
 from .evaluation_service import (
-    HASH, MAX_UPLOAD, BundleReference, _bundle_rows, _identifier, _owned_plan, _uploaded_archive, archive_submission,
+    HASH, MAX_UPLOAD, BundleReference, verify_bundle, _identifier, _owned_plan, _uploaded_archive, archive_submission,
     comparison_differences, latest_assessment, require_active_plan, run_submission,
 )
 from .submission_quota import consume_submission_slot
@@ -177,6 +176,10 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     info, registered = dataset_record(db, body.dataset, principal)
     if info["status"] != "frozen":
         _fail(409, "DATASET_NOT_FROZEN", "新计划需要可用的冻结版本")
+    if info.get("knowledge_snapshot"):
+        _fail(409, "RETRIEVAL_REMOVED", "该版本依赖已移除的知识库，仅供查询")
+    if config["harness"].get("knowledge", []) != []:
+        _fail(422, "RETRIEVAL_REMOVED", "请移除 Harness 配置中的 knowledge 字段")
     if info["visibility"] != "public":
         _fail(403, "JUDGE_VISIBILITY_DENIED", "在线裁判仅支持公开题集")
     artifact = info.get("submission_kind") == "artifact"
@@ -199,10 +202,6 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     scope = [task["id"] for task in selected]
     if not scope:
         _fail(422, "NO_PLANNED_TASKS", "该 Profile 和过滤条件没有选中题目")
-    try:
-        knowledge_binding = retrieval_binding(config, info.get("knowledge_snapshot"), body.execution_mode)
-    except BenchmarkError as error:
-        _fail(422, error.code, str(error))
     repeats = body.repeat_count or (1 if body.profile == "smoke" else profile_config["repeat"])
     timeout = profile_config.get("trial_timeout_s", 150)
     if body.profile == "smoke":
@@ -255,8 +254,6 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         snapshot["budget"]["trial_token_limit"] = token_limit
     if runner_binding:
         snapshot["runner_binding"] = runner_binding
-    if knowledge_binding:
-        snapshot["retrieval_binding"] = knowledge_binding
     if body.profile == "regression":
         snapshot["regression_max_drop_bps"] = profile_config.get("regression_max_drop_bps", 0)
         if body.baseline_evaluation_id:
@@ -360,7 +357,7 @@ def _load_bundle(db, reference, principal):
 def validate(reference: BundleReference, db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "submission:write")
     upload, snapshot = _load_bundle(db, reference, principal)
-    _, trials = _bundle_rows(_uploaded_archive(db, upload), reference, snapshot)
+    trials = verify_bundle(_uploaded_archive(db, upload), reference, snapshot).trials
     return {"valid": True, "total": len(trials), "expected": snapshot["expected_trials"]}
 
 
@@ -387,7 +384,7 @@ def submit(reference: BundleReference, request: Request, response: Response, db=
             _matches_existing_request(db, request_key)
         return upload.assessment
     archive = _uploaded_archive(db, upload)
-    manifest, _ = _bundle_rows(archive, reference, snapshot)
+    manifest = verify_bundle(archive, reference, snapshot).manifest
     require_queue_capacity(db, principal.tenant, limits)
     submission = EvaluationSubmission(id=submission_id, plan_id=reference.plan_id, upload_id=upload.id,
                                       tenant=principal.tenant, actor=principal.actor, source="artifact",

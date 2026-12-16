@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from .db import SessionLocal
-from .evaluation_service import BundleReference, _bundle_rows, archive_submission
+from .evaluation_service import BundleReference, verify_bundle, archive_submission
 from .evaluation_worker import archive_managed_run
 from .models import EvaluationPlan, EvaluationSubmission, EvidenceUpload, SubmissionArtifact
 
@@ -29,7 +29,7 @@ def backfill(db):
             snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
             reference = BundleReference(plan_id=submission.plan_id, upload_id=upload.id,
                                         manifest_digest=upload.request_data["manifest_digest"])
-            manifest, _ = _bundle_rows(upload.archive, reference, snapshot)
+            manifest = verify_bundle(upload.archive, reference, snapshot).manifest
             archive_submission(db, submission, upload.archive, manifest)
             totals["artifact"] += 1
     return totals

@@ -11,7 +11,7 @@ from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.kb_core.errors import BenchmarkError
@@ -27,9 +27,8 @@ from .db import SessionLocal, engine
 from .evaluation_service import (
     MAX_MANAGED_BUNDLE, _identifier, archive_submission, artifact_decision, expected_trials, score_submission, scoring_inputs,
 )
-from .evaluation_knowledge import managed_retriever
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, record_event, scoring_job_for,
+    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, record_event,
 )
 from .evaluation_tracing import deliver_feedback, export_feedback, export_trace, schedule_trace
 from .evidence_store import managed_bundle
@@ -56,11 +55,17 @@ def _protect(db, job):
         raise LeaseLost
 
 
+def _active_run(db, job):
+    _protect(db, job)
+    run = db.get(Evaluation, job.resource_id)
+    if run.status == "cancel_requested":
+        raise CancellationRequested
+    return run
+
+
 def _renew_run(session_factory, job):
     with session_factory() as db:
-        _protect(db, job)
-        if db.get(Evaluation, job.resource_id).status == "cancel_requested":
-            raise CancellationRequested
+        _active_run(db, job)
         db.commit()
 
 
@@ -104,13 +109,15 @@ def archive_managed_run(db, submission, snapshot=None):
 def _managed_submission(db, run):
     submission_id = _identifier("sub", run.id)
     if db.get(EvaluationSubmission, submission_id) is None:
+        snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
+        if snapshot.get("retrieval_binding"):
+            return
         submission = EvaluationSubmission(id=submission_id, evaluation_id=run.id, plan_id=run.plan_id,
                                           tenant=run.tenant, actor=run.actor, source="managed", trust_level="managed")
         db.add(submission)
         db.flush()
-        snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
         archive_managed_run(db, submission, snapshot)
-        enqueue(db, scoring_job_for(snapshot), submission_id)
+        enqueue(db, SCORING_JOBS[0], submission_id)
 
 
 def _finish_exec(session_factory, job, status):
@@ -128,17 +135,14 @@ def _finish_exec(session_factory, job, status):
         db.commit()
 
 
-def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget, retrieve):
+def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget):
     with session_factory() as db:
-        _protect(db, job)
-        run = db.get(Evaluation, job.resource_id)
-        if run.status == "cancel_requested":
-            raise CancellationRequested
+        _active_run(db, job)
         trial = db.get(EvaluationTrial, trial_id)
         if trial.outcome:
             return trial.outcome["status"]
-        attempts = db.scalars(select(TrialAttempt).where(TrialAttempt.trial_id == trial_id))
-        index = max((attempt.attempt for attempt in attempts), default=0) + 1
+        latest = db.scalar(select(func.max(TrialAttempt.attempt)).where(TrialAttempt.trial_id == trial_id))
+        index = (latest or 0) + 1
         if index > budget["attempt_limit"]:
             trial.outcome = {"task_id": task["id"], "repeat_index": repeat, "status": "infra_error",
                              "execution_attempt": index - 1, "output": {}}
@@ -150,14 +154,9 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
     def heartbeat():
         _renew_run(session_factory, job)
 
-    observation = retrieval_span = None
     started_at_ns = time.time_ns()
     try:
-        if retrieve is None:
-            reply = answer(task, repeat, heartbeat)
-        else:
-            context, observation, retrieval_span = retrieve(task["question"])
-            reply = answer(task, repeat, heartbeat, knowledge_context=context)
+        reply = answer(task, repeat, heartbeat)
         row = enforce_token_budget(reply, budget.get("trial_token_limit"))
         status = row["status"]
         reason = "RESPONSE_RECEIVED"
@@ -175,18 +174,12 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
     ended_at_ns = time.time_ns()
     row["execution_attempt"] = index
     row.pop("retrieval_observation", None)
-    if observation is not None:
-        row["retrieval_observation"] = observation
     spans = redact_spans(row.pop("spans", None))
     model_observation = redact_model_observation(row.pop("model_observation", None))
     if model_observation:
         row["model_observation"] = model_observation
-    if retrieval_span:
-        spans.extend(redact_spans([retrieval_span]))
     with session_factory() as db:
-        _protect(db, job)
-        if db.get(Evaluation, job.resource_id).status == "cancel_requested":
-            raise CancellationRequested
+        _active_run(db, job)
         attempt = db.get(TrialAttempt, (trial_id, index))
         attempt.status = status
         attempt.detail = {
@@ -209,24 +202,23 @@ def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, bud
     return None if retry else status
 
 
-def _run_trial(session_factory, job, trial_id, task, repeat, answer, budget, retrieve):
+def _run_trial(session_factory, job, trial_id, task, repeat, answer, budget):
     while True:
-        status = _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget, retrieve)
+        status = _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget)
         if status is not None:
             return status
 
 
 def _execute(session_factory, job, runner):
     with session_factory() as db:
-        _protect(db, job)
-        run = db.get(Evaluation, job.resource_id)
-        if run.status == "cancel_requested":
-            raise CancellationRequested
+        run = _active_run(db, job)
         if job.fence > job.try_limit:
             return "failed"
         run.status = "running"
         _mark_interrupted(db, run.id, "infra_error")
         snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
+        if snapshot.get("retrieval_binding"):
+            return "failed"
         hidden = snapshot["visibility"] == "hidden"
         if hidden != (job.kind in CERTIFIED_JOBS) or hidden and (runner or not snapshot.get("certified_binding")):
             return "failed"
@@ -245,7 +237,6 @@ def _execute(session_factory, job, runner):
         session = open_session(snapshot, gateway_env=gateway_env(gateway))
     else:
         session = (runner or open_session)(snapshot)
-    retrieve = managed_retriever(snapshot)
     failed = False
     with session as answer:
         for trial, task_id, repeat in trials:
@@ -256,7 +247,7 @@ def _execute(session_factory, job, runner):
                         raise BenchmarkError(5, "FROZEN_TASK_UNAVAILABLE", "无法读取计划中的冻结题目")
             else:
                 task = tasks[task_id]
-            status = _run_trial(session_factory, job, trial, task, repeat, answer, snapshot["budget"], retrieve)
+            status = _run_trial(session_factory, job, trial, task, repeat, answer, snapshot["budget"])
             failed |= status == "infra_error"
     return "failed" if failed else "completed"
 
@@ -278,10 +269,8 @@ def _pause_judge(db, job, error, *, retry=False, key=None):
     if retry:
         wake = datetime.now(timezone.utc) + timedelta(seconds=5)
         db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(lease_until=wake, payload=payload))
-    else:
-        if not finish(db, job, "failed"):
-            raise LeaseLost
-        db.execute(update(EvaluationJob).where(EvaluationJob.id == job.id).values(payload=payload))
+    elif not finish(db, job, "failed", payload=payload):
+        raise LeaseLost
     submission = db.get(EvaluationSubmission, job.resource_id)
     if submission.scoring_status != "scored":
         _set_score_status(db, submission, "retrying" if retry else "manual_review")
@@ -298,6 +287,13 @@ def _judge_trial(pool, session_factory, job, config, task, answer, golden, rules
     return future.result()
 
 
+def _commit_score(db, job, submission, set_id, inputs, decisions):
+    score_submission(db, submission, set_id, decisions=decisions, inputs=inputs)
+    if not finish(db, job):
+        raise LeaseLost
+    db.commit()
+
+
 def _score(session_factory, job):
     with session_factory() as db:
         _protect(db, job)
@@ -305,20 +301,17 @@ def _score(session_factory, job):
         if job.try_limit <= 0:
             return _pause_judge(db, job, "attempt_limit")
         try:
-            snapshot, bank, trials = scoring_inputs(db, submission)
+            inputs = scoring_inputs(db, submission)
+            snapshot, bank, trials = inputs
         except HTTPException as error:
             # Invalid or unreadable sealed inputs need operator intervention, not unlimited lease reclaims.
             return _pause_judge(db, job, error.detail["code"])
+        operation = job.payload.get("operation", "score")
+        set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
         if snapshot.get("submission_kind") == "artifact":
-            operation = job.payload.get("operation", "score")
-            set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
             decisions = {key: artifact_decision(row["artifact_bytes"], bank[key[0]][1]["answer"])
                          for key, row in trials.items()}
-            score_submission(db, submission, set_id, decisions=decisions, inputs=(snapshot, bank, trials))
-            if not finish(db, job):
-                raise LeaseLost
-            db.commit()
-            return
+            return _commit_score(db, job, submission, set_id, inputs, decisions)
         config = active_config(db)
         try:
             if (snapshot["visibility"] != "public" or "judge" not in snapshot
@@ -332,8 +325,6 @@ def _score(session_factory, job):
         latest = {(row.task_id, row.repeat_index): (row.attempt, row.result) for row in saved}
         db.commit()
 
-    operation = job.payload.get("operation", "score")
-    set_id = _identifier("asmt", job.id if operation == "rescore" else job.resource_id)
     decisions = {}
     with ThreadPoolExecutor(max_workers=1) as pool:
         for key, row in trials.items():
@@ -373,10 +364,7 @@ def _score(session_factory, job):
     with session_factory() as db:
         _protect(db, job)
         submission = db.get(EvaluationSubmission, job.resource_id)
-        score_submission(db, submission, set_id, decisions=decisions, inputs=(snapshot, bank, trials))
-        if not finish(db, job):
-            raise LeaseLost
-        db.commit()
+        _commit_score(db, job, submission, set_id, inputs, decisions)
 
 
 def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=None,

@@ -25,6 +25,8 @@ Pi 和注册运行器共用 `runner_io.py` 管理进程、超时、心跳和输�
 
 受控 `subprocess` 从 stdin 读取一个任务请求，执行后在 stdout 返回 JSON。答卷使用 `output.answer`，可选 `output.citations`、`metrics`、`spans` 和 `trace_steps`。缺失的观测保持未知。执行选项、时间和资源限额由冻结计划提供。
 
-带证据的任务引用知识快照。Worker 从 `KB_EVAL_KNOWLEDGE_ROOT/<tenant-sha256>/<snapshot-sha256>.jsonl` 读取冻结语料，每行包含 `id` 和 `text`。配置 `harness.knowledge` 的 `snapshot`、`index_snapshot` 和 `retrieval`，执行端将命中片段作为 `knowledge_context` 提供给运行器。评分端独立核验实际交付片段与答案引用。
+Worker 只传递任务输入与执行参数。需要核对引用时，数据集提供可用的来源 ID，答卷通过 `output.citations` 提交 ID，评分端按题目参考值核对。
+
+升级时请从配置中移除 `harness.knowledge`。平台已停用托管知识库检索，非空配置会返回 `RETRIEVAL_REMOVED`。旧版绑定知识快照的题集、计划和成绩可查询。要继续评测，请将所需材料随题集提供，发布新版本并重新创建计划。
 
 [单机部署与数据保存](../docker/README.md#数据保存与迁移) · [独立评分与追踪规格](spec.md)

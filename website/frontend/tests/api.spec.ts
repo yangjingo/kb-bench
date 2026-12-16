@@ -34,6 +34,7 @@ test.describe("后端 API 契约", () => {
 
     const faq = await (await request.get("/api/v1/faq")).json();
     expect(faq.faqs).toHaveLength(8);
+    expect(JSON.stringify(faq.faqs)).not.toMatch(/检索框架|retrieval_hit/);
 
     const cl = await (await request.get("/api/v1/changelog")).json();
     expect(cl.entries.length).toBeGreaterThanOrEqual(3);

@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Database, Download, Plus, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
 import { adminApi, type DatasetSyncItem, type ManagedDataset } from "../api/auth";
+import CursorPager, { usePages } from "./CursorPager";
+import { formAction, useAction } from "../hooks/use-action";
 
 const statuses = {
   draft: { label: "草稿", tone: "pending" },
@@ -41,16 +43,16 @@ async function readTasks(file: File) {
 }
 
 export default function AdminDatasets({ canSync, onError }: { canSync: boolean; onError: (error: unknown) => void }) {
-  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof adminApi.datasets>>>();
-  const [cursors, setCursors] = useState([""]);
-  const cursor = cursors[cursors.length - 1];
-  const [refresh, setRefresh] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const pages = usePages(adminApi.datasets, onError);
+  const { data, failed, loading, refresh } = pages;
+  const catalog = failed ? undefined : data;
   const [syncIssues, setSyncIssues] = useState<DatasetSyncItem[]>([]);
   const [creating, setCreating] = useState<{ track: string; visibility: ManagedDataset["visibility"] }>();
   const [draft, setDraft] = useState<ManagedDataset>();
-  const [notice, setNotice] = useState("");
+  const { busy, act, notice, setNotice } = useAction((error) => {
+    if (error === null) setSyncIssues([]);
+    onError(error);
+  }, refresh);
   const editor = useRef<HTMLElement>(null);
   const editorId = creating ? `new:${creating.track}` : draft?.dataset_id;
 
@@ -58,79 +60,41 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
     if (editorId) editor.current?.focus();
   }, [editorId]);
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    adminApi.datasets(cursor).then((data) => { if (active) setCatalog(data); })
-      .catch((error) => { if (active) { setCatalog(undefined); onError(error); } })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [cursor, refresh, onError]);
-
-  function reload() {
-    onError(null);
-    setRefresh((value) => value + 1);
-  }
-
-  async function act(operation: () => Promise<void>) {
-    onError(null);
-    setNotice("");
-    setSyncIssues([]);
-    setBusy(true);
-    try {
-      await operation();
-      reload();
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function syncDirectory() {
     void act(async () => {
       const { items } = await adminApi.syncDatasets();
       const issues = items.filter((item) => item.status === "error");
       const imported = items.filter((item) => item.status === "imported").length;
       setSyncIssues(issues);
-      setNotice(items.length
+      pages.navigation.first();
+      return items.length
         ? `目录同步完成，发布 ${imported} 个版本，跳过 ${items.length - imported - issues.length} 个已同步版本，失败 ${issues.length} 个。`
-        : "目录中没有发现包含 manifest.json 的题包。");
-      setCursors([""]);
+        : "目录中没有发现包含 manifest.json 的题包。";
     });
   }
 
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    const knowledge = String(values.get("knowledge")).trim();
-    void act(async () => {
-      const item = await adminApi.createDataset({
-        track: String(values.get("track")).trim(),
-        version: String(values.get("version")).trim(),
-        source_revision: String(values.get("source")).trim(),
-        visibility: values.get("visibility") === "public" ? "public" : "hidden",
-        ...(knowledge ? { knowledge_snapshot: knowledge } : {}),
-      });
-      setCreating(undefined);
-      setDraft({ ...item, task_count: 0 });
-      setNotice(`已创建草稿 ${item.dataset_id}，可以导入题目。`);
+  const create = formAction((values) => act(async () => {
+    const item = await adminApi.createDataset({
+      track: String(values.get("track")).trim(),
+      version: String(values.get("version")).trim(),
+      source_revision: String(values.get("source")).trim(),
+      visibility: values.get("visibility") === "public" ? "public" : "hidden",
     });
-  }
+    setCreating(undefined);
+    setDraft({ ...item, task_count: 0 });
+    return `已创建草稿 ${item.dataset_id}，可以导入题目。`;
+  }));
 
-  function upload(event: FormEvent<HTMLFormElement>, item: ManagedDataset) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const file = new FormData(form).get("tasks");
-    if (!(file instanceof File) || !file.size) return onError(new Error("请选择要导入的 JSONL 文件。"));
+  const upload = formAction((values, form) => {
+    const file = values.get("tasks");
+    if (!draft || !(file instanceof File) || !file.size) return onError(new Error("请选择要导入的 JSONL 文件。"));
     void act(async () => {
-      const tasks = await readTasks(file);
-      const result = await adminApi.importDataset(item.dataset_id, tasks);
-      setDraft({ ...item, task_count: result.task_count });
-      setNotice(`已导入 ${result.imported} 道题。草稿当前有 ${result.task_count} 道题。`);
+      const result = await adminApi.importDataset(draft.dataset_id, await readTasks(file));
+      setDraft({ ...draft, task_count: result.task_count });
       form.reset();
+      return `已导入 ${result.imported} 道题。草稿当前有 ${result.task_count} 道题。`;
     });
-  }
+  });
 
   function changeStatus(item: ManagedDataset, publish: boolean) {
     const consequence = publish
@@ -138,13 +102,9 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
       : "退役后停止接受新计划，历史记录保留。";
     if (!window.confirm(`${publish ? "冻结并发布" : "退役"}「${item.dataset_id}」？${consequence}`)) return;
     void act(async () => {
-      if (publish) {
-        await adminApi.publishDataset(item.dataset_id);
-        setDraft(undefined);
-      } else {
-        await adminApi.retireDataset(item.dataset_id);
-      }
-      setNotice(publish ? `已发布 ${item.dataset_id}。` : `已退役 ${item.dataset_id}。`);
+      await (publish ? adminApi.publishDataset : adminApi.retireDataset)(item.dataset_id);
+      if (publish) setDraft(undefined);
+      return `已${publish ? "发布" : "退役"} ${item.dataset_id}。`;
     });
   }
 
@@ -172,7 +132,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
           <h3 id="dataset-draft-title">新建草稿</h3>
           <form className="admin-form" onSubmit={create} key={`${creating.track}:${creating.visibility}`}>
             <div className="admin-fields">
-              <label>评测集标识<input name="track" defaultValue={creating.track} placeholder="knowledge"
+              <label>评测集标识<input name="track" defaultValue={creating.track} placeholder="example"
                 maxLength={60} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,59}" required /></label>
               <label>版本<input name="version" placeholder="2026.12" maxLength={60}
                 pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,59}" required /></label>
@@ -182,11 +142,6 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
                 <option value="public">公开 · 仅作答输入</option>
               </select></label>
             </div>
-            <details>
-              <summary>知识库快照</summary>
-              <label>快照 SHA-256<input name="knowledge" minLength={64} maxLength={64} pattern="[a-f0-9]{64}" /></label>
-              <p className="admin-muted">带证据题需绑定服务端已托管的知识库快照。</p>
-            </details>
             <div className="admin-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "正在创建" : "创建草稿"}</button>
               <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setCreating(undefined)}>取消</button>
@@ -202,7 +157,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
             <code>{draft.dataset_id}</code>
           </div>
           <p className="admin-muted">每行一个题目，单批最多 2000 条。同一草稿内按题目 ID 新增或更新。</p>
-          <form className="admin-form" onSubmit={(event) => upload(event, draft)}>
+          <form className="admin-form" onSubmit={upload}>
             <label>题目文件<input name="tasks" type="file" accept=".jsonl,.ndjson,application/x-ndjson" required /></label>
             <div className="admin-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}><Upload size={16} aria-hidden="true" />导入 JSONL</button>
@@ -226,7 +181,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
           <div className="admin-actions">
             {canSync && <button className="btn btn-ghost" type="button" disabled={busy || loading}
               onClick={syncDirectory} title="导入服务器 datasets 目录并发布新增版本">同步目录</button>}
-            <button className="btn btn-ghost" type="button" disabled={busy || loading} onClick={reload}>刷新版本</button>
+            <button className="btn btn-ghost" type="button" disabled={busy || loading} onClick={() => { onError(null); refresh(); }}>刷新版本</button>
           </div>
         </div>
         {loading && !catalog && <p className="admin-empty" role="status">正在加载评测集</p>}
@@ -280,14 +235,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
             </li>
           ))}
         </ul>
-        {(cursor || catalog?.next_cursor) && (
-          <div className="admin-actions admin-pagination">
-            <button className="btn btn-ghost" type="button" disabled={!cursor || loading || busy}
-              onClick={() => setCursors((paths) => paths.slice(0, -1))}>上一页</button>
-            <button className="btn btn-ghost" type="button" disabled={!catalog?.next_cursor || loading || busy}
-              onClick={() => { if (catalog?.next_cursor) setCursors([...cursors, catalog.next_cursor]); }}>下一页</button>
-          </div>
-        )}
+        <CursorPager layout="catalog" navigation={pages.navigation} busy={busy} />
       </div>
     </section>
   );

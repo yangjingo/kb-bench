@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.harness.certified_runner import certified_binding
@@ -27,7 +27,7 @@ from .evaluation_service import (
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, enqueue, execution_job_for, record_job_finished, submission_scoring_status,
+    CERTIFIED_JOBS, EXECUTION_JOBS, enqueue, record_job_finished, submission_scoring_status,
 )
 from .models import (
     Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationTrial,
@@ -88,7 +88,7 @@ class EvaluationSummary(BaseModel):
     coverage: EvaluationCoverage
     complete: bool
     citation: EvidenceMetric | None = None
-    retrieval: EvidenceMetric | None = None
+    retrieval: EvidenceMetric | None = Field(default=None, deprecated=True)
 
 
 class FailedTrial(BaseModel):
@@ -228,13 +228,14 @@ def run_view(run, snapshot):
 
 def read_run(db, evaluation_id, principal, *, scope="eval:read", write=False):
     require(principal, scope)
-    run = db.get(Evaluation, evaluation_id)
-    if not run or not owns(principal, {"tenant": run.tenant, "actor": run.actor}) or write and run.actor != principal.actor:
-        fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
-    snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
-    if snapshot.get("visibility") == "hidden" and not principal.has("dataset:read"):
-        fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
-    return run, snapshot
+    record = db.execute(select(Evaluation, EvaluationPlan.snapshot).join(EvaluationPlan)
+                        .where(Evaluation.id == evaluation_id)).first()
+    if record is not None:
+        run, snapshot = record
+        allowed = owns(principal, {"tenant": run.tenant, "actor": run.actor}) and (not write or run.actor == principal.actor)
+        if allowed and (snapshot.get("visibility") != "hidden" or principal.has("dataset:read")):
+            return run, snapshot
+    fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
 
 
 @router.post("/evaluations", status_code=202, response_model=EvaluationView, responses=QUEUE_LIMIT_RESPONSE)
@@ -268,12 +269,12 @@ def create_evaluation(body: RunRequest, request: Request, response: Response, db
         try:
             db.add(run)
             db.flush()
-            db.add_all([
-                EvaluationTrial(id=_identifier("trial", digest([evaluation_id, task_id, repeat])),
-                                evaluation_id=evaluation_id, task_id=task_id, repeat_index=repeat)
-                for task_id, repeat in expected_trials(snapshot)
-            ])
-            enqueue(db, execution_job_for(snapshot), evaluation_id)
+            trials = [{"id": _identifier("trial", digest([evaluation_id, task_id, repeat])),
+                       "evaluation_id": evaluation_id, "task_id": task_id, "repeat_index": repeat}
+                      for task_id, repeat in expected_trials(snapshot)]
+            if trials:
+                db.execute(insert(EvaluationTrial), trials)
+            enqueue(db, CERTIFIED_JOBS[0] if hidden else EXECUTION_JOBS[0], evaluation_id)
             audit(db, principal, evaluation_id, "evaluation.created", plan_id=body.plan_id)
             db.commit()
         except IntegrityError:
@@ -461,7 +462,8 @@ def evaluation_trials(evaluation_id: str, response: Response, task_id: str = "",
     response.headers["Cache-Control"] = "private, no-store"
     if snapshot["visibility"] == "hidden":
         return {"items": [], "next_cursor": None}
-    statement = select(EvaluationTrial).where(EvaluationTrial.evaluation_id == run.id).order_by(EvaluationTrial.id)
+    statement = (select(EvaluationTrial).where(EvaluationTrial.evaluation_id == run.id, EvaluationTrial.id > cursor)
+                 .order_by(EvaluationTrial.id).limit(limit + 1))
     if task_id:
         statement = statement.where(EvaluationTrial.task_id == task_id)
     if repeat_index is not None:
@@ -515,9 +517,8 @@ def _trace_view(ref):
 def agent_config(config_id: str, db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "eval:read")
     config = db.get(RegisteredAgentConfig, config_id)
-    plans = db.scalars(select(EvaluationPlan.snapshot))
-    if config is None or not any(plan.get("agent_config_id") == config_id and owns(principal, plan)
-                                 and (plan.get("visibility") != "hidden" or principal.has("dataset:read"))
-                                 for plan in plans):
+    plans = db.scalars(select(EvaluationPlan.snapshot).where(EvaluationPlan.snapshot["agent_config_id"].as_string() == config_id))
+    if config is None or not any(owns(principal, plan) and
+                                 (plan.get("visibility") != "hidden" or principal.has("dataset:read")) for plan in plans):
         fail(404, "AGENT_CONFIG_NOT_FOUND", "未找到该配置")
     return {"agent_config_id": config_id, "agent_config": config.content}

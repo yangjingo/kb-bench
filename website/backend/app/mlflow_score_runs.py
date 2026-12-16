@@ -16,7 +16,7 @@ from src.kb_core.identity import digest
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
-from .models import Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .models import Assessment, AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
 
 
@@ -49,11 +49,10 @@ def _metrics(summary, resources):
         "expected_trials": summary["total"], "submitted_trials": summary["coverage"]["submitted"],
         "coverage_pct": 100 * summary["coverage"]["rate"],
     }
-    for name in ("citation", "retrieval"):
-        metric = summary.get(name)
-        if metric and metric["rate"] is not None:
-            values[f"{name}_hit_rate_pct"] = 100 * metric["rate"]
-            values[f"{name}_observed_trials"] = metric["observed"]
+    citation = summary.get("citation")
+    if citation and citation["rate"] is not None:
+        values["citation_hit_rate_pct"] = 100 * citation["rate"]
+        values["citation_observed_trials"] = citation["observed"]
     if resources:
         values.update(latency_p50_ms=resources["latency_ms"]["p50"], latency_p95_ms=resources["latency_ms"]["p95"],
                       input_tokens=resources["tokens"]["input"], output_tokens=resources["tokens"]["output"],
@@ -298,10 +297,9 @@ def run_publication_once(client, *, session_factory=SessionLocal):
                 result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
                           "observed_trials": published["client_trace_observed_trials"]}
         with session_factory.begin() as db:
-            if finish(db, job):
-                row = db.get(EvaluationJob, job.id)
-                row.payload = {key: value for key, value in {**job.payload, **result}.items()
-                               if key != "last_error"}
+            payload = {**job.payload, **result}
+            payload.pop("last_error", None)
+            finish(db, job, payload=payload)
     except Exception as error:
         log.warning("Publication %s deferred (%s)", job.id, type(error).__name__)
         with session_factory.begin() as db:

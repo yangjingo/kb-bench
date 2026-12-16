@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import time
@@ -22,10 +21,9 @@ else:
     from kb_core.model_observation import finish_model_observation, start_model_observation
     from kb_core.tracing import redact_spans
 
-from .runner_io import OUTPUT_LIMIT, run_process
+from .runner_io import run_process
 
 PROTOCOL = "registered-subprocess/1"
-_OUTPUT_LIMIT = OUTPUT_LIMIT
 _SYSTEM_ENV = frozenset({"path", "pathext", "systemroot", "windir", "temp", "tmp", "lang", "lc_all"})
 _GATEWAY_ENV = frozenset({"VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY", "VERIFY_LM_AUTH_SCHEME"})
 
@@ -62,11 +60,7 @@ def binding_for(config):
     return record, {"digest": identity, "environment": record["environment"], "protocol": PROTOCOL}
 
 
-def _read_reply(stdout, task, repeat, elapsed, *, model_request=None, secrets=(), capture_trace=False):
-    stdout.seek(0)
-    data = stdout.read(_OUTPUT_LIMIT + 1)
-    if len(data) > _OUTPUT_LIMIT:
-        raise BenchmarkError(8, "RUNNER_INVALID_OUTPUT", "运行器输出超过大小限制")
+def _read_reply(data, task, repeat, elapsed, *, model_request=None, secrets=(), capture_trace=False):
     try:
         reply = json.loads(data)
         output = reply["output"]
@@ -101,6 +95,14 @@ def _read_reply(stdout, task, repeat, elapsed, *, model_request=None, secrets=()
     return row
 
 
+def trial_payload(plan, task, repeat):
+    seeds = plan.get("repeat_seeds", [])
+    return {
+        "task": task, "repeat_index": repeat, "seed": seeds[repeat - 1] if seeds else None,
+        "budget": {"timeout_s": plan["timeout_s"], "trial_token_limit": plan.get("budget", {}).get("trial_token_limit")},
+    }
+
+
 def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model_request=None, capture_trace=False):
     start = time.monotonic()
     result = run_process(argv, env, work, stdin_data=json_bytes(payload), timeout=timeout,
@@ -109,7 +111,7 @@ def _run_one(argv, env, work, payload, *, timeout, heartbeat, pass_fds=(), model
         raise BenchmarkError(8, "RUNNER_TIMEOUT", "运行器超过当前 Trial 的时间预算")
     if result.returncode:
         raise BenchmarkError(8, "RUNNER_EXECUTION_ERROR", "注册运行器未完成作答")
-    return _read_reply(io.BytesIO(result.stdout), payload["task"], payload["repeat_index"], time.monotonic() - start,
+    return _read_reply(result.stdout, payload["task"], payload["repeat_index"], time.monotonic() - start,
                        model_request=model_request, secrets=(env.get("VERIFY_LM_API_KEY"),),
                        capture_trace=capture_trace)
 
@@ -130,20 +132,12 @@ def subprocess_session(plan, *, capture_trace=False, gateway_env=None):
            if key.lower() in _SYSTEM_ENV or key in record["credential_env"]}
     if gateway_env is not None:
         env.update({key: gateway_env[key] for key in record["credential_env"] if key in gateway_env})
-    seeds = plan.get("repeat_seeds", [])
-    token_limit = plan.get("budget", {}).get("trial_token_limit")
     with TemporaryDirectory(prefix="kb-bench-runner-") as temporary:
         env.update(HOME=temporary, USERPROFILE=temporary)
 
-        def answer(task, repeat, heartbeat=None, *, knowledge_context=None):
+        def answer(task, repeat, heartbeat=None):
             with TemporaryDirectory(dir=temporary) as work:
-                payload = {
-                    "agent_config": config, "task": task, "repeat_index": repeat,
-                    "seed": seeds[repeat - 1] if seeds else None,
-                    "budget": {"timeout_s": plan["timeout_s"], "trial_token_limit": token_limit},
-                }
-                if knowledge_context is not None:
-                    payload["knowledge_context"] = knowledge_context
+                payload = {"agent_config": config, **trial_payload(plan, task, repeat)}
                 attempt = start_model_observation(config["model"]["snapshot"], "subprocess_reported",
                                                   secrets=(env.get("VERIFY_LM_API_KEY"),))
                 try:

@@ -9,6 +9,7 @@ import random
 import secrets
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -30,7 +31,7 @@ from .verify_lm import active_config, online_config
 router = APIRouter(prefix="/api/v1")
 
 # 进程内响应缓存：key -> (etag, 序列化 body)。写接口调用 _invalidate() 全量失效。
-_cache: dict[str, tuple[str, str]] = {}
+_cache: dict[str, tuple[bytes, str]] = {}
 
 
 def _invalidate() -> None:
@@ -41,17 +42,15 @@ def _serve_cached(request: Request, key: str, build, *, cache=True) -> Response:
     hit = _cache.get(key) if cache else None
     if hit:
         body, etag = hit
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-        return Response(content=body, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
-    data = build()
-    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    etag = '"' + hashlib.md5(body.encode("utf-8")).hexdigest() + '"'
-    if cache:
-        _cache[key] = (body, etag)
+    else:
+        body = json.dumps(build(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = '"' + hashlib.md5(body).hexdigest() + '"'
+        if cache:
+            _cache[key] = (body, etag)
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-    return Response(content=body, media_type="application/json", headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def _content(db: Session, key: str) -> dict | list | None:
@@ -67,6 +66,17 @@ def require_token(request: Request, x_api_token: str = Header(default="")) -> st
 
 
 # ---------- 读接口（与旧静态 JSON 同构） ----------
+
+
+def _public_entry(row):
+    # Preserve field order for existing ETags. Only public submission fields belong here.
+    return {
+        "id": row.id, "model": row.model, "harness": row.harness, "type": row.type,
+        "verified": row.verified, "status": row.status, "date": row.date,
+        "evalset": f"{row.evalset_version} · 30题", "config": row.config, "overall": row.overall,
+        "retrieval_hit": row.retrieval_hit, "by_difficulty": row.by_difficulty or {}, "by_type": row.by_type or {},
+        "injection_rate": row.injection_rate, "refuse_rate": row.refuse_rate, "avg_steps": row.avg_steps, "note": row.note,
+    }
 
 
 @router.get("/leaderboard")
@@ -85,28 +95,7 @@ async def leaderboard(request: Request, db: Session = Depends(get_db)):
             "updated_at": meta.get("updated_at", ""),
             "source": "db",
             "planned_roster": _content(db, "planned_roster") or {},
-            "entries": [
-                {
-                    "id": e.id,
-                    "model": e.model,
-                    "harness": e.harness,
-                    "type": e.type,
-                    "verified": e.verified,
-                    "status": e.status,
-                    "date": e.date,
-                    "evalset": f"{e.evalset_version} · 30题",
-                    "config": e.config,
-                    "overall": e.overall,
-                    "retrieval_hit": e.retrieval_hit,
-                    "by_difficulty": e.by_difficulty or {},
-                    "by_type": e.by_type or {},
-                    "injection_rate": e.injection_rate,
-                    "refuse_rate": e.refuse_rate,
-                    "avg_steps": e.avg_steps,
-                    "note": e.note,
-                }
-                for e in entries
-            ],
+            "entries": [_public_entry(e) for e in entries],
         }
 
     return _serve_cached(request, "leaderboard", build, cache=False)
@@ -121,13 +110,30 @@ async def evalsets(request: Request, db: Session = Depends(get_db)):
 def playground_bank(db: Session = Depends(get_db)):
     """体验场题库：30 道基础知识选择题（demo950 托管集）。"""
     bank = _content(db, "question_bank") or []
-    return {
-        "count": len(bank),
-        "items": [
-            {"id": b["id"], "level": b["level"], "type": b["type"], "domain": b["domain"], "q": b["q"]}
-            for b in bank
-        ],
-    }
+    return {"count": len(bank), "items": [_question_fields(q) for q in bank]}
+
+
+def _question_fields(q):
+    return {field: q[field] for field in ("id", "level", "type", "domain", "q")}
+
+
+def _question_view(q):
+    return {**_question_fields(q), "ref": q["ref"], "evidence": q["evidence_text"]}
+
+
+def _question(db, question_id):
+    bank = _content(db, "question_bank") or []
+    q = next((item for item in bank if item["id"] == question_id), None)
+    if not q:
+        raise HTTPException(status_code=404, detail="question not found in bank")
+    return q
+
+
+def _required_bank(db):
+    bank = _content(db, "question_bank") or []
+    if not bank:
+        raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
+    return bank
 
 
 def _judge_answer(config, question, text):
@@ -142,77 +148,54 @@ def _judge_answer(config, question, text):
     return result["pass"], result["judge_version"]
 
 
+def _batch_answers(questions, models, gateway):
+    with ThreadPoolExecutor(max_workers=15) as pool:
+        calls = {(q["id"], key): pool.submit(llm.answer, key, "PI", q["q"], q["evidence_text"], gateway=gateway)
+                 for q in questions for key in models}
+        return {key: call.result() for key, call in calls.items()}
+
+
 @router.post("/playground/sample")
 def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
     """从题库真实随机抽 n 题 → 双真实模型并行作答 → 按站点配置判定。"""
-    bank = _content(db, "question_bank") or []
-    if not bank:
-        raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
+    bank = _required_bank(db)
     picked = random.sample(bank, min(body.n, len(bank)))
     gateway = online_config(db)
     judge_config = gateway or JudgeConfig.from_env()
-
-    def run(q: dict, model_key: str):
-        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"], gateway=gateway)
-
-    results: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=15) as ex:
-        model_keys = list(llm.MODELS.keys())
-        pending = {q["id"]: {mk: ex.submit(run, q, mk) for mk in model_keys} for q in picked}
-        for qid, mk_futs in pending.items():
-            for mk, fut in mk_futs.items():
-                _, r = fut.result()
-                results.setdefault(qid, {})[mk] = r
-
+    labels = {key: model["label"] for key, model in llm.MODELS.items()}
+    results = _batch_answers(picked, labels, gateway)
     items = []
-    per_model_pass = {mk: 0 for mk in model_keys}
-    unresolved = set()
-    per_model_tokens = {mk: 0 for mk in model_keys}
-    per_model_latency = {mk: 0.0 for mk in model_keys}
     for q in picked:
-        entry_answers = {}
-        for mk in model_keys:
-            r = results[q["id"]][mk]
-            if r.get("error"):
-                entry_answers[mk] = {"text": f"调用失败：{r['error']}", "pass": False, "judge": "error", "latency_s": r["latency_s"], "error": True}
-                continue
-            passed, how = _judge_answer(judge_config, q, r["text"])
-            if passed is None:
-                unresolved.add(mk)
-            per_model_pass[mk] += 1 if passed else 0
-            usage = r.get("usage") or {}
-            per_model_tokens[mk] += usage.get("total_tokens", 0)
-            per_model_latency[mk] += r["latency_s"]
-            entry_answers[mk] = {"text": r["text"], "pass": passed, "judge": how, "latency_s": r["latency_s"], "usage": usage}
-        items.append({
-            "id": q["id"], "level": q["level"], "type": q["type"], "domain": q["domain"],
-            "q": q["q"], "ref": q["ref"], "evidence": q["evidence_text"],
-            "answers": entry_answers,
-        })
-    summary = {mk: None if mk in unresolved else f"{p}/{len(items)}" for mk, p in per_model_pass.items()}
-    return {
-        "count": len(items),
-        "summary": summary,
-        "stats": {
-            mk: {
-                "pass": summary[mk],
-                "tokens": per_model_tokens[mk],
-                "avg_latency_s": round(per_model_latency[mk] / len(items), 2),
-            }
-            for mk in model_keys
-        },
-        "model_labels": {mk: llm.MODELS[mk]["label"] for mk in model_keys},
-        "items": items,
-    }
+        answers = {}
+        for key in labels:
+            result = results[q["id"], key]
+            latency = result["latency_s"]
+            if result.get("error"):
+                answers[key] = {"text": f"调用失败：{result['error']}", "pass": False, "judge": "error",
+                                "latency_s": latency, "error": True}
+            else:
+                passed, how = _judge_answer(judge_config, q, result["text"])
+                answers[key] = {"text": result["text"], "pass": passed, "judge": how,
+                                "latency_s": latency, "usage": result.get("usage") or {}}
+        items.append({**_question_view(q), "answers": answers})
+
+    stats = {}
+    for key in labels:
+        valid = [item["answers"][key] for item in items if not item["answers"][key].get("error")]
+        passes = [answer["pass"] for answer in valid]
+        stats[key] = {
+            "pass": None if None in passes else f"{sum(map(bool, passes))}/{len(items)}",
+            "tokens": sum(answer["usage"].get("total_tokens", 0) for answer in valid),
+            "avg_latency_s": round(sum(answer["latency_s"] for answer in valid) / len(items), 2),
+        }
+    return {"count": len(items), "summary": {key: stat["pass"] for key, stat in stats.items()},
+            "stats": stats, "model_labels": labels, "items": items}
 
 
 @router.post("/playground/answer")
 def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
     """Model × Harness 组合作答：真实模型 + Harness 风格预设（待真实框架接入后替换）。"""
-    bank = _content(db, "question_bank") or []
-    q = next((b for b in bank if b["id"] == body.question_id), None)
-    if not q:
-        raise HTTPException(status_code=404, detail="question not found in bank")
+    q = _question(db, body.question_id)
     if body.harness not in llm.HARNESS_PRESETS:
         raise HTTPException(status_code=422, detail=f"harness must be one of {list(llm.HARNESS_PRESETS)}")
     if body.model not in llm.MODELS:
@@ -226,10 +209,7 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
     else:
         passed, how = _judge_answer(gateway or JudgeConfig.from_env(), q, r["text"])
     return {
-        "question": {
-            "id": q["id"], "level": q["level"], "type": q["type"],
-            "domain": q["domain"], "q": q["q"], "ref": q["ref"], "evidence": q["evidence_text"],
-        },
+        "question": _question_view(q),
         "model": body.model,
         "model_label": llm.MODELS[body.model]["label"],
         "harness": body.harness,
@@ -245,16 +225,9 @@ def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
 @router.post("/playground/chat")
 def playground_chat(body: schemas.ChatIn, db: Session = Depends(get_db)):
     """体验场使用当前裁判模型与已安装 CLI 流式作答。"""
-    if body.question_id:
-        bank = _content(db, "question_bank") or []
-        q = next((b for b in bank if b["id"] == body.question_id), None)
-        if not q:
-            raise HTTPException(status_code=404, detail="question not found in bank")
-        question_text = q["q"]
-    else:
-        question_text = body.question.strip()
-        if not question_text:
-            raise HTTPException(status_code=422, detail="question_id 或 question 必填其一")
+    question_text = _question(db, body.question_id)["q"] if body.question_id else body.question.strip()
+    if not body.question_id and not question_text:
+        raise HTTPException(status_code=422, detail="question_id 或 question 必填其一")
     if body.harness not in hc.HARNESS_CLI:
         raise HTTPException(status_code=422, detail="请选择已支持的 Harness CLI")
     gateway = active_config(db)
@@ -285,28 +258,15 @@ def playground_probe(force: int = 0, db: Session = Depends(get_db)):
 @router.post("/playground/arena")
 def playground_arena(db: Session = Depends(get_db)):
     """竞技场盲测：题库随机 1 题，双真实模型匿名作答（A/B 随机槽位），投票后由前端揭晓。"""
-    bank = _content(db, "question_bank") or []
-    if not bank:
-        raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
-    q = random.choice(bank)
+    q = random.choice(_required_bank(db))
     gateway = online_config(db)
     judge_config = gateway or JudgeConfig.from_env()
-
-    def run(model_key: str):
-        return model_key, llm.answer(model_key, "PI", q["q"], q["evidence_text"], gateway=gateway)
-
-    enabled = llm.enabled_models()
-    pair = [enabled[0], enabled[1]]  # 默认前两个已启用模型（DS41 FLASH / GLM5.3 FLASH）
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        res = [f.result() for f in [ex.submit(run, mk) for mk in pair]]
-
-    if random.random() < 0.5:
-        a_mk, b_mk = pair[0], pair[1]
-    else:
-        a_mk, b_mk = pair[1], pair[0]
+    pair = llm.enabled_models()[:2]
+    answers = _batch_answers([q], pair, gateway)
+    a_mk, b_mk = pair if random.random() < 0.5 else reversed(pair)
 
     def pack(model_key: str) -> dict:
-        _, r = next(x for x in res if x[0] == model_key)
+        r = answers[q["id"], model_key]
         if r.get("error"):
             return {"combo": model_key, "text": f"调用失败：{r['error']}", "latency_s": r["latency_s"], "pass": False, "judge": "error", "usage": None, "error": True}
         passed, how = _judge_answer(judge_config, q, r["text"])
@@ -323,7 +283,14 @@ def playground_arena(db: Session = Depends(get_db)):
 async def faq(request: Request, db: Session = Depends(get_db)):
     def build() -> dict:
         rows = db.query(models.Faq).order_by(models.Faq.sort).all()
-        return {"faqs": [{"q": r.question, "a": r.answer} for r in rows]}
+        # Replace only obsolete seed text on existing sites. Keep custom FAQs and the database untouched.
+        seed = Path(__file__).resolve().parents[1] / "seed_data/faq.json"
+        defaults = json.loads(seed.read_text(encoding="utf-8"))["faqs"]
+        replacements = {(item["q"], item["previous_answer_sha256"]): item["a"]
+                        for item in defaults if "previous_answer_sha256" in item}
+        return {"faqs": [{"q": r.question,
+                          "a": replacements.get((r.question, hashlib.sha256(r.answer.encode()).hexdigest()), r.answer)}
+                         for r in rows]}
 
     return _serve_cached(request, "faq", build)
 
@@ -331,13 +298,8 @@ async def faq(request: Request, db: Session = Depends(get_db)):
 @router.get("/changelog")
 async def changelog(request: Request, db: Session = Depends(get_db)):
     def build() -> dict:
-        rows = db.query(models.ChangelogEntry).order_by(models.ChangelogEntry.id.desc()).all()
-        return {
-            "entries": [
-                {"date": r.date, "tag": r.tag, "title": r.title, "items": r.items or []}
-                for r in reversed(rows)
-            ]
-        }
+        rows = db.query(models.ChangelogEntry).order_by(models.ChangelogEntry.id)
+        return {"entries": [{"date": r.date, "tag": r.tag, "title": r.title, "items": r.items or []} for r in rows]}
 
     return _serve_cached(request, "changelog", build)
 
@@ -428,13 +390,9 @@ def upload_questions(
 ):
     """数据集 CLI 上传原始题目 → 体验场题库（Content.question_bank，按 id 合并）。"""
     row = db.get(models.Content, "question_bank")
-    bank: list[dict] = list(row.data or []) if row else []
-    if body.mode == "replace":
-        bank = []
+    bank = row.data if row and row.data and body.mode != "replace" else []
     by_id = {q.get("id"): q for q in bank if isinstance(q, dict)}
-    for q in body.questions:
-        item = q.model_dump()
-        by_id[q.id] = item  # 同 id 覆盖（新版本题目修正）
+    by_id.update((q.id, q.model_dump()) for q in body.questions)
     bank = list(by_id.values())
     if row:
         row.data = bank
@@ -459,21 +417,23 @@ def admin_list_submissions(
     ).order_by(models.Submission.overall.desc())
     if status != "all":
         q = q.filter(models.Submission.status == status)
-    return {
-        "status": status,
-        "count": q.count(),
-        "items": [
-            {
-                "id": e.id, "model": e.model, "harness": e.harness,
-                "evalset_version": e.evalset_version, "overall": e.overall,
-                "retrieval_hit": e.retrieval_hit, "injection_rate": e.injection_rate,
-                "refuse_rate": e.refuse_rate, "avg_steps": e.avg_steps,
-                "date": e.date, "note": e.note, "config": e.config,
-                "verified": e.verified, "status": e.status,
-            }
-            for e in q.all()
-        ],
-    }
+    fields = ("id", "model", "harness", "evalset_version", "overall", "retrieval_hit", "injection_rate",
+              "refuse_rate", "avg_steps", "date", "note", "config", "verified", "status")
+    items = [{field: getattr(entry, field) for field in fields} for entry in q]
+    return {"status": status, "count": len(items), "items": items}
+
+
+def _review_direct(db, admin, submission_id, status):
+    row = db.get(models.Submission, submission_id)
+    if not row or db.get(models.EvaluationSubmission, submission_id):
+        raise HTTPException(status_code=404, detail="submission not found")
+    row.verified = status == "verified"
+    row.status = status
+    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=admin.tenant, actor=f"admin:{admin.username}",
+                                       action=f"submission.legacy_{status}"))
+    db.commit()
+    _invalidate()
+    return {"ok": True, "id": row.id, "status": row.status}
 
 
 @router.post("/admin/submissions/{submission_id}/verify")
@@ -483,16 +443,7 @@ def admin_verify_submission(
     _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理员核实通过 → 进入真实榜单。"""
-    row = db.get(models.Submission, submission_id)
-    if not row or db.get(models.EvaluationSubmission, submission_id):
-        raise HTTPException(status_code=404, detail="submission not found")
-    row.verified = True
-    row.status = "verified"
-    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=_admin.tenant, actor=f"admin:{_admin.username}",
-                                       action="submission.legacy_verified"))
-    db.commit()
-    _invalidate()
-    return {"ok": True, "id": row.id, "status": row.status}
+    return _review_direct(db, _admin, submission_id, "verified")
 
 
 @router.post("/admin/submissions/{submission_id}/reject")
@@ -502,16 +453,7 @@ def admin_reject_submission(
     _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """管理员拒绝（保留记录可追溯，不进榜单）。"""
-    row = db.get(models.Submission, submission_id)
-    if not row or db.get(models.EvaluationSubmission, submission_id):
-        raise HTTPException(status_code=404, detail="submission not found")
-    row.verified = False
-    row.status = "rejected"
-    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=_admin.tenant, actor=f"admin:{_admin.username}",
-                                       action="submission.legacy_rejected"))
-    db.commit()
-    _invalidate()
-    return {"ok": True, "id": row.id, "status": row.status}
+    return _review_direct(db, _admin, submission_id, "rejected")
 
 
 @router.delete("/submissions/{submission_id}")
@@ -521,5 +463,5 @@ def delete_submission(
     _admin: models.AdminAccount = Depends(require_local_admin),
 ):
     """从榜单下架直报成绩并保留审核历史。"""
-    admin_reject_submission(submission_id, db, _admin)
+    _review_direct(db, _admin, submission_id, "rejected")
     return {"ok": True, "id": submission_id}

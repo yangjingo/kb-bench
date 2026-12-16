@@ -21,7 +21,6 @@ from .auth import require_local_admin
 from .datasets_api import BulkInput, DatasetAttribution, DatasetDraft, StrictBody, TaskInput
 from .db import get_db
 from .evaluation_auth import Principal, fail
-from .evaluation_knowledge import SHA256_PATTERN
 from .models import AdminAccount, DatasetVersion
 
 
@@ -36,7 +35,7 @@ BATCH_SIZE = 2000
 class PackageFile(StrictBody):
     path: str = Field(min_length=1)
     size: int = Field(ge=1)
-    sha256: str = Field(pattern=SHA256_PATTERN)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PackageManifest(DatasetDraft):
@@ -183,7 +182,7 @@ def _sync_package(db: Session, principal: Principal, package: Path, manifest: Pa
                   dataset_id: str) -> Literal["imported", "unchanged"]:
     artifact = manifest.submission_kind == "artifact"
     if artifact and (manifest.visibility != "public" or manifest.task_count != 1 or manifest.repeat != 1
-                     or manifest.regression_tasks or manifest.repeat_seeds or manifest.knowledge_snapshot):
+                     or manifest.regression_tasks or manifest.repeat_seeds):
         raise PackageError("产物评测只支持公开单题和一次外部提交")
     contents = _package_files(package, manifest)
     # Keep the directory digest stable for packages imported before attribution was supported.

@@ -116,11 +116,12 @@ def export_trace(session_factory, job, exporter=None):
     with session_factory() as db:
         if not fenced(db, job):
             return
-        ref = db.get(TraceRef, job.resource_id)
-        trial = db.get(EvaluationTrial, ref.trial_id)
-        attempt = db.get(TrialAttempt, (ref.trial_id, ref.attempt))
-        run = db.get(Evaluation, trial.evaluation_id)
-        snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
+        ref, trial, attempt, run, snapshot = db.execute(
+            select(TraceRef, EvaluationTrial, TrialAttempt, Evaluation, EvaluationPlan.snapshot)
+            .join_from(TraceRef, EvaluationTrial).join_from(EvaluationTrial, Evaluation).join_from(Evaluation, EvaluationPlan)
+            .join(TrialAttempt, (TrialAttempt.trial_id == TraceRef.trial_id) & (TrialAttempt.attempt == TraceRef.attempt))
+            .where(TraceRef.id == job.resource_id)
+        ).one()
         attributes = {"evaluation_id": run.id, "repeat_index": str(trial.repeat_index),
                       "execution_attempt": str(attempt.attempt), "terminal_status": attempt.status}
         if (snapshot["visibility"] != "public" or "judge" not in snapshot or not trial.outcome
@@ -206,8 +207,7 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
     with session_factory() as db:
         if not fenced(db, job):
             return
-        queue_row = db.get(EvaluationJob, job.id)
-        payload = queue_row.payload
+        payload = job.payload
         submission = db.get(EvaluationSubmission, payload["submission"])
         revision = payload["review_revision"]
         if submission.review_revision != revision or submission.reviewed_set_id != payload["assessment_set"]:
@@ -218,8 +218,12 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
         if not ref.target_trace:
             db.commit()
             return
-        assessment_set = db.get(AssessmentSet, payload["assessment_set"])
-        item = db.get(Assessment, (assessment_set.id, payload["task_id"], payload["repeat_index"]))
+        assessment_set, item = db.execute(
+            select(AssessmentSet, Assessment).join(Assessment).where(
+                AssessmentSet.id == payload["assessment_set"], Assessment.task_id == payload["task_id"],
+                Assessment.repeat_index == payload["repeat_index"],
+            )
+        ).one()
         data = {
             "trace_id": ref.target_trace, "submission_id": submission.id, "review_revision": revision,
             "decision": payload["decision"], "assessment_set_id": assessment_set.id,
@@ -229,10 +233,9 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
         try:
             target = exporter(data)
         except Exception:
-            queue_row.payload = {**payload, "export_status": "feedback_failed"}
+            db.get(EvaluationJob, job.id).payload = {**payload, "export_status": "feedback_failed"}
             db.commit()
             return
-        if not finish(db, job):
-            return
-        queue_row.payload = {**payload, "mlflow_assessment_id": target, "export_status": "exported"}
-        db.commit()
+        result = {**payload, "mlflow_assessment_id": target, "export_status": "exported"}
+        if finish(db, job, payload=result):
+            db.commit()

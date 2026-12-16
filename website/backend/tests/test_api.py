@@ -129,7 +129,8 @@ def test_playground_bank_contract():
 def test_faq_and_changelog():
     faq = client.get("/api/v1/faq").json()
     assert len(faq["faqs"]) == 8
-    assert all("q" in f and "a" in f for f in faq["faqs"])
+    assert all(set(f) == {"q", "a"} for f in faq["faqs"])
+    assert all("检索" not in f["a"] and "retrieval_hit" not in f["a"] for f in faq["faqs"])
 
     cl = client.get("/api/v1/changelog").json()
     assert len(cl["entries"]) >= 3
@@ -254,6 +255,14 @@ def test_direct_submissions_preserve_history():
     assert all(row["id"] != sid for row in client.get("/api/v1/leaderboard").json()["entries"])
     history = {row["id"]: row for row in admin.get("/api/v1/admin/submissions?status=all").json()["items"]}
     assert history[sid]["status"] == "rejected" and history[sid]["overall"] == 0.75
+
+
+def test_playground_advertises_only_the_calculator():
+    from app.services import llm
+
+    assert [tool["function"]["name"] for tool in llm.TOOLS] == ["calculator"]
+    assert llm._exec_tool("calculator", '{"expr":"6*16"}') == "96"
+    assert llm._exec_tool("search_knowledge_base", "{}").startswith("unknown tool")
 
 
 def test_online_playground_uses_raw_answer_and_never_counts_uncertain(monkeypatch):

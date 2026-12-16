@@ -138,6 +138,12 @@ class CliContract(unittest.TestCase):
         self.assertTrue(report["data"]["valid"])
         self.assertEqual(self.server.calls, [])
 
+    def test_removed_retrieval_config_is_rejected_before_network_access(self):
+        self.config.write_text(CONFIG + "  knowledge: [{retrieval: {backend: worker-local}}]\n", encoding="utf-8")
+        status, result = self.run_cli("plan", "-c", str(self.config), "--remote", "--dry-run")
+        self.assertEqual((status, result["error"]["code"]), (2, "RETRIEVAL_REMOVED"))
+        self.assertEqual(self.server.calls, [])
+
     def test_default_dataset_and_dry_run_plan(self):
         self.respond("GET", "/api/v2/datasets?track=knowledge&status=frozen&limit=50",
                      {"items": [{"track": "knowledge", "status": "frozen", "version": "v1"}]})

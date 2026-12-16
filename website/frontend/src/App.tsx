@@ -9,8 +9,7 @@ const Evalsets = lazy(() => import("./pages/Evalsets"));
 const Leaderboard = lazy(() => import("./pages/Leaderboard"));
 const Playground = lazy(() => import("./pages/Playground"));
 const Submit = lazy(() => import("./pages/Submit"));
-const Faq = lazy(() => import("./pages/Faq"));
-const Changelog = lazy(() => import("./pages/Changelog"));
+const Info = lazy(() => import("./pages/Info"));
 const Admin = lazy(() => import("./pages/Admin"));
 
 function RouteScroll() {
@@ -37,8 +36,8 @@ export default function App() {
             <Route path="/leaderboard" element={<Leaderboard />} />
             <Route path="/playground" element={<Playground />} />
             <Route path="/submit" element={<Submit />} />
-            <Route path="/faq" element={<Faq />} />
-            <Route path="/changelog" element={<Changelog />} />
+            <Route path="/faq" element={<Info key="faq" page="faq" />} />
+            <Route path="/changelog" element={<Info key="changelog" page="changelog" />} />
             <Route path="/admin" element={<Admin />} />
           </Routes>
           <RouteScroll />

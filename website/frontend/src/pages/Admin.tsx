@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import { ClipboardCheck, Database, ExternalLink, Inbox, KeyRound, LockKeyhole, LogOut, RotateCw, Search, Settings, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   AdminApiError, adminApi, type DirectSubmission, type EvaluationToken, type ReviewSubmission,
 } from "../api/auth";
+import CursorPager, { usePages } from "../components/CursorPager";
 import AdminDatasets from "../components/AdminDatasets";
-import AdminVerifyLM from "../components/AdminVerifyLM";
 import { useAuth } from "../components/AuthProvider";
+import { useRequest } from "../hooks/use-request";
+import { formAction, useAction } from "../hooks/use-action";
 import "./Admin.css";
+
+const AdminVerifyLM = lazy(() => import("../components/AdminVerifyLM"));
 
 const scopeChoices = [
   { id: "eval:run", label: "创建和运行评测", normal: true },
@@ -40,21 +44,8 @@ const adminViews = [
 function Login({ passwordChanged }: { passwordChanged: boolean }) {
   const { login } = useAuth();
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setError("");
-    setBusy(true);
-    try {
-      await login(String(form.get("username")).trim(), String(form.get("password")));
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { busy, act } = useAction((failure) => setError(failure ? errorText(failure) : ""));
+  const submit = formAction((form) => act(() => login(String(form.get("username")).trim(), String(form.get("password")))));
 
   return (
     <main className="section admin admin-access">
@@ -77,25 +68,12 @@ function Login({ passwordChanged }: { passwordChanged: boolean }) {
 }
 
 function PasswordForm({ onError, onSuccess }: { onError: (error: unknown) => void; onSuccess: () => void }) {
-  const [busy, setBusy] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const current = String(form.get("current_password"));
+  const { busy, act } = useAction(onError, onSuccess);
+  const submit = formAction((form) => {
     const next = String(form.get("new_password"));
     if (next !== form.get("confirm_password")) return onError(new Error("两次输入的新密码不一致"));
-    onError(null);
-    setBusy(true);
-    try {
-      await adminApi.changePassword(current, next);
-      onSuccess();
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy(false);
-    }
-  }
+    void act(async () => { await adminApi.changePassword(String(form.get("current_password")), next); });
+  });
 
   return (
     <section className="admin-surface admin-password" aria-labelledby="admin-password-title">
@@ -113,60 +91,34 @@ function PasswordForm({ onError, onSuccess }: { onError: (error: unknown) => voi
 }
 
 function TokenManager({ onError }: { onError: (error: unknown) => void }) {
-  const [tokens, setTokens] = useState<EvaluationToken[] | null>(null);
+  const load = useCallback(async () => (await adminApi.tokens()).items, []);
+  const { data: tokens, setData: setTokens, failed: loadFailed, refresh } = useRequest(load, onError);
+  const { busy, act } = useAction(onError);
   const [issued, setIssued] = useState<{ id: string; token: string }>();
   const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [status, setStatus] = useState("all");
 
-  useEffect(() => {
-    let active = true;
-    setLoadFailed(false);
-    adminApi.tokens().then(({ items }) => { if (active) setTokens(items); })
-      .catch((error) => { if (active) { setLoadFailed(true); onError(error); } });
-    return () => { active = false; };
-  }, [refresh, onError]);
-
-  async function issue(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
+  const issue = formAction((values, form) => act(async () => {
     const name = String(values.get("name")).trim();
     const scopes = values.getAll("scope").map(String);
-    if (!name || !scopes.length) return onError(new Error("请填写令牌用途并选择至少一项权限。"));
-    onError(null);
-    setBusy(true);
-    try {
-      const { token, ...item } = await adminApi.issue({
-        name, actor: String(values.get("actor")).trim(), expires_in_days: Number(values.get("expires")), scopes,
-      });
-      setIssued({ id: item.id, token });
-      setCopied(false);
-      setTokens((previous) => [item, ...(previous ?? [])]);
-      setStatus("all");
-      form.reset();
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy(false);
-    }
-  }
+    if (!name || !scopes.length) throw new Error("请填写令牌用途并选择至少一项权限。");
+    const { token, ...item } = await adminApi.issue({
+      name, actor: String(values.get("actor")).trim(), expires_in_days: Number(values.get("expires")), scopes,
+    });
+    setIssued({ id: item.id, token });
+    setCopied(false);
+    setTokens((previous) => [item, ...(previous ?? [])]);
+    setStatus("all");
+    form.reset();
+  }));
 
-  async function revoke(item: EvaluationToken) {
+  function revoke(item: EvaluationToken) {
     if (!window.confirm(`撤销「${item.name}」？使用该令牌的请求将失去授权。`)) return;
-    onError(null);
-    setBusy(true);
-    try {
+    void act(async () => {
       const updated = await adminApi.revoke(item.id);
-      setTokens((previous) => previous?.map((row) => row.id === item.id ? updated : row) ?? []);
+      setTokens((previous) => previous?.map((row) => row.id === item.id ? updated : row));
       if (issued?.id === item.id) setIssued(undefined);
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   const tokenStatus = (item: EvaluationToken) =>
@@ -192,7 +144,7 @@ function TokenManager({ onError }: { onError: (error: unknown) => void }) {
               </label>
             ))}
           </fieldset>
-          <button className="btn btn-primary" type="submit" disabled={busy || tokens === null}>签发令牌</button>
+          <button className="btn btn-primary" type="submit" disabled={busy || !tokens}>签发令牌</button>
         </form>
         {issued && (
           <div className="admin-secret" aria-live="polite">
@@ -217,10 +169,10 @@ function TokenManager({ onError }: { onError: (error: unknown) => void }) {
             </select>
           ) : null}
         </div>
-        {tokens === null && !loadFailed && <p className="admin-empty" role="status">正在加载令牌</p>}
+        {!tokens && !loadFailed && <p className="admin-empty" role="status">正在加载令牌</p>}
         {loadFailed && <div className="admin-empty">
           <p>令牌加载失败。</p>
-          <button className="btn btn-ghost" type="button" onClick={() => { onError(null); setRefresh((value) => value + 1); }}>重试</button>
+          <button className="btn btn-ghost" type="button" onClick={() => { onError(null); refresh(); }}>重试</button>
         </div>}
         {tokens?.length === 0 && <p className="admin-empty">当前租户尚未签发令牌。</p>}
         {tokens?.length && !visibleTokens?.length ? <p className="admin-empty">没有符合筛选条件的令牌。</p> : null}
@@ -251,99 +203,72 @@ function TokenManager({ onError }: { onError: (error: unknown) => void }) {
 }
 
 function PendingManager({ local, onError }: { local: boolean; onError: (error: unknown) => void }) {
-  const [page, setPage] = useState<{ items: ReviewSubmission[]; next_cursor: string | null }>();
-  const [direct, setDirect] = useState<DirectSubmission[]>([]);
-  const [cursor, setCursor] = useState("");
   const [query, setQuery] = useState("");
   const [submissionId, setSubmissionId] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  const [busy, setBusy] = useState("");
-  const [notice, setNotice] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [loadFailed, setLoadFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setLoadFailed(false);
-    adminApi.submissions(cursor, submissionId).then((data) => { if (active) setPage(data); })
-      .catch((error) => { if (active) { setLoadFailed(true); onError(error); } })
-      .finally(() => { if (active) setLoading(false); });
-    if (local && !submissionId) adminApi.directPending().then(({ items }) => { if (active) setDirect(items); })
-      .catch((error) => { if (active) onError(error); });
-    return () => { active = false; };
-  }, [cursor, submissionId, refresh, local, onError]);
+  const load = useCallback((cursor: string) => adminApi.submissions(cursor, submissionId), [submissionId]);
+  const pages = usePages(load, onError);
+  const loadDirect = useCallback(async () =>
+    local && !submissionId ? (await adminApi.directPending()).items : [], [local, submissionId, pages.navigation.cursor]);
+  const metrics = useRequest(loadDirect, onError);
+  const direct = metrics.data ?? [];
+  const { data: page, loading, failed: loadFailed } = pages;
+  function refresh() {
+    pages.refresh();
+    metrics.refresh();
+  }
+  const { busy, act, notice, setNotice } = useAction(onError, refresh);
 
   function search(value: string) {
     const id = value.trim();
     setQuery(id);
     setSubmissionId(id);
-    setCursor("");
-    setPage(undefined);
-    setDirect([]);
+    pages.navigation.first();
+    pages.setData(undefined);
+    metrics.setData(undefined);
     setNotice("");
     onError(null);
-    setRefresh((current) => current + 1);
+    refresh();
   }
 
-  async function review(event: FormEvent<HTMLFormElement>, item: ReviewSubmission) {
+  const decisionNotice = (decision: string) => decision === "verify" ? "已通过审核" : "已驳回提交";
+  function review(event: FormEvent<HTMLFormElement>, item: ReviewSubmission) {
     event.preventDefault();
     const button = (event.nativeEvent as SubmitEvent).submitter;
     const decision = button instanceof HTMLButtonElement && button.value === "reject" ? "reject" : "verify";
     const reason = String(new FormData(event.currentTarget).get("reason")).trim();
     if (!reason) return onError(new Error("请输入审核理由"));
-    onError(null);
-    setBusy(item.submission_id);
-    setNotice("");
-    try {
-      await adminApi.review(item, decision, reason);
-      setNotice(decision === "verify" ? "已通过审核" : "已驳回提交");
-      setRefresh((current) => current + 1);
-    } catch (error) {
-      onError(error);
-      if (error instanceof AdminApiError && error.status === 409) setRefresh((current) => current + 1);
-    } finally {
-      setBusy("");
-    }
+    void act(async () => {
+      try {
+        await adminApi.review(item, decision, reason);
+      } catch (error) {
+        if (error instanceof AdminApiError && error.status === 409) refresh();
+        throw error;
+      }
+      return decisionNotice(decision);
+    });
   }
 
-  async function retryJudge(item: ReviewSubmission) {
-    onError(null);
-    setBusy(item.submission_id);
-    setNotice("");
-    try {
+  function retryJudge(item: ReviewSubmission) {
+    void act(async () => {
       await adminApi.retryJudge(item.submission_id, item.verifier_version);
-      setNotice("已提交重新评分");
-      setRefresh((current) => current + 1);
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy("");
-    }
+      return "已提交重新评分";
+    });
   }
 
-  async function reviewDirect(item: DirectSubmission, decision: "verify" | "reject") {
+  function reviewDirect(item: DirectSubmission, decision: "verify" | "reject") {
     if (!window.confirm(`确认${decision === "verify" ? "通过" : "驳回"} ${item.model} × ${item.harness}？`)) return;
-    onError(null);
-    setBusy(item.id);
-    setNotice("");
-    try {
+    void act(async () => {
       await adminApi.reviewDirect(item.id, decision);
-      setNotice(decision === "verify" ? "已通过审核" : "已驳回提交");
-      setRefresh((current) => current + 1);
-    } catch (error) {
-      onError(error);
-    } finally {
-      setBusy("");
-    }
+      return decisionNotice(decision);
+    });
   }
 
   return (
     <section className="admin-panel" aria-labelledby="admin-pending-title" aria-busy={loading}>
       <div className="admin-panel-head">
         <div><h2 id="admin-pending-title">待审核提交</h2><p>核对评分和覆盖率，再决定是否发布到总榜。</p></div>
-        <button type="button" className="btn btn-ghost" disabled={!!busy || loading} onClick={() => {
-          onError(null); setRefresh((n) => n + 1);
+        <button type="button" className="btn btn-ghost" disabled={busy || loading} onClick={() => {
+          onError(null); refresh();
         }}><RotateCw size={15} aria-hidden="true" />刷新</button>
       </div>
       <form className="admin-form admin-submission-search" aria-label="查找提交" onSubmit={(event) => {
@@ -354,10 +279,10 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
           value={query} onChange={(event) => setQuery(event.target.value)} maxLength={64}
           autoComplete="off" spellCheck={false} /></label>
         <div className="admin-actions">
-          <button className="btn btn-primary" type="submit" disabled={!!busy || !query.trim()}>
+          <button className="btn btn-primary" type="submit" disabled={busy || !query.trim()}>
             <Search size={15} aria-hidden="true" />查找
           </button>
-          {(query || submissionId) && <button className="btn btn-ghost" type="button" disabled={!!busy}
+          {(query || submissionId) && <button className="btn btn-ghost" type="button" disabled={busy}
             onClick={() => search("")}>清除搜索</button>}
         </div>
       </form>
@@ -405,7 +330,7 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
             </dl>}
             <div className="admin-actions">
               {item.status === "manual_review" && <button className="btn btn-ghost" type="button"
-                disabled={!!busy || loading} onClick={() => retryJudge(item)}>整份重新评分</button>}
+                disabled={busy || loading} onClick={() => retryJudge(item)}>整份重新评分</button>}
               {item.evaluation_id && <Link className="board-report-link"
                 to={`/leaderboard?evaluation=${encodeURIComponent(item.evaluation_id)}#evaluation-report`}>评测报告</Link>}
               {canDownload && <a className="board-report-link"
@@ -420,8 +345,8 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
               <form className="admin-form" onSubmit={(event) => review(event, item)}>
                 <label>审核理由<textarea name="reason" maxLength={4096} rows={2} required /></label>
                 <div className="admin-actions">
-                  <button className="btn btn-primary" type="submit" value="verify" disabled={!!busy || loading}>通过审核</button>
-                  <button className="btn btn-ghost" type="submit" value="reject" disabled={!!busy || loading}>驳回</button>
+                  <button className="btn btn-primary" type="submit" value="verify" disabled={busy || loading}>通过审核</button>
+                  <button className="btn btn-ghost" type="submit" value="reject" disabled={busy || loading}>驳回</button>
                 </div>
               </form>
               </details>
@@ -433,17 +358,13 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
             <div className="admin-card-heading"><h3>{item.model} × {item.harness}</h3><span className="pill s">指标提交</span></div>
             <p className="admin-muted">{item.evalset_version} · 通过率 {(item.overall * 100).toFixed(1)}% · <code>{item.id}</code></p>
             <div className="admin-actions">
-              <button className="btn btn-primary" type="button" disabled={!!busy} onClick={() => reviewDirect(item, "verify")}>通过审核</button>
-              <button className="btn btn-ghost" type="button" disabled={!!busy} onClick={() => reviewDirect(item, "reject")}>驳回</button>
+              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => reviewDirect(item, "verify")}>通过审核</button>
+              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => reviewDirect(item, "reject")}>驳回</button>
             </div>
           </li>
         ))}
       </ul>
-      {(cursor || page?.next_cursor) && <div className="admin-actions">
-        <button type="button" className="btn btn-ghost" disabled={!cursor || !!busy} onClick={() => setCursor("")}>回到第一页</button>
-        <button type="button" className="btn btn-ghost" disabled={!page?.next_cursor || !!busy}
-          onClick={() => { if (page?.next_cursor) setCursor(page.next_cursor); }}>下一页</button>
-      </div>}
+      <CursorPager layout="reviews" navigation={pages.navigation} busy={busy} />
     </section>
   );
 }
@@ -491,12 +412,14 @@ export default function Admin() {
               <ExternalLink size={18} aria-hidden="true" />MLflow
             </a>
           </nav>
-          <div className="admin-content">
+          <div className="admin-content" key={JSON.stringify([user.tenant, user.username])}>
             {error && <p role="alert" className="admin-error">{error}</p>}
             {activeView === "tokens" && <TokenManager onError={onError} />}
-            {activeView === "datasets" && <AdminDatasets key={user.tenant} canSync={local} onError={onError} />}
+            {activeView === "datasets" && <AdminDatasets canSync={local} onError={onError} />}
             {activeView === "pending" && <PendingManager local={local} onError={onError} />}
-            {activeView === "verify-lm" && <AdminVerifyLM onError={onError} />}
+            {activeView === "verify-lm" && <Suspense fallback={<p role="status">正在读取配置</p>}>
+              <AdminVerifyLM onError={onError} />
+            </Suspense>}
             {activeView === "password" && <PasswordForm onError={onError} onSuccess={() => {
               setView("pending");
               setPasswordChanged(true);

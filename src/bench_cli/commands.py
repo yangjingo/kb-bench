@@ -267,10 +267,7 @@ def _dataset(api, value):
     reference = value or os.environ.get("KB_DEFAULT_DATASET", "")
     if reference:
         _dataset_path(reference)
-        if "@" in reference:
-            return reference
-    if reference:
-        return _latest_dataset(api, reference)
+        return reference if "@" in reference else _latest_dataset(api, reference)
     for track in ("knowledge", "demo950"):
         try:
             return _latest_dataset(api, track)
@@ -349,6 +346,8 @@ def _agent_config(path):
             or any(not isinstance(config.get(name), dict) for name in ("model", "harness"))):
         raise CliError(2, "INVALID_AGENT_CONFIG", "需要 agent_config/v2 及 model、harness 对象")
     _reject_credentials(config)
+    reject(config["harness"].get("knowledge", []) != [], "请移除 Harness 配置中的 knowledge 字段",
+           code="RETRIEVAL_REMOVED")
     return config
 
 
@@ -476,7 +475,6 @@ def command_eval(args):
         return data
 
     args.config = args.config or Path("agent.yaml")
-    mode = "managed" if args.remote else "local"
     reject(args.out_dir and (not args.execute or args.remote), "--out-dir 用于实际本地执行")
     if args.plan_file:
         reject(args.execute, "--plan-file 只冻结外部作答计划")
@@ -485,7 +483,9 @@ def command_eval(args):
         plan = _create_plan(cli_api(args), args, "external", dry_run=False)
         _write_jsonl(args.plan_file, plan, "外部计划文件已存在")
         return {**_fields(plan, PLAN_CONTEXT_FIELDS), "plan_id": plan.get("plan_id"), "plan_file": str(args.plan_file)}
-    return _execute_plan(cli_api(args), args, mode, dry_run=not args.execute, submit=True, wait_for_score=True)
+    args.execution_mode = "managed" if args.remote else "local"
+    args.dry_run, args.submit, args.plan = not args.execute, True, None
+    return _execute_plan(args)
 
 
 def _write_jsonl(path, value, exists_message):
@@ -508,31 +508,31 @@ def command_run(args):
     reject(args.wait and args.dry_run, "--wait 与 --dry-run 不能同时使用")
     reject(args.submit and (args.execution_mode == "managed" or args.dry_run), "--submit 用于实际本地执行")
     reject(not (args.plan or args.config), "请提供 --plan 或 -c AgentConfig", code="CONFIG_REQUIRED")
+    return _execute_plan(args)
+
+
+def _execute_plan(args):
     mode = args.execution_mode or "local"
-    if not args.dry_run:
-        reject(mode != "local" and args.out_dir, "--out-dir 用于本地执行")
-        reject(mode == "local" and args.wait and not args.submit, "本地执行的 --wait 需要 --submit")
-    return _execute_plan(cli_api(args), args, mode, dry_run=args.dry_run, submit=args.submit, plan_id=args.plan)
-
-
-def _execute_plan(api, args, mode, *, dry_run, submit, plan_id=None, wait_for_score=False):
-    if dry_run:
-        return _create_plan(api, args, mode, dry_run=True)
+    if args.dry_run:
+        return _create_plan(cli_api(args), args, mode, dry_run=True)
+    reject(mode != "local" and args.out_dir, "--out-dir 用于本地执行")
+    reject(mode == "local" and args.wait and not args.submit, "本地执行的 --wait 需要 --submit")
+    api = cli_api(args)
     if mode == "local":
-        reject(plan_id, "本地运行需要 -c AgentConfig 和公开 Profile", code="INVALID_LOCAL_RUN")
-        return _run_local(api, args, submit=submit)
-    plan = {"plan_id": plan_id} if plan_id else _create_plan(api, args, "managed", dry_run=False)
+        reject(args.plan, "本地运行需要 -c AgentConfig 和公开 Profile", code="INVALID_LOCAL_RUN")
+        return _run_local(api, args)
+    plan = {"plan_id": args.plan} if args.plan else _create_plan(api, args, "managed", dry_run=False)
     created = api.post("/evaluations", {"plan_id": _response_id(plan, "plan_id")}, key=args.idempotency_key)
     result = {**_fields(plan, PLAN_CONTEXT_FIELDS), **created}
     if args.wait:
         evaluation = _response_id(created, "evaluation_id")
         final = (_read_result(api, evaluation, timeout=args.timeout, progress=args.progress is True, managed=True)
-                 if wait_for_score else _wait(api, evaluation, created, args.timeout, progress=args.progress is True))
+                 if args.command == "eval" else _wait(api, evaluation, created, args.timeout, progress=args.progress is True))
         result.update(final)
     return result
 
 
-def _run_local(api, args, *, submit):
+def _run_local(api, args):
     reject(args.profile == "certified", "本地运行需要 -c AgentConfig 和公开 Profile", code="INVALID_LOCAL_RUN")
     config = _agent_config(args.config)
     adapter = config["harness"].get("adapter")
@@ -591,7 +591,7 @@ def _run_local(api, args, *, submit):
             _, _, report = validate_bundle(bundle, plan_id)
         bundle.rename(destination)
     result = {**report, **_fields(plan, PLAN_CONTEXT_FIELDS), "bundle": str(destination), "duration_ms": duration_ms}
-    if not submit:
+    if not args.submit:
         return result
     try:
         return {**result, **_submit(api, destination, plan_id, args)}

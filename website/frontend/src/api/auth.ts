@@ -63,7 +63,6 @@ interface DatasetDraft {
   version: string;
   source_revision: string;
   visibility: ManagedDataset["visibility"];
-  knowledge_snapshot?: string;
 }
 
 export interface VerifyLMSettings {

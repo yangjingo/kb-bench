@@ -28,27 +28,11 @@ class SubmissionIn(BaseModel):
     results: list[ResultItem] = Field(default_factory=list)
 
 
-class SubmissionOut(BaseModel):
-    id: str
-    overall: float
-    retrieval_hit: float
-    total: int
-    passed: int
-    status: str
-
-
 class VoteIn(BaseModel):
     question_id: str
     combo_a: str
     combo_b: str
     vote: str  # a | b | tie | bad
-
-
-class TallyOut(BaseModel):
-    a: int
-    b: int
-    tie: int
-    bad: int
 
 
 class SampleIn(BaseModel):

@@ -19,10 +19,10 @@ CLI 从冻结评测集和 AgentConfig 创建计划，再执行评测或提交证
 
 ## 3. 评测对象与计划身份
 
-- **组合身份。** `AgentConfig = Model + Harness`。Model 固化 provider、名称、真实 snapshot 或解析策略、解码参数。Harness 固化发行版本与 commit 或镜像 digest、适配器版本、提示词摘要、工具与权限配置、执行策略。Skill 与 Knowledge 是 Harness 内可选组件。Skill 固化包版本与内容 digest。Knowledge 固化语料和索引快照、检索器配置、embedding/reranker 版本和 `top_k`。默认参数在创建计划前填充。
+- **组合身份。** `AgentConfig = Model + Harness`。Model 固化 provider、名称、真实 snapshot 或解析策略、解码参数。Harness 固化发行版本与 commit 或镜像 digest、适配器版本、提示词摘要、工具与权限配置、执行策略。Harness 可以包含 Skill，需固定包版本与内容 digest。默认参数在创建计划前填充。
 - **身份计算。** 对解析后的 `agent_config/v2` 结构按固定规范序列化再 SHA-256，保留有语义的列表顺序，只对定义为集合的字段排序。统一 Unicode 和数值表示规则，采用 canonical JSON（候选 RFC 8785）并在 CI 固定测试向量。身份哈希排除 Token、凭据引用、注释、显示标签、追踪目的地。将环境差异与凭据权限配置的有效策略版本写入计划，审计引用按权限可见。模型只有滚动别名时保存请求/响应标识与时间，标记 `floating`，首期无正式准入。
 - **计划与运行。** `plan_id` 指向已固化的输入与期限。计划快照绑定 `dataset_digest`、有序任务清单、`profile/version`、预算与重试策略、重复轮数与种子、verifier/rules digest、执行环境和 `agent_config_id`。`evaluation_id` 每次实际创建独立分配。同一配置与计划可以重复执行。每个 `(evaluation_id, task_id, repeat_index)` 是一个计划 Trial，`execution_attempt` 是技术重试在同一 Trial 下的序号。重复轮次计入分母，重试轮次保留审计且只贡献一次判定。
-- **控制变量。** Model × Harness 观察使用固定计划，并记录各 Harness 的有效配置。Skill 或 Knowledge 消融从同一配置派生，只改对应 Harness 字段。对比输出共同任务数、每题变化、百分点、成本和数据来源。存在条件差异时显示差异字段，跨计划分数用于浏览，正式排名与 paired delta 只使用匹配的评测条件。差异是归因线索，随机性或模型版本漂移仍需复测。
+- **控制变量。** Model × Harness 观察使用固定计划，并记录各 Harness 的有效配置。比较 Skill 的影响时，只改动 Harness 中对应的字段。对比输出共同任务数、每题变化、百分点、成本和数据来源。存在条件差异时显示差异字段，跨计划分数用于浏览，正式排名与 paired delta 只使用匹配的评测条件。差异是归因线索，随机性或模型版本漂移仍需复测。
 
 ## 4. 数据、冻结与 Profile
 
@@ -61,9 +61,7 @@ flowchart TB
             direction TB
             LOOP["Agent Loop"]
             SK["Skill"]
-            KB["Knowledge"]
             LOOP -.-> SK
-            LOOP -.-> KB
         end
         LOOP --> M
     end
@@ -76,7 +74,6 @@ flowchart TB
     classDef focus fill:#FAFAF7,stroke:#C45A20,color:#4A4338,stroke-width:2px
     class M,LOOP,V focus
     style SK fill:#FAFAF7,stroke:#4A4338,stroke-dasharray:5 4
-    style KB fill:#FAFAF7,stroke:#4A4338,stroke-dasharray:5 4
 ```
 
 *图 1。控制面固定评测条件，Worker 独立运行 Model + Harness，Verifier 用私有资料核验答案。虚线框表示 Harness 内可选组件。MLflow 接收脱敏追踪，正式成绩保存在 SQLite 业务库。*
@@ -133,9 +130,9 @@ traces/           optional, ATIF or allowlisted native export
 | `set_match` | 多选对规范化后的集合做相等判定。非法选项或重复项按题型规则拒收，部分计分需要单独规则版本。 |
 | `numeric_match` | 用十进制定点或 Decimal，冻结单位换算和绝对/相对容差，拒绝 NaN/无穷，按 `abs(actual-expected) ≤ max(abs_tol, rel_tol × abs(expected))`。 |
 | `schema_match` | Schema 校验仅负责结构，关键字段继续走各自的值匹配。 |
-| `evidence_match` | 对 citation ID 检查冻结语料快照、可解析性及参考证据范围。实测检索命中还需受控检索 span 或日志。外部引用只生成 citation 指标，缺轨迹的 retrieval_hit 为未知。 |
+| `evidence_match` | 核对答卷中的引用 ID 是否在题目的来源范围内，单独记录是否命中参考引用。 |
 
-主分数示例为 `passed_trials / expected_trials`，覆盖率为 `submitted_unique_expected_trials / expected_trials`，均返回分子分母与 Trial 终态分布。100 个 Trial 只交 60 个正确答案时，覆盖率 60%，实验准确率最多 60%，并标记不完整。返回 `verifier_error` 和 `infra_error` 的次数，保留失败原因，可发布资格另判。答案正确率、citation 命中率与检索命中率各自报告。检索命中按有可验证检索观测的 Trial 作分母，同时暴露可观测覆盖率。
+主分数示例为 `passed_trials / expected_trials`，覆盖率为 `submitted_unique_expected_trials / expected_trials`，均返回分子分母与 Trial 终态分布。100 个 Trial 只交 60 个正确答案时，覆盖率 60%，实验准确率最多 60%，并标记不完整。返回 `verifier_error` 和 `infra_error` 的次数，保留失败原因，可发布资格另判。答案通过率与引用命中率分开报告。引用命中率按可核验的 Trial 计算，同时显示覆盖数。
 
 ## 8. 可信等级、榜单与访问控制
 
@@ -154,7 +151,7 @@ Scoped 权限建议为 `dataset:read/publish`、`eval:run/read`、`submission:wr
 
 - MLflow 按评测条件分组。每份在线公开提交对应一个 Run，每个 task ID 和 repeat index 对应一条作答 Trace。根 Span 展示公开题目、选项与提交的原始回答，执行失败时仅写状态。托管执行保留之前的尝试摘要。客户端作答须审核通过才可导入，未采集步骤时不计入轨迹覆盖率。重评使用独立评分集、指标 step 和逐题 Assessment。归档、Judge 尝试与审核历史写入 Run 的 `events/` 制品，禁止导出标准答案、裁判理由或审核自由文本。 [管理员查找和对比](website.md#mlflow-评分与追踪)
 - Artifact Store 留存按权限筛选的答卷、日志和轨迹原件。原生轨迹或 Harbor ATIF 映射步骤、事件和工具调用，缺字段保持缺失。写库后通过 outbox 异步导出 Run/Trace/Assessment，稳定导出键去重并用绑定记录管理重试。MLflow 故障时使用 `trace_pending/trace_failed`，评分继续。正式发布要求的可信执行证据来自权威记录，MLflow 导出单独恢复。
-- 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、检索原文与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
+- 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、原始材料与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
 - `rescore` 用已封存的输出和新的获准 Verifier 评分，产生新 AssessmentSet。仅对规则所需的原始证据齐全的记录开放。保留原评分与审核关系，新评分须单独履行发布条件。
 - `compare` 输出样本数、覆盖率、paired delta、答对变答错/答错变答对、p50/p95 延迟、token 与费用。费用包含可归于该 Evaluation 的重试，保留币种、计费表版本、估计/实测来源和观测覆盖率。`cost_per_success = total_cost / passed_trials`，分母为零或费用不可用时返回 `null` 与原因。只在相同计量范围和币种或明确汇率口径下做成本比较。
 
@@ -185,11 +182,6 @@ harness:
   settings: {max_steps: 3}
   skills:
     - {name: ascend-c, version: "2", digest: "<skill-sha256>"}
-  knowledge:
-    - name: cann-docs
-      snapshot: corpus-003
-      index_snapshot: index-006
-      retrieval: {backend: weknora, top_k: 3}
 ```
 
 CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。答错通过结果字段表达。默认 `eval` 请求无持久化的计划预览，`--execute` 才执行并提交。`submission ID --wait --timeout` 控制客户端等待，超时返回可继续查询的 ID。Agent 按错误码、`retryable` 和资源 ID 续接。配置和退出码见 [CLI 使用指南](cli.md)。
@@ -237,7 +229,7 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 
 **验收用例。**
 
-1. 同一解析后配置哈希稳定。更换 Skill 或 Knowledge 生成新 ID，旧结果仍可查。固定计划重复运行生成独立 Evaluation。
+1. 同一解析后配置哈希稳定。更换 Skill 生成新 ID，旧结果仍可查。固定计划重复运行生成独立 Evaluation。
 2. 冻结发布后导入与覆盖请求无法修改已冻结字节。下载篡改可被摘要发现。体验题库覆盖不影响冻结集。
 3. 100 个预期 Trial、60 个正确提交显示 60% 覆盖和 60% 实验准确率，无正式 entry。重复和未知任务被拒收。伪造 `pass/difficulty` 不影响独立评分。
 4. 对客观题覆盖别名、单位、容差边界、重复多选、格式非法，以及答对但无证据、证据命中但答错。旧 bundle 重评保留旧结果。

@@ -14,7 +14,7 @@ from zipfile import ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.auth import set_admin_password
@@ -28,7 +28,7 @@ from app.evaluation_auth import Principal
 from app.evaluation_worker import run_once
 from app.main import app
 from app.models import (
-    AssessmentSet, DatasetVersion, EvidenceUpload, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
+    AssessmentSet, DatasetTask, DatasetVersion, EvidenceUpload, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
     RegisteredAgentConfig, TraceRef, VerifyLMSettings,
 )
 from src.bench_cli.artifacts import manifest_digest, prepare_bundle
@@ -1064,13 +1064,14 @@ def test_public_score_revisions_are_native_mlflow_runs(evaluation_store, tmp_pat
 
 
 @pytest.mark.parametrize("with_steps", [False, True])
-def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_store, tmp_path, with_steps):
+def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_store, tmp_path, with_steps, monkeypatch):
     from mlflow import MlflowClient, get_tracking_uri, set_tracking_uri
 
     from app.mlflow_score_runs import publish_scores
     from app.submission_tracing import publish_approved_client_traces, publish_submission_traces
 
     client, auth, sessions = evaluation_store
+    monkeypatch.setenv("EXPORT_FIXTURE_API_KEY", "synthetic-sensitive-output")
     _publish(client, auth, "observed-trial", [_task(1)])
     plan = _plan(client, auth, "observed-trial@fixture", "external")
     start = datetime.now(timezone.utc)
@@ -1085,7 +1086,7 @@ def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_st
     steps = [
         {"kind": "model_request", "status": "ok", "started_at": start.isoformat(),
          "ended_at": (start + timedelta(milliseconds=80)).isoformat(),
-         "inputs": {"prompt": "question as sent"}, "outputs": {"text": "  observed assistant output  "}},
+         "inputs": {"prompt": "question as sent"}, "outputs": {"text": "  observed synthetic-sensitive-output  "}},
         {"kind": "tool_call", "status": "ok", "started_at": (start + timedelta(milliseconds=80)).isoformat(),
          "ended_at": (start + timedelta(milliseconds=125)).isoformat(),
          "inputs": {"argument": 4}, "outputs": {"value": [1, 2]}},
@@ -1093,6 +1094,10 @@ def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_st
     traces = [{"schema_version": "kb-client-trace/1", "task_id": "t-1", "repeat_index": 1,
                "execution_attempt": 1, "steps": steps}] if with_steps else []
     if with_steps:
+        private = {**traces[0], "steps": [{**steps[0], "inputs": {"api_key": "sensitive"}}]}
+        private_ref = _upload(client, auth, plan, [row], traces=[private])
+        rejected = client.post("/api/v2/submissions/validate", headers=auth, json=private_ref)
+        assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "INVALID_TRACE"
         invalid_ref = _upload(client, auth, plan, [row], traces=[{**traces[0], "execution_attempt": 2}])
         invalid = client.post("/api/v2/submissions/validate", headers=auth, json=invalid_ref)
         assert invalid.status_code == 422 and invalid.json()["error"]["code"] == "INVALID_TRACE"
@@ -1133,7 +1138,8 @@ def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_st
         assert len(trace.data.spans) == (3 if with_steps else 1)
         if with_steps:
             model, tool = [span for span in trace.data.spans if span.name in ("Model request", "Tool call")]
-            assert (model.inputs, model.outputs) == (steps[0]["inputs"], steps[0]["outputs"])
+            assert (model.inputs, model.outputs) == (steps[0]["inputs"], {"text": "  observed [redacted]  "})
+            assert "synthetic-sensitive-output" not in trace.to_json()
             assert (tool.inputs, tool.outputs) == (steps[1]["inputs"], steps[1]["outputs"])
         assert "fixture-provider-response" not in trace.to_json()
         assert client.post(path + "/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION}).status_code == 202
@@ -1223,116 +1229,75 @@ def test_managed_registry_executes_a_pinned_subprocess(evaluation_store, tmp_pat
     assert client.get(f"/api/v2/evaluations/{drifted}", headers=auth).json()["status"] == "failed"
 
 
-def test_frozen_knowledge_measures_retrieval_independently_of_citations(evaluation_store, tmp_path, monkeypatch):
+def test_retrieval_inputs_are_rejected_and_citations_remain_independent(evaluation_store):
     client, auth, sessions = evaluation_store
-    root = tmp_path / "knowledge"
-    namespace = root / hashlib.sha256(b"a").hexdigest()
-    namespace.mkdir(parents=True)
-    chunks = [{"id": "ref#ports", "text": "接入端口的衰减系数，固定素材甲。"},
-              {"id": "ref#latency", "text": "回路时延的上限，固定素材乙。"}]
-    raw = "".join(json.dumps(chunk, ensure_ascii=False) + "\n" for chunk in chunks).encode()
-    identity = hashlib.sha256(raw).hexdigest()
-    corpus = namespace / f"{identity}.jsonl"
-    corpus.write_bytes(raw)
-    monkeypatch.setenv("KB_EVAL_KNOWLEDGE_ROOT", str(root))
+    draft = {"track": "standalone", "version": "fixture", "source_revision": "fixture"}
+    response = client.post("/api/v2/datasets", headers=auth, json={**draft, "knowledge_snapshot": "a" * 64})
+    assert response.status_code == 422 and response.json()["error"]["code"] == "RETRIEVAL_REMOVED"
+    assert client.post("/api/v2/datasets", headers=auth, json={**draft, "knowledge_snapshot": None}).status_code == 201
+    prefix = "/api/v2/datasets/standalone@fixture"
+    dependent = client.post(prefix + "/tasks/bulk", headers=auth, json={
+        "tasks": [_task(1, evidence_policy="cite_source")]})
+    assert dependent.status_code == 422 and dependent.json()["error"]["code"] == "RETRIEVAL_REMOVED"
+    assert client.post(prefix + "/tasks/bulk", headers=auth, json={"tasks": [_task(1)]}).status_code == 200
+    published = client.post(prefix + "/publish", headers=auth)
+    assert published.status_code == 200 and "knowledge_snapshot" not in published.json()
+    config = _pi_config()
+    config["harness"]["knowledge"] = [{"retrieval": {"backend": "worker-local", "top_k": 1}}]
+    rejected = client.post("/api/v2/evaluations/plan", headers=auth, json={
+        "dataset": "standalone@fixture", "profile": "full", "execution_mode": "managed", "agent_config": config})
+    assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "RETRIEVAL_REMOVED"
 
-    dataset = "grounded-retrieval@fixture"
-    prefix = "/api/v2/datasets/" + dataset
-    assert client.post("/api/v2/datasets", headers=auth, json={
-        "track": "grounded-retrieval", "version": "fixture", "source_revision": "knowledge-fixture",
-        "knowledge_snapshot": identity,
-    }).status_code == 201
-    tasks = [_task(1, question="接入端口的衰减系数是多少？", evidence_policy="cite_source",
-                   golden={"answer": "answer-1", "citations": ["ref#ports"]}),
-             _task(2, question="回路时延的上限是多少？", evidence_policy="cite_source",
-                   golden={"answer": "answer-2", "citations": ["ref#latency"]}),
-             _task(3, question="zzzz yyyy xxxx", evidence_policy="cite_source",
-                   golden={"answer": "answer-3", "citations": ["ref#ports"]})]
-    bad_task = {**tasks[0], "golden": {"answer": "answer-1", "citations": ["ref#absent"]}}
-    assert client.post(prefix + "/tasks/bulk", headers=auth, json={"tasks": [bad_task]}).status_code == 200
-    response = client.post(prefix + "/publish", headers=auth)
-    assert response.status_code == 422 and response.json()["error"]["code"] == "EVIDENCE_NOT_IN_SNAPSHOT"
-    assert client.post(prefix + "/tasks/bulk", headers=auth, json={"tasks": tasks}).status_code == 200
-    assert client.post(prefix + "/publish", headers=auth).json()["knowledge_snapshot"] == identity
-    manifest = client.get(prefix + "/manifest").json()
-    assert manifest["manifest"]["knowledge_snapshot"] == identity
-    assert manifest_digest(manifest["manifest"]) == manifest["manifest_digest"]
-
-    executable = Path(sys.executable).resolve()
-    script = tmp_path / "grounded_runner.py"
-    script.write_text(
-        "import json, sys\n"
-        "data = json.loads(sys.stdin.buffer.read())\n"
-        "task = data['task']['id']\n"
-        "assert 'golden' not in data['task'] and 'rules' not in data['task']\n"
-        "assert [item['id'] for item in data['knowledge_context']] == "
-        "{'t-1': ['ref#ports'], 't-2': ['ref#latency'], 't-3': []}[task]\n"
-        "output = {'answer': 'answer-1'} if task == 't-1' else {'answer': 'wrong', 'citations': ['ref#latency']}\n"
-        "print(json.dumps({'output': output, 'retrieval_observation': {'chunk_ids': ['ref#ports']}}))\n",
-        encoding="utf-8",
-    )
-    registry = tmp_path / "knowledge-runners.json"
-    registry.write_text(json.dumps({"grounded": {"argv": [str(executable), str(script)],
-        "revision": "fixture", "environment": "local-fixture",
-        "files": {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in (executable, script)}}}),
-        encoding="utf-8")
-    monkeypatch.setenv("KB_REGISTERED_RUNNERS", str(registry))
-    config = {**_pi_config(), "harness": {"name": "grounded", "revision": "fixture", "adapter": "subprocess",
-              "knowledge": [{"name": "fixture", "snapshot": identity, "index_snapshot": "local-bigram/1",
-                             "retrieval": {"backend": "worker-local", "top_k": 1}}]}}
-    plan_response = client.post("/api/v2/evaluations/plan", headers=auth, json={
-        "dataset": dataset, "profile": "full", "execution_mode": "managed", "agent_config": config,
-    })
-    assert plan_response.status_code == 201, plan_response.text
-    plan = plan_response.json()
-    assert plan["retrieval_binding"] == {"corpus_snapshot": identity, "index_version": "local-bigram/1", "top_k": 1}
-    started = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-    assert started.status_code == 202, started.text
-    evaluation = started.json()["evaluation_id"]
-    assert run_once("execute", session_factory=sessions) and run_once("score", session_factory=sessions)
-    result = client.get(f"/api/v2/evaluations/{evaluation}/results", headers=auth).json()
-    assert result["status"] == "completed" and result["summary"]["passed"] == 1
-    assert result["summary"]["retrieval"] == {"hits": 2, "expected": 3, "observed": 3, "rate": 2 / 3}
-    assert result["summary"]["citation"] == {"hits": 1, "expected": 3, "observed": 2, "rate": 0.5}
-    managed, = client.get("/api/v2/submissions", headers=auth).json()["items"]
-    path = "/api/v2/submissions/" + managed["submission_id"]
-    score_set = managed["assessment_set_id"]
-    rows = client.get(f"{path}/assessments?assessment_set_id={score_set}", headers=auth).json()["items"]
-    assert [(row["pass"], row["citation_hit"], row["retrieval_hit"]) for row in rows] == [
-        (True, None, True), (False, True, True), (False, False, False),
-    ]
-
-    exported = []
-
-    def export_trace(payload):
-        exported.append(payload)
-        return "test-run", "test-trace"
-
-    assert run_once("export", session_factory=sessions, exporter=export_trace)
-    payload, = exported
-    assert payload["spans"][0]["kind"] == "retrieval"
-    assert not any(chunk["text"] in str(payload) or chunk["id"] in str(payload) for chunk in chunks)
-    corpus.write_bytes(raw + b"\n")
-    changed = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]}).json()
-    assert run_once("execute", session_factory=sessions) and run_once("score", session_factory=sessions)
-    failed = client.get(f"/api/v2/evaluations/{changed['evaluation_id']}/results", headers=auth).json()
-    assert failed["status"] == "failed" and failed["summary"]["retrieval"]["observed"] == 0
-    corpus.unlink()
-    rescored = client.post(f"{path}/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION})
-    assert rescored.status_code == 202 and run_once("score", session_factory=sessions)
-    rescored_view = client.get(path, headers=auth).json()
-    assert rescored_view["assessment_set_id"] != score_set
-    assert rescored_view["summary"]["retrieval"] == result["summary"]["retrieval"]
-
-    external = _plan(client, auth, dataset, "external")
-    external_row = {"task_id": "t-1", "repeat_index": 1, "status": "completed",
-                    "output": {"answer": "answer-1", "citations": ["ref#ports"]},
-                    "retrieval_observation": {"binding": plan["retrieval_binding"], "chunk_ids": ["ref#ports"]}}
-    submitted = client.post("/api/v2/submissions", headers=auth, json=_upload(client, auth, external, [external_row]))
+    plan = _plan(client, auth, "standalone@fixture", "external")
+    assert "retrieval_binding" not in plan
+    row = {"task_id": "t-1", "repeat_index": 1, "status": "completed",
+           "output": {"answer": "answer-1", "citations": ["source#ref"]},
+           "retrieval_observation": {"chunk_ids": ["source#ref"]}}
+    submitted = client.post("/api/v2/submissions", headers=auth, json=_upload(client, auth, plan, [row]))
     assert submitted.status_code == 202 and run_once("score", session_factory=sessions)
-    detail = client.get(submitted.headers["Location"], headers=auth).json()
-    assert detail["summary"]["retrieval"] == {"hits": 0, "expected": 3, "observed": 0, "rate": None}
+    path = submitted.headers["Location"]
+    detail = client.get(path, headers=auth).json()
+    assert "retrieval" not in detail["summary"]
     assert detail["summary"]["citation"]["hits"] == 1 and detail["score_source"] == "server_verified"
+
+    with sessions() as db:
+        old = db.get(EvaluationPlan, plan["plan_id"])
+        old.snapshot = {**old.snapshot, "retrieval_binding": {"corpus_snapshot": "a" * 64}}
+        score = db.get(AssessmentSet, detail["assessment_set_id"])
+        historic = {"hits": 1, "observed": 1, "expected": 1, "rate": 1}
+        score.summary = {**score.summary, "retrieval": historic}
+        db.commit()
+    assert client.get(path, headers=auth).json()["summary"] == {**detail["summary"], "retrieval": historic}
+    rescore = client.post(path + "/rescore", headers=auth, json={"verifier_version": JUDGE_VERSION})
+    assert rescore.status_code == 409 and rescore.json()["error"]["code"] == "RETRIEVAL_REMOVED"
+
+
+def test_legacy_retrieval_job_never_runs_without_its_context(evaluation_store):
+    client, auth, sessions = evaluation_store
+    _publish(client, auth, "retired", [_task(1)])
+    dataset = "retired@fixture"
+    plan = _plan(client, auth, dataset, "managed")
+    body = {"plan_id": plan["plan_id"]}
+    started = client.post("/api/v2/evaluations", headers=auth, json=body)
+    assert started.status_code == 202
+    run_id = started.json()["evaluation_id"]
+    with sessions() as db:
+        old = db.get(EvaluationPlan, plan["plan_id"])
+        old.snapshot = {**old.snapshot, "retrieval_binding": {"corpus_snapshot": "a" * 64}}
+        registered = db.get(DatasetVersion, dataset)
+        registered.manifest = {**registered.manifest, "knowledge_snapshot": "a" * 64}
+        job = db.query(EvaluationJob).filter_by(resource_id=run_id).one()
+        job.kind = "execute_retrieval"
+        db.commit()
+    assert client.get(f"/api/v2/datasets/{dataset}", headers=auth).json()["profiles"] == []
+    new_plan = client.post("/api/v2/evaluations/plan", headers=auth, json={
+        "dataset": dataset, "profile": "full", "execution_mode": "managed", "agent_config": _pi_config()})
+    assert new_plan.status_code == 409 and new_plan.json()["error"]["code"] == "RETRIEVAL_REMOVED"
+    blocked = client.post("/api/v2/evaluations", headers=auth, json=body)
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "RETRIEVAL_REMOVED"
+    assert run_once("execute", session_factory=sessions, runner=lambda _: pytest.fail("retired plan ran"))
+    assert client.get(f"/api/v2/evaluations/{run_id}", headers=auth).json()["status"] == "failed"
+    assert not run_once("score", session_factory=sessions)
 
 
 def test_board_filters_keep_reviewed_winners_ranks_and_currency(evaluation_store, tmp_path, monkeypatch):
@@ -1715,9 +1680,9 @@ def test_reference_validation_and_evidence_are_independent():
     validate_reference(golden["answer"], structured)
     with pytest.raises(ValueError):
         validate_reference({}, structured)
-    assert evidence_metrics({}, golden, None)["evidence_status"] == "missing"
-    evidence = evidence_metrics({"answer": {"ok": False}, "citations": ["source#1"]}, golden, None)
-    assert evidence["citation_hit"] and evidence["retrieval_hit"] is None
+    assert evidence_metrics({}, golden)["evidence_status"] == "missing"
+    evidence = evidence_metrics({"answer": {"ok": False}, "citations": ["source#1"]}, golden)
+    assert evidence["citation_hit"] and "retrieval_hit" not in evidence
 
 
 def test_score_publication_survives_remote_success_and_local_failure(evaluation_store, tmp_path, monkeypatch):
@@ -2191,3 +2156,153 @@ def test_online_mixed_formats_and_legacy_plan_isolation(online_store, monkeypatc
     })
     assert retired.status_code == 409 and retired.json()["error"]["code"] == "PLAN_RETIRED"
     assert observed == [(task.get("format", "short_answer"), text) for task, text in zip(tasks, answers)]
+
+
+def test_review_pages_filter_before_limit_and_read_jobs_in_one_query(evaluation_store, monkeypatch):
+    client, auth, sessions = evaluation_store
+    tokens = json.loads(os.environ["KB_EVAL_TOKENS"])
+    tokens["review-only"] = {"tenant": "a", "actor": "staff", "scopes": ["submission:review", "eval:read"]}
+    monkeypatch.setenv("KB_EVAL_TOKENS", json.dumps(tokens))
+    reviewer = {"Authorization": "Bearer review-only"}
+    now = datetime.now(timezone.utc)
+    with sessions.begin() as db:
+        for visibility in ("public", "hidden"):
+            snapshot = {"dataset": "fixture", "visibility": visibility,
+                        "agent_config": {"model": {"name": "m"}, "harness": {"name": "h"}}}
+            db.add(EvaluationPlan(id=visibility, snapshot=snapshot, request_digest="d" * 64))
+        db.flush()
+        for i, status in enumerate(["pending", "pending", "pending", "pending", "retrying", "failed", "manual_review"]):
+            key = str(i)
+            db.add(EvaluationSubmission(id=key, plan_id="hidden" if i == 0 else "public",
+                                        tenant="b" if i == 1 else "a", actor="owner", source="external",
+                                        trust_level="submitted_answer", scoring_status=status))
+            for n in (-1, 0):
+                db.add(EvaluationJob(id=f"job-{key}-{n}", kind="score", resource_id=key,
+                                     status="running", lease_until=now + timedelta(hours=1 if i == 2 else -1),
+                                     created_at=now + timedelta(hours=n),
+                                     payload={"judge_error": str(n), "task_id": key, "repeat_index": 0, "private": True}))
+            db.add(EvaluationJob(id=f"other-{key}", kind="export", resource_id=key, status="running",
+                                 lease_until=now + timedelta(hours=1), created_at=now + timedelta(hours=1)))
+    queries = []
+    event.listen(sessions.kw["bind"], "before_cursor_execute", lambda *args: queries.append(args[2]))
+    endpoint = "/api/v2/submissions"
+    first = client.get(endpoint, params={"limit": 2}, headers=reviewer).json()
+    assert len(queries) == 1 and first["next_cursor"] == "3"
+    assert [(row["submission_id"], row["status"]) for row in first["items"]] == [("2", "scoring"), ("3", "pending")]
+    assert all("judge_error" not in row for row in first["items"])
+    second = client.get(endpoint, params={"cursor": "3", "limit": 3}, headers=reviewer).json()
+    assert len(queries) == 2 and second["next_cursor"] is None
+    assert [row["status"] for row in second["items"]] == ["retrying", "failed", "manual_review"]
+    for row in second["items"]:
+        assert row["task_id"] == row["submission_id"] and row["repeat_index"] == 0
+        assert row["judge_error"] == "0" and "private" not in row
+        detail = client.get(f"{endpoint}/{row['submission_id']}", headers=reviewer).json()
+        assert all(detail[k] == row[k] for k in ("status", "task_id", "repeat_index", "judge_error"))
+    for key in ("0", "1"):
+        assert client.get(f"{endpoint}/{key}", headers=reviewer).status_code == 404
+        assert client.get(endpoint, params={"submission_id": key}, headers=reviewer).json()["items"] == []
+    assert client.get(f"{endpoint}/0", headers=auth).status_code == 200
+    assert client.get(f"{endpoint}/3", headers={"Authorization": "Bearer reader-test"}).status_code == 404
+
+
+def test_board_pinned_and_legacy_scores_are_not_interchangeable(evaluation_store, monkeypatch):
+    from app.evaluation_auth import authenticate
+
+    client, auth, sessions = evaluation_store
+    with sessions.begin() as db:
+        for key, pin in (("pinned", "pinned-a"), ("legacy", None), ("broken", "missing"),
+                         ("pending", None), ("foreign", None), ("rejected", None)):
+            snapshot = {"dataset": "old@one", "visibility": "public", "dataset_digest": "d" * 64,
+                        "task_list_digest": "t" * 64, "profile": "full", "profile_version": "test", "repeat_count": 1,
+                        "agent_config_id": key, "agent_config": {"model": {"name": key}, "harness": {"name": "h"}}}
+            db.add(EvaluationPlan(id=key, snapshot=snapshot, request_digest="d" * 64))
+            status = {"pending": "pending", "foreign": "pending", "rejected": "rejected"}.get(key, "verified")
+            db.add(EvaluationSubmission(id=key, plan_id=key, actor="owner", source="external",
+                                        tenant="b" if key == "foreign" else "a", trust_level="submitted_answer",
+                                        scoring_status="scored", review_status=status, reviewed_set_id=pin))
+            when = datetime.now(timezone.utc)
+            for tag, passed in (("z", 2), ("a", 1)):
+                db.add(AssessmentSet(id=f"{key}-{tag}", submission_id=key, created_at=when,
+                                     verifier_digest="v", rules_digest="r", summary={
+                                         "total": 2, "passed": passed, "overall": 50 * passed,
+                                         "complete": True, "total_duration_ms": 100,
+                                     }))
+    queries = []
+    event.listen(sessions.kw["bind"], "before_cursor_execute", lambda *args: queries.append(args[2]))
+    group, = client.get("/api/v2/leaderboards?profile=full").json()["items"]
+    path = f"/api/v2/leaderboards/{group['board_id']}/entries"
+    entries = client.get(path).json()["items"]
+    assert len(queries) == 2
+    assert [e["assessment_set_id"] for e in entries] == ["legacy-z", "pinned-a"]
+    assert client.get("/api/v2/leaderboards?profile=smoke").json()["items"] == []
+    assert client.get("/api/v2/submissions/pinned", headers=auth).json()["assessment_set_id"] == "pinned-z"
+    monkeypatch.setitem(app.dependency_overrides, authenticate, lambda: Principal("a", "admin", frozenset({"*"}), "session"))
+    entries = client.get(path).json()["items"]
+    assert [(e["submission_id"], e["rank"]) for e in entries] == [("legacy", 1), ("pending", 1), ("pinned", 3)]
+    assert [e["rank"] for e in client.get(path + "?verified_only=true").json()["items"]] == [1, 3]
+
+
+@pytest.mark.parametrize("threshold", [0, 256])
+def test_task_cursor_uses_public_id_but_overview_keeps_frozen_order(evaluation_store, monkeypatch, threshold):
+    monkeypatch.setattr("app.dataset_service.SMALL_BANK", threshold)
+    client, _, sessions = evaluation_store
+    dataset = "historical@one"
+    with sessions.begin() as db:
+        db.add(DatasetVersion(id=dataset, tenant="a", track="historical", version="one", visibility="public",
+                              source_revision="test", status="frozen", manifest={"task_count": 3, "manifest_digest": "d"}))
+        for i, name in enumerate(["z", "a", "c", "b"]):
+            task = {"id": name, "question": name, "difficulty": "L1", "question_type": "short_answer", "format": "short_answer",
+                    "status": "REJECTED" if name == "b" else "ACCEPTED"}
+            db.add(DatasetTask(dataset_id=dataset, task_id=str(i), position=i, public=task, golden={}, rules={}))
+    url = f"/api/v2/datasets/{dataset}"
+    first = client.get(url + "/tasks?limit=2").json()
+    assert [row["id"] for row in first["items"]] == ["a", "c"] and first["next_cursor"] == "c"
+    second = client.get(url + "/tasks?limit=2&cursor=c").json()
+    assert [row["id"] for row in second["items"]] == ["z"] and second["next_cursor"] is None
+    summary = client.get(url + "/overview").json()
+    assert [t["id"] for t in summary["examples"]] == ["z", "a"]
+    assert summary["distribution"] == [{"count": 3, "difficulty": "L1", "question_type": "short_answer"}]
+    # A restored snapshot may share a fixture id and digest. Public projections must be fresh.
+    with sessions.begin() as db:
+        record = db.get(DatasetTask, (dataset, "1"))
+        record.public = {**record.public, "question": "updated"}
+    assert client.get(url + "/overview").json()["examples"][1]["question"] == "updated"
+    with sessions.begin() as db:
+        db.get(DatasetVersion, dataset).status = "retired"
+    assert client.get(url + "/overview").json()["dataset"]["status"] == "retired"
+    with sessions.begin() as db:
+        db.get(DatasetVersion, dataset).visibility = "hidden"
+    assert client.get(url + "/overview").status_code == 404
+    assert client.get(url + "/tasks").status_code == 404
+
+
+def test_lease_completion_payload_and_timing_commit_together(evaluation_store):
+    from app.evaluation_queue import defer_publication, finish
+    from app.models import EvaluationJobTiming
+
+    _, _, sessions = evaluation_store
+    now = datetime.now(timezone.utc)
+    with sessions.begin() as db:
+        enqueue(db, "export", "fixture", payload={"source": "old"})
+    with sessions() as db:
+        old = claim(db, ["export"], now=now, lease_seconds=2)
+        assert not finish(db, old, now=now + timedelta(seconds=2))
+        db.rollback()
+        fresh = claim(db, ["export"], now=now + timedelta(seconds=3))
+    with sessions.begin() as db:
+        assert not finish(db, old, now=now + timedelta(seconds=4), payload={"bad": True})
+        assert not defer_publication(db, old, "stale", now=now + timedelta(seconds=4))
+    with sessions() as db:
+        assert finish(db, fresh, now=now + timedelta(seconds=5), payload={"new": "rollback"})
+        db.rollback()
+    with sessions.begin() as db:
+        before = db.get(EvaluationJob, fresh.id)
+        assert before.status == "running" and before.payload == {"source": "old"}
+        assert db.get(EvaluationJobTiming, fresh.id).finished_at is None
+        assert finish(db, fresh, now=now + timedelta(seconds=6), payload={"new": "committed"})
+    with sessions() as db:
+        row = db.get(EvaluationJob, fresh.id)
+        assert row.status == "completed" and row.lease_until is None and row.payload == {"new": "committed"}
+        timing = db.get(EvaluationJobTiming, fresh.id)
+        assert timing.finished_at - timing.first_claimed_at == timedelta(seconds=6)
+        assert not finish(db, fresh, now=now + timedelta(seconds=7))

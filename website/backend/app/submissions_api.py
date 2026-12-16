@@ -6,7 +6,7 @@ from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
-from sqlalchemy import select, update
+from sqlalchemy import JSON, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.kb_core.bundle import manifest_digest
@@ -17,11 +17,11 @@ from .dataset_service import audit, dataset_record, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (
-    MAX_MANAGED_BUNDLE, BundleReference, _bundle_rows, _frozen_bank, _identifier, comparison_conditions,
-    attempt_observations, latest_assessment, load_artifact, require_active_plan, summarize_resources,
+    MAX_MANAGED_BUNDLE, BundleReference, verify_bundle, _frozen_bank, _identifier, comparison_conditions,
+    attempt_observations, latest_assessment_id, load_artifact, require_active_plan, summarize_resources,
 )
-from .evaluation_auth import authenticate, fail, operation_id, owns, require
-from .evaluation_queue import SCORING_JOBS, enqueue, enqueue_publication, record_event, scoring_job_for, submission_scoring_status
+from .evaluation_auth import authenticate, fail, operation_id, require
+from .evaluation_queue import SCORING_JOBS, active_scoring, enqueue, enqueue_publication, record_event
 from .evaluation_tracing import schedule_review_feedback
 from .evidence_store import EvidenceUnavailable, archived_bundle_duration_ms, complete_duration_ms
 from .models import (
@@ -111,26 +111,47 @@ class BoardEntries(BaseModel):
     currencies: list[str]
 
 
-def _submission(db, submission_id, principal):
-    row = db.get(EvaluationSubmission, submission_id)
-    if not row or not owns(principal, {"tenant": row.tenant, "actor": row.actor}):
-        fail(404, "SUBMISSION_NOT_FOUND", "未找到提交")
-    if not principal.has("dataset:read") and db.get(EvaluationPlan, row.plan_id).snapshot.get("visibility") == "hidden":
-        fail(404, "SUBMISSION_NOT_FOUND", "未找到提交")
-    return row
+# Avoid decoding the entire question bank for every list row. Scoring still loads the full plan.
+PLAN_METADATA = func.json_remove(EvaluationPlan.snapshot, "$.tasks", "$.task_coverage", type_=JSON)
 
 
-def _view(db, row):
-    latest = latest_assessment(db, row)
-    details = {}
-    if row.scoring_status in {"retrying", "manual_review", "failed"}:
-        payload = db.scalar(select(EvaluationJob.payload).where(
-            EvaluationJob.resource_id == row.id, EvaluationJob.kind.in_(SCORING_JOBS)
-        ).order_by(EvaluationJob.created_at.desc()).limit(1)) or {}
-        details = {k: payload[k] for k in ("judge_error", "task_id", "repeat_index") if k in payload}
+def _submissions(principal, snapshot=EvaluationPlan.snapshot):
+    query = (select(EvaluationSubmission, snapshot).join(EvaluationPlan)
+             .where(EvaluationSubmission.tenant == principal.tenant))
+    if not principal.has("submission:review"):
+        query = query.where(EvaluationSubmission.actor == principal.actor)
+    if not principal.has("dataset:read"):
+        query = query.where(func.coalesce(EvaluationPlan.snapshot["visibility"].as_string(), "public") != "hidden")
+    return query
+
+
+def _submission(db, submission_id, principal, *, detail=False):
+    query = _views(principal).add_columns(SubmissionArtifact.manifest) if detail else _submissions(principal)
+    record = db.execute(query.where(EvaluationSubmission.id == submission_id)).first()
+    if not record:
+        fail(404, "SUBMISSION_NOT_FOUND", "未找到提交")
+    return record
+
+
+def _views(principal):
+    submission = EvaluationSubmission
+    error = (select(EvaluationJob.payload).where(EvaluationJob.resource_id == submission.id,
+                                                 EvaluationJob.kind.in_(SCORING_JOBS))
+             .order_by(EvaluationJob.created_at.desc()).limit(1).scalar_subquery())
+    return (_submissions(principal, PLAN_METADATA).add_columns(
+        AssessmentSet, SubmissionArtifact.submission_id,
+        case((submission.scoring_status == "pending", active_scoring(submission.id))),
+        case((submission.scoring_status.in_(("retrying", "manual_review", "failed")), error)),
+    ).outerjoin(AssessmentSet, AssessmentSet.id == latest_assessment_id(submission.id))
+     .outerjoin(SubmissionArtifact, (SubmissionArtifact.submission_id == submission.id)
+                & (SubmissionArtifact.tenant == submission.tenant)))
+
+
+def _view(row, latest, active, payload):
+    details = {k: payload[k] for k in ("judge_error", "task_id", "repeat_index") if payload and k in payload}
     return {
         **details, "submission_id": row.id, "plan_id": row.plan_id, "evaluation_id": row.evaluation_id,
-        "status": submission_scoring_status(db, row), "score_source": row.trust_level, "source": row.source,
+        "status": "scoring" if active else row.scoring_status, "score_source": row.trust_level, "source": row.source,
         "review_status": row.review_status, "review_revision": row.review_revision,
         "reviewed_set_id": row.reviewed_set_id, "assessment_set_id": latest.id if latest else None,
         "summary": latest.summary if latest else None,
@@ -143,38 +164,28 @@ def list_submissions(status: str = "pending", cursor: str = "", limit: int = Que
                      db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "submission:review")
     can_download = principal.has("eval:read") and principal.has("trace:read")
-    statement = (
-        select(EvaluationSubmission, EvaluationPlan.snapshot, SubmissionArtifact.submission_id)
-        .join(EvaluationPlan)
-        .outerjoin(SubmissionArtifact, (SubmissionArtifact.submission_id == EvaluationSubmission.id)
-                   & (SubmissionArtifact.tenant == EvaluationSubmission.tenant))
-        .where(EvaluationSubmission.tenant == principal.tenant)
-    )
+    statement = _views(principal).where(EvaluationSubmission.id > cursor).order_by(EvaluationSubmission.id)
     if status != "all":
         statement = statement.where(EvaluationSubmission.review_status == status)
     if submission_id is not None:
         statement = statement.where(EvaluationSubmission.id == submission_id)
-    items = [{**_view(db, row), "dataset": snapshot["dataset"], "visibility": snapshot.get("visibility", "public"),
+    items = [{**_view(row, latest, active, payload), "dataset": snapshot["dataset"], "visibility": snapshot.get("visibility", "public"),
               "model": snapshot["agent_config"]["model"]["name"],
               "harness": snapshot["agent_config"]["harness"]["name"],
               "verifier_version": snapshot.get("verifier_version"),
               "submission_kind": snapshot.get("submission_kind", "answer"),
               "artifact_available": can_download and artifact_id is not None
               and snapshot.get("visibility", "public") == "public"}
-             for row, snapshot, artifact_id in db.execute(statement.order_by(EvaluationSubmission.id))
-             if snapshot.get("visibility") != "hidden" or principal.has("dataset:read")]
+             for row, snapshot, latest, artifact_id, active, payload in db.execute(statement.limit(limit + 1))]
     return page(items, cursor, limit, lambda item: item["submission_id"])
 
 
 @router.get("/submissions/{submission_id}")
 def submission_status(submission_id: str, db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "eval:read")
-    submission = _submission(db, submission_id, principal)
-    snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-    artifact = db.get(SubmissionArtifact, submission.id)
+    row, snapshot, latest, _, active, payload, manifest = _submission(db, submission_id, principal, detail=True)
     context = {key: snapshot.get(key) for key in ("dataset", "dataset_digest", "profile", "agent_config_id")}
-    return {**_view(db, submission), **context, "status": submission_scoring_status(db, submission),
-            "content_digest": artifact.manifest.get("content_digest") if artifact and artifact.tenant == submission.tenant else None}
+    return {**_view(row, latest, active, payload), **context, "content_digest": (manifest or {}).get("content_digest")}
 
 
 @router.get("/submissions/{submission_id}/artifact", response_class=Response,
@@ -182,8 +193,7 @@ def submission_status(submission_id: str, db=Depends(get_db), principal=Depends(
 def download_submission_artifact(submission_id: str, db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "eval:read")
     require(principal, "trace:read")
-    row = _submission(db, submission_id, principal)
-    snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
+    row, snapshot = _submission(db, submission_id, principal)
     if snapshot.get("visibility") == "hidden" and not (
         principal.has("submission:review") and principal.has("evidence:hidden:read")
     ):
@@ -203,13 +213,12 @@ def assessments(submission_id: str, response: Response, assessment_set_id: str =
                 failed_only: bool = False, show_answers: bool = False, db=Depends(get_db),
                 principal=Depends(authenticate)):
     require(principal, "eval:read")
-    row = _submission(db, submission_id, principal)
-    snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
+    row, snapshot = _submission(db, submission_id, principal)
     if show_answers:
         require(principal, "answers:read")
         if snapshot.get("visibility") != "public" or snapshot.get("submission_kind") == "artifact":
             fail(404, "ANSWERS_NOT_AVAILABLE", "该提交没有可公开核对的标准答案")
-        if submission_scoring_status(db, row) != "scored" or not assessment_set_id:
+        if row.scoring_status != "scored" or not assessment_set_id:
             fail(409, "ASSESSMENT_NOT_READY", "评分完成后才可查询指定评分版本的错题答案")
         response.headers["Cache-Control"] = "private, no-store"
     if not assessment_set_id:
@@ -235,7 +244,7 @@ def assessments(submission_id: str, response: Response, assessment_set_id: str =
             fail(404, "ARTIFACT_NOT_FOUND", "未找到该提交的封存答卷")
         reference = BundleReference(plan_id=row.plan_id, upload_id=row.upload_id or "",
                                     manifest_digest=manifest_digest(artifact.manifest))
-        _, trials = _bundle_rows(load_artifact(artifact), reference, snapshot, limit=MAX_MANAGED_BUNDLE)
+        trials = verify_bundle(load_artifact(artifact), reference, snapshot, limit=MAX_MANAGED_BUNDLE).trials
         bank = _frozen_bank(db, snapshot)
         for item in items:
             task, golden, _ = bank[item["task_id"]]
@@ -262,7 +271,7 @@ def _review_result(event):
 def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
            principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:review")
-    row = _submission(db, submission_id, principal)
+    row, snapshot = _submission(db, submission_id, principal)
     if not body.reason.strip():
         fail(422, "REASON_REQUIRED", "审核需要有效理由")
     request_key = _identifier("req", f"{principal.identity}:review:{submission_id}:{idempotency_key}") if idempotency_key else None
@@ -289,7 +298,6 @@ def review(submission_id: str, body: ReviewRequest, db=Depends(get_db),
                              actor=principal.actor, decision=body.decision, reason=body.reason, request_key=request_key)
     db.add(event)
     schedule_review_feedback(db, row, assessment, next_revision, body.decision)
-    snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
     if "judge" in snapshot and snapshot["visibility"] == "public":
         record_event(db, row.id, "review", next_revision, assessment_set_id=assessment.id,
                      review_revision=next_revision, decision=body.decision, reviewer_digest=digest(principal.identity))
@@ -311,14 +319,13 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
             principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "submission:review")
     limits = lock_admission(db)
-    row = _submission(db, submission_id, principal)
-    snapshot = db.get(EvaluationPlan, row.plan_id).snapshot
+    row, snapshot = _submission(db, submission_id, principal)
     require_active_plan(snapshot)
     if body.verifier_version != snapshot["verifier_version"]:
         fail(422, "VERIFIER_NOT_APPROVED", "该 Verifier 版本未注册")
     request_key = f"{principal.identity}:rescore:{row.id}:{idempotency_key}" if idempotency_key else None
     job_key = _identifier("rescore", request_key)
-    kind = scoring_job_for(snapshot)
+    kind = SCORING_JOBS[0]
     job_id = f"{kind}_{job_key}"
     job = db.get(EvaluationJob, job_id)
     if job is None and request_key is not None:
@@ -348,36 +355,33 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
 
 
 def _board_candidates(db, dataset, profile, principal):
-    results = []
-    rows = db.execute(
-        select(EvaluationSubmission, EvaluationPlan.snapshot).join(EvaluationPlan)
-        .where(EvaluationSubmission.scoring_status == "scored", EvaluationSubmission.review_status != "rejected")
-    )
-    for row, snapshot in rows:
-        if (dataset and dataset != snapshot["dataset"]) or (profile and profile != snapshot["profile"]):
-            continue
-        if row.review_status != "verified" and (principal.auth_kind != "session" or row.tenant != principal.tenant):
-            continue
+    # Legacy reviews without a pinned set use the latest set. Never replace a missing pinned set.
+    submission = EvaluationSubmission
+    selected = func.coalesce(func.nullif(submission.reviewed_set_id, ""), latest_assessment_id(submission.id))
+    visible = submission.review_status == "verified"
+    if principal.auth_kind == "session":
+        visible = visible | ((submission.tenant == principal.tenant) & (submission.review_status != "rejected"))
+    query = (select(submission, PLAN_METADATA, AssessmentSet).join_from(submission, EvaluationPlan)
+             .join(AssessmentSet, AssessmentSet.id == selected).where(submission.scoring_status == "scored", visible))
+    for key, value in (("dataset", dataset), ("profile", profile)):
+        if value:
+            query = query.where(EvaluationPlan.snapshot[key].as_string() == value)
+    for row, snapshot, assessment in db.execute(query):
         hidden = snapshot.get("visibility", "public") == "hidden"
         if hidden and (row.trust_level != "certified" or row.review_status != "verified" or not row.reviewed_set_id
                        or row.tenant != principal.tenant or not principal.has("dataset:read")
-                       or snapshot.get("profile") != "certified"):
+                       or snapshot.get("profile") != "certified" or not assessment.summary["complete"]
+                       or assessment.rules_digest != snapshot.get("scoring_rules_digest")
+                       or assessment.verifier_digest != snapshot.get("verifier_digest")):
             continue
-        assessment = db.get(AssessmentSet, row.reviewed_set_id) if row.reviewed_set_id else latest_assessment(db, row)
-        if not assessment or hidden and (not assessment.summary["complete"]
-                                         or assessment.rules_digest != snapshot.get("scoring_rules_digest")
-                                         or assessment.verifier_digest != snapshot.get("verifier_digest")):
-            continue
-        partition = row.trust_level
         conditions = {
             "dataset": snapshot["dataset"], **comparison_conditions(snapshot),
-            "partition": partition, "rules_digest": assessment.rules_digest,
+            "partition": row.trust_level, "rules_digest": assessment.rules_digest,
         }
         if hidden or snapshot.get("repeat_seeds"):
             conditions["repeat_seeds"] = snapshot.get("repeat_seeds", [])
         board = {"board_id": "board_" + digest(conditions)[:32], **conditions, "visibility": snapshot["visibility"]}
-        results.append((board, row, assessment, snapshot))
-    return results
+        yield board, row, assessment, snapshot
 
 
 @router.get("/leaderboards", response_model=BoardGroups, response_model_exclude_unset=True)
@@ -401,15 +405,18 @@ def board_entries(board_id: str, response: Response, cursor: str = "", limit: in
     response.headers["Cache-Control"] = "private, no-store"
     if max_total_cost is not None and cost_currency is None:
         fail(422, "CURRENCY_REQUIRED", "费用上限需要指定计价币种")
-    candidates = [(row, assessment, snapshot) for board, row, assessment, snapshot in
-                  _board_candidates(db, "", "", principal) if board["board_id"] == board_id]
-    if not candidates:
-        fail(404, "BOARD_NOT_FOUND", "未找到该榜单组")
     latest = {}
-    for row, assessment, snapshot in sorted(candidates, key=lambda item: (
-        item[0].review_status == "verified", item[1].summary["complete"], item[0].created_at, item[0].id,
-    )):
-        latest[snapshot["agent_config_id"]] = (row, assessment, snapshot)
+    priority = {}
+    for board, row, assessment, snapshot in _board_candidates(db, "", "", principal):
+        if board["board_id"] != board_id:
+            continue
+        config = snapshot["agent_config_id"]
+        key = (row.review_status == "verified", assessment.summary["complete"], row.created_at, row.id)
+        if config not in latest or key > priority[config]:
+            latest[config] = (row, assessment, snapshot)
+            priority[config] = key
+    if not latest:
+        fail(404, "BOARD_NOT_FOUND", "未找到该榜单组")
     ranked = sorted(latest.items(), key=lambda item: (-item[1][1].summary["passed"], item[1][0].id))
     observations = attempt_observations(db, [row.evaluation_id for row, _, _ in latest.values() if row.evaluation_id])
     legacy_ids = [row.id for row, assessment, _ in latest.values()

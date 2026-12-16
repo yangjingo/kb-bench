@@ -1,10 +1,6 @@
 """Common session entry point for local and managed Harness execution."""
 
-if __package__.startswith('src.'):
-    from src.kb_core.errors import BenchmarkError
-else:
-    from kb_core.errors import BenchmarkError
-
+from .runner_io import BenchmarkError
 from .certified_runner import certified_session
 from .pi import pi_session
 from .subprocess_runner import subprocess_session
