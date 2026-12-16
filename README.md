@@ -73,4 +73,4 @@ uv run --no-sync python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 | 理解冻结数据和评分口径 | [评测数据说明](docs/benchmark.md) |
 | 接入或排查 Harness | [Harness 接入指南](docs/harness.md) |
 | 核查协议、指标定义和验收范围 | [技术规格](docs/spec.md) |
-| 查看已完成的简化、性能复测和后续功能取舍 | [工程简化记录与后续计划](docs/astra-refactor.md) |
+| 查看工程简化目标、进展与功能取舍 | [RFC 0002](docs/rfc/0002-astra-simplify.md) · [重构日志](docs/refactor-log.md) |
