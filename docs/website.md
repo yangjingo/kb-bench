@@ -4,7 +4,7 @@
 
 ## 本地进程
 
-先按 [README](../README.md#本地预览) 启动 API 和前端。各后端终端都设置 `PYTHONPATH` 为仓库根目录，并在 `website/backend` 执行命令。API 和三个 Worker 在同一台主机上读写同一个 SQLite 文件，默认使用后端目录下的 `kb.db`。自定义位置时，为所有进程设置相同的 `KB_DB` 绝对路径。MLflow 使用独立的跟踪数据库。备份时暂停写入，保存两个库、封存证据和 MLflow 制品。
+先按 [README](../README.md#本地预览) 启动 API 和前端。各后端终端都设置 `PYTHONPATH` 为仓库根目录，并在 `website/backend` 执行命令。API 和两个 Worker 在同一台主机上读写同一个 SQLite 文件，默认使用后端目录下的 `kb.db`。自定义位置时，为所有进程设置相同的 `KB_DB` 绝对路径。MLflow 使用独立的跟踪数据库。备份时暂停写入，保存两个库、封存证据和 MLflow 制品。
 
 旧版使用 PostgreSQL 的部署应先保留原版本和备份。新版不提供跨库迁移，检测到旧业务连接配置时会停止启动。仅清除连接配置不会迁移数据。
 
@@ -17,12 +17,11 @@ uv run --no-sync python -m app.auth admin --tenant local
 按所需能力分别启动下列 Worker，每行在独立进程运行。
 
 ```sh
-uv run --no-sync python -m app.evaluation_worker execute
 uv run --no-sync python -m app.evaluation_worker score
 uv run --no-sync python -m app.evaluation_worker export
 ```
 
-本地 Pi 或外部答卷上传需要评分 Worker。托管执行另需执行 Worker。导出 Worker 负责受控追踪和审核反馈。单机部署和归档见 [服务部署](../docker/README.md)。
+Score 处理外部答卷与产物，Export 负责评分、追踪和审核反馈。单机部署和归档见 [服务部署](../docker/README.md)。
 
 ## 签发令牌
 
@@ -39,17 +38,17 @@ uv run --no-sync python -m app.evaluation_worker export
 3. 核对条目后「冻结并发布」。修改题目、答案或评分规则时新建版本并导入该版本的完整文件。
 4. 退役会阻止使用该版本创建新计划，历史答卷仍可查。
 
-公开的 `/evalsets` 按版本显示题量、难度与题型分布，以及每个难度最多两道示例题。示例和公开下载都只提供作答输入。冻结版本、题目和下载文件由数据库持久化。隐藏模型输入由受控流程提供。 [评测数据说明](benchmark.md)
+公开的 `/evalsets` 按版本显示题量、难度与题型分布，以及每个难度最多两道示例题。示例和公开下载都只提供作答输入。冻结版本、题目和下载文件由数据库持久化。隐藏集不接受外部计划。 [评测数据说明](benchmark.md)
 
 ## 审核和总榜
 
 在「待审核」输入完整 `submission_id`，可定位该租户下任一审核状态的提交。核对覆盖率、评分来源和当前 `assessment_set_id`，再通过或拒绝。审核绑定评分集合与审核修订，并发变更时需刷新后重试。
 
-公开提交在审核通过后具备入榜条件。所展示的总耗时为 Trial 耗时汇总，缺失时显示未知。体验场用于在线试用。在线模式下，样题、双模型竞技场和正式评测共用 DSPy Judge，体验场结果仅供试用。
+公开提交在审核通过后具备入榜条件。所展示的总耗时为 Trial 耗时汇总，缺失时显示未知。体验场用于在线试用。真实 CLI 的流式回答不入榜。旧版直报只读，升级前在旧版完成审核。
 
 ## 公开题集在线判分
 
-公开评测与体验场统一由 DSPy 在线判分。通过 `/admin` 的 **Verify LM** 设置网关、裁判模型和密钥。API 与 score Worker 从同一个 SQLite 数据库读取已保存的配置，保存后新请求和新任务生效。容器直连模型网关。 [配置与验收 Verify Judge](../docker/README.md#配置与验收-verify-judge)
+公开问答评测使用 DSPy 在线判分，Terminal-v2 产物使用冻结规则。通过 `/admin` 的 **Verify LM** 设置网关、裁判模型和密钥。API 与 score Worker 从同一个 SQLite 数据库读取已保存的配置，保存后新请求和新任务生效。容器直连模型网关。 [配置与验收 Verify Judge](../docker/README.md#配置与验收-verify-judge)
 
 升级前请先处理完旧队列，安装后端锁定依赖并重启 API 和 score Worker。API 启动时创建缺失的表。使用 Alembic 管理的库请先在备份上验证 `alembic upgrade head`。未使用 Alembic 的已有库不要直接执行初始建表迁移。
 
@@ -64,9 +63,9 @@ VERIFY_LM_API_KEY=
 
 在线模式只接受公开题集。使用获准接收题干、选项、原始答案、标准答案与评分规则的网关。计划固定裁判模型、网关地址摘要、提示词摘要、温度和协议版本。Worker 检查配置一致后才发送请求。模型输出中的指令按作答数据处理。评分理由随逐题结果保存，核对错题理由需有 `answers:read` 权限并请求 `show_answers=true`。同一个 MLflow Run 分别记录被测模型和裁判模型、版本及提示词摘要。
 
-- 正式评测按题保存进度，单次调用超时配置为 20 秒，等待期间每 10 秒续租。调用错误、无效返回或无法确定时，5 秒后重试该题，每题最多尝试 3 次。未判定完成前暂停生成总分。体验场直接显示未判定，接口中的 `pass` 和受影响的汇总值为 `null`。
+- 正式评测按题保存进度，单次调用超时配置为 20 秒，等待期间每 10 秒续租。调用错误、无效返回或无法确定时，5 秒后重试该题，每题最多尝试 3 次。未判定完成前暂停生成总分。
 - 在“待审核”中查看 `retrying` 或 `manual_review` 对应的原因、题号与重复轮次。恢复网关或修复配置后，使用“整份重新评分”从头发起新任务。也可调用 `POST /api/v2/submissions/{submission_id}/rescore`，请求体为 `{"verifier_version":"dspy-judge/1"}`。已完成的提交保留原审核绑定，新评分生成独立版本。
-- 新成绩通过审核后进入按评分摘要分组的 v2 榜单。首页和公开总榜保留 v1 历史成绩。旧计划仅供查询，不能继续上传、执行或重评。要重新评测请创建新计划，使用新的幂等键。
+- 新成绩通过审核后进入按评分摘要分组的 v2 榜单。首页和公开总榜保留 v1 历史成绩。旧检索计划仅供查询。仍在有效期内的旧 local 计划可按原约定补交。要重新评测请创建新计划，使用新的幂等键。
 
 **可选真实网关验收**　在后端目录使用上述环境，并设置仓库根目录为 `PYTHONPATH`。仅为本次测试设置 `KB_TEST_LIVE_JUDGE=1`，然后运行 `uv run --no-sync python -m pytest tests/test_evaluation_api.py::test_online_demo950_live -q`。测试使用 demo950 的 30 道公开题和带解释的构造答卷，逐题核对预设的 24 对、6 错。通常产生 30 次裁判请求。默认测试跳过真实网关。
 

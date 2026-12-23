@@ -35,62 +35,6 @@ export interface Leaderboard {
   entries: LeaderboardEntry[];
 }
 
-export interface SubDomain {
-  name: string;
-  cn: string;
-  count: number;
-}
-
-export interface Difficulty {
-  level: string;
-  name: string;
-  def: string;
-  count: number;
-}
-
-export interface QuestionType {
-  code: string;
-  name: string;
-  count: number;
-  level: string;
-  desc: string;
-}
-
-export interface SchemaField {
-  field: string;
-  desc: string;
-}
-
-export interface KnowledgeDomain {
-  id: string;
-  name: string;
-  status: string;
-  version: string;
-  questions: number;
-  atoms: number;
-  sha256: string;
-  note: string;
-}
-
-export interface ExampleItem {
-  id: string;
-  level: string;
-  type: string;
-  domain: string;
-  q: string;
-  a: string;
-  evidence: string;
-}
-
-export interface Evalsets {
-  knowledge_domains: KnowledgeDomain[];
-  sub_domains: SubDomain[];
-  difficulty: Difficulty[];
-  types: QuestionType[];
-  schema_fields: SchemaField[];
-  examples: ExampleItem[];
-}
-
 export interface BankItem {
   id: string;
   level: string;

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from
 import { ClipboardCheck, Database, ExternalLink, Inbox, KeyRound, LockKeyhole, LogOut, RotateCw, Search, Settings, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
-  AdminApiError, adminApi, type DirectSubmission, type EvaluationToken, type ReviewSubmission,
+  AdminApiError, adminApi, type EvaluationToken, type ReviewSubmission,
 } from "../api/auth";
 import CursorPager, { usePages } from "../components/CursorPager";
 import AdminDatasets from "../components/AdminDatasets";
@@ -14,12 +14,11 @@ import "./Admin.css";
 const AdminVerifyLM = lazy(() => import("../components/AdminVerifyLM"));
 
 const scopeChoices = [
-  { id: "eval:run", label: "创建和运行评测", normal: true },
+  { id: "eval:run", label: "创建评测计划", normal: true },
   { id: "eval:read", label: "读取评测结果", normal: true },
   { id: "submission:write", label: "提交评测证据", normal: true },
   { id: "dataset:read", label: "读取受限评测集" },
   { id: "trace:read", label: "读取执行追踪" },
-  { id: "certified:run", label: "运行认证评测" },
   { id: "answers:read", label: "查看公开评测错题及标准答案" },
 ];
 
@@ -202,20 +201,12 @@ function TokenManager({ onError }: { onError: (error: unknown) => void }) {
   );
 }
 
-function PendingManager({ local, onError }: { local: boolean; onError: (error: unknown) => void }) {
+function PendingManager({ onError }: { onError: (error: unknown) => void }) {
   const [query, setQuery] = useState("");
   const [submissionId, setSubmissionId] = useState("");
   const load = useCallback((cursor: string) => adminApi.submissions(cursor, submissionId), [submissionId]);
   const pages = usePages(load, onError);
-  const loadDirect = useCallback(async () =>
-    local && !submissionId ? (await adminApi.directPending()).items : [], [local, submissionId, pages.navigation.cursor]);
-  const metrics = useRequest(loadDirect, onError);
-  const direct = metrics.data ?? [];
-  const { data: page, loading, failed: loadFailed } = pages;
-  function refresh() {
-    pages.refresh();
-    metrics.refresh();
-  }
+  const { data: page, loading, failed: loadFailed, refresh } = pages;
   const { busy, act, notice, setNotice } = useAction(onError, refresh);
 
   function search(value: string) {
@@ -224,7 +215,6 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
     setSubmissionId(id);
     pages.navigation.first();
     pages.setData(undefined);
-    metrics.setData(undefined);
     setNotice("");
     onError(null);
     refresh();
@@ -255,14 +245,6 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
     });
   }
 
-  function reviewDirect(item: DirectSubmission, decision: "verify" | "reject") {
-    if (!window.confirm(`确认${decision === "verify" ? "通过" : "驳回"} ${item.model} × ${item.harness}？`)) return;
-    void act(async () => {
-      await adminApi.reviewDirect(item.id, decision);
-      return decisionNotice(decision);
-    });
-  }
-
   return (
     <section className="admin-panel" aria-labelledby="admin-pending-title" aria-busy={loading}>
       <div className="admin-panel-head">
@@ -289,7 +271,7 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
       {notice && <p className="admin-notice" role="status">{notice}</p>}
       {loading && !page && <p className="admin-surface admin-empty" role="status">正在读取提交</p>}
       {loadFailed && <p className="admin-surface admin-empty">提交加载失败，可以刷新后重试。</p>}
-      {!loading && !loadFailed && page && !page.items.length && !direct.length && (
+      {!loading && !loadFailed && page && !page.items.length && (
         <div className="admin-surface admin-empty">
           <Inbox size={23} aria-hidden="true" />
           <strong>{submissionId ? "未找到匹配的提交" : "暂无待审核提交"}</strong>
@@ -353,16 +335,6 @@ function PendingManager({ local, onError }: { local: boolean; onError: (error: u
             )}
           </li>;
         })}
-        {direct.map((item) => (
-          <li key={item.id} className="admin-surface">
-            <div className="admin-card-heading"><h3>{item.model} × {item.harness}</h3><span className="pill s">指标提交</span></div>
-            <p className="admin-muted">{item.evalset_version} · 通过率 {(item.overall * 100).toFixed(1)}% · <code>{item.id}</code></p>
-            <div className="admin-actions">
-              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => reviewDirect(item, "verify")}>通过审核</button>
-              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => reviewDirect(item, "reject")}>驳回</button>
-            </div>
-          </li>
-        ))}
       </ul>
       <CursorPager layout="reviews" navigation={pages.navigation} busy={busy} />
     </section>
@@ -416,7 +388,7 @@ export default function Admin() {
             {error && <p role="alert" className="admin-error">{error}</p>}
             {activeView === "tokens" && <TokenManager onError={onError} />}
             {activeView === "datasets" && <AdminDatasets canSync={local} onError={onError} />}
-            {activeView === "pending" && <PendingManager local={local} onError={onError} />}
+            {activeView === "pending" && <PendingManager onError={onError} />}
             {activeView === "verify-lm" && <Suspense fallback={<p role="status">正在读取配置</p>}>
               <AdminVerifyLM onError={onError} />
             </Suspense>}

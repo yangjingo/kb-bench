@@ -8,8 +8,9 @@ from sqlalchemy.orm import sessionmaker
 from app.auth import set_admin_password
 from app.db import Base, get_db
 from app.evaluation_auth import Principal, authenticate
+from app.evaluation_queue import check_external_cutover, enqueue
 from app.main import app
-from app.models import EvaluationPlan, RegisteredAgentConfig
+from app.models import EvaluationPlan, EvaluationSubmission, RegisteredAgentConfig, Submission
 
 
 @pytest.fixture
@@ -35,36 +36,25 @@ def site(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def test_v1_health_admin_export_and_reject(site, monkeypatch):
-    client, _ = site
-    token = {"X-API-Token": "fixture"}
+def test_v1_history_is_read_only_and_admin_export_still_works(site, monkeypatch):
+    client, sessions = site
+    with sessions.begin() as db:
+        for status in ("pending", "verified", "rejected"):
+            db.add(Submission(id=status, model="fixture", harness="external", overall=0.75,
+                              verified=status == "verified", status=status))
     assert client.get("/api/v1/healthz").json() == {"ok": True}
-    question = {"id": "case", "q": "Q", "ref": "private", "evidence_text": "private"}
-    bulk = "/api/v1/questions/bulk"
-    assert client.post(bulk, json={"questions": [question]}).status_code == 401
-    for mode in ("replace", "merge"):
-        question["q"] = mode
-        assert client.post(bulk, headers=token, json={"mode": mode, "questions": [question]}).json() == {
-            "ok": True, "mode": mode, "imported": 1, "bank_size": 1,
-        }
-    assert client.get("/api/v1/playground/bank").json() == {
-        "count": 1, "items": [{"id": "case", "level": "L1", "type": "fact", "domain": "", "q": "merge"}],
-    }
-    body = {"model": "mock", "harness": "fixture", "results": [{"id": "case", "pass": True}]}
-    submission = client.post("/api/v1/submissions", headers=token, json=body)
-    assert submission.status_code == 201, submission.text
-    key = submission.json()["id"]
-    reject = f"/api/v1/admin/submissions/{key}/reject"
-    assert client.post(reject, headers=token).status_code == 401
+    assert client.get("/api/v1/admin/submissions").status_code == 401
     assert client.get("/api/v1/mlflow/runs").status_code == 401
     assert client.post("/api/auth/login", json={"username": "admin", "password": "fixture-admin-password"}).is_success
     monkeypatch.setattr("app.api.mf.list_runs", lambda limit: [{"sample": limit}])
     assert client.get("/api/v1/mlflow/runs?limit=3").json()["runs"] == [{"sample": 3}]
-    assert client.post(reject).json() == {"ok": True, "id": key, "status": "rejected"}
-    assert not client.get("/api/v1/leaderboard").json()["entries"]
-    history = client.get("/api/v1/admin/submissions?status=rejected").json()
-    assert history["count"] == len(history["items"]) == 1
-    assert history["items"][0]["id"] == key and not history["items"][0]["verified"]
+    for decision in ("verify", "reject"):
+        assert client.post(f"/api/v1/admin/submissions/pending/{decision}").status_code in {404, 405}
+    assert client.delete("/api/v1/submissions/verified").status_code in {404, 405}
+    history = client.get("/api/v1/admin/submissions?status=all").json()["items"]
+    assert {r["id"]: r["status"] for r in history} == {s: s for s in ("pending", "verified", "rejected")}
+    entries = client.get("/api/v1/leaderboard").json()["entries"]
+    assert [(r["id"], r["overall"]) for r in entries] == [("verified", 0.75)]
 
 
 def test_agent_config_read_requires_an_accessible_plan(site, monkeypatch):
@@ -89,3 +79,35 @@ def test_agent_config_read_requires_an_accessible_plan(site, monkeypatch):
     assert get("b", "bob").json() == {"agent_config_id": "config", "agent_config": {"label": "public-fields-only"}}
     assert get("a", "alice", "dataset:read").status_code == 200
     assert get("a", "reviewer", "submission:review", "dataset:read").status_code == 200
+
+
+@pytest.mark.parametrize("kind,status", [("execute_bound", "running"), ("execute_certified", "queued"),
+                                         ("execute_retrieval", "queued")])
+def test_external_cutover_requires_drained_execution_queue(site, kind, status):
+    _, sessions = site
+    with sessions.begin() as db:
+        enqueue(db, "score", "scoring")
+        enqueue(db, "export", "exporting")
+        job = enqueue(db, kind, "old")
+        job.status = status
+        db.flush()
+        with pytest.raises(RuntimeError, match="执行作业"):
+            check_external_cutover(db)
+        job.status = "completed"
+        db.flush()
+        check_external_cutover(db)
+
+
+def test_external_cutover_ignores_v2_projections(site):
+    _, sessions = site
+    with sessions.begin() as db:
+        db.add(Submission(id="row", model="m", harness="h", status="pending"))
+        db.flush()
+        with pytest.raises(RuntimeError, match="v1"):
+            check_external_cutover(db)
+        db.add(EvaluationPlan(id="p", request_digest="a" * 64, snapshot={}))
+        db.flush()
+        db.add(EvaluationSubmission(id="row", plan_id="p", tenant="local", actor="a",
+                                    source="external", trust_level="external"))
+        db.flush()
+        check_external_cutover(db)

@@ -21,7 +21,7 @@ export default function Home() {
             Agent 评测基准<br />
             <span className="grad">Model × Harness</span>
           </h1>
-          <p className="sub">在同一版本的评测集上，比较不同模型与执行框架的通过率、答卷覆盖率和耗时。</p>
+          <p className="sub">在自己的环境中运行 Agent，提交答卷或产物，由平台独立评分。在同一版本的评测集上，比较不同模型与执行框架的通过率、答卷覆盖率和耗时。</p>
           <div className="hero-ctas">
             <Link className="btn btn-primary" to="/leaderboard">查看排行榜</Link>
             <Link className="btn btn-ghost" to="/evalsets">浏览评测集</Link>

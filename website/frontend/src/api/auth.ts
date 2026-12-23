@@ -38,14 +38,6 @@ export interface ReviewSubmission {
   summary: { overall: number; coverage: { submitted: number; expected: number }; complete: boolean } | null;
 }
 
-export interface DirectSubmission {
-  id: string;
-  model: string;
-  harness: string;
-  evalset_version: string;
-  overall: number;
-}
-
 export interface ManagedDataset {
   dataset_id: string;
   track: string;
@@ -137,9 +129,6 @@ export const adminApi = {
     request(`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/review`, "POST", {
       decision, reason, assessment_set_id: item.assessment_set_id, review_revision: item.review_revision,
     }),
-  directPending: () => request<{ items: DirectSubmission[] }>("/api/v1/admin/submissions?status=pending"),
-  reviewDirect: (id: string, decision: "verify" | "reject") =>
-    request(`/api/v1/admin/submissions/${encodeURIComponent(id)}/${decision}`, "POST"),
   datasets: (cursor: string) => request<{ items: ManagedDataset[]; next_cursor: string | null }>(
     `/api/v2/datasets?owned=true&limit=25&cursor=${encodeURIComponent(cursor)}`,
   ),

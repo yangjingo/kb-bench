@@ -31,7 +31,7 @@ ERROR_HINTS = {
     "DATASET_NOT_QUERY_ONLY": "请从提供仅含作答输入的评测服务重新下载。",
     "INVALID_TRIALS": "按 details.issues 的行号修复 results.jsonl，再用 bundle 重新生成证据目录。",
     "INVALID_TRACE": "用 bundle --trace-template 查看格式，在客户端核对 Trace 的 Trial、轮次、attempt 及步骤时间。",
-    "INVALID_PLAN": "用 eval --plan-file FILE 保存外部冻结计划。需要本地或托管执行时，用 eval --execute。",
+    "INVALID_PLAN": "用 eval --plan-file FILE 保存外部冻结计划。",
     "PLAN_MISMATCH": "使用生成该证据束的计划 ID，或用正确的冻结计划重新生成。",
     "PLAN_NOT_FOUND": "核对计划 ID、服务地址和令牌身份。创建计划与提交证据须使用同一身份。",
     "PLAN_EXPIRED": "创建新计划，并按新计划重新准备答卷和证据束。",
@@ -42,16 +42,14 @@ ERROR_HINTS = {
     "UPLOAD_EXPIRED": "确认原提交是否已受理。未受理且计划仍有效时，用新幂等键重新提交。",
     "WAIT_TIMEOUT": "用 submission ID --wait 继续查询，ID 见 error.details。",
     "SCORING_FAILED": "记录 details.submission_id，请管理员核查评分任务。",
-    "MODEL_ID_REQUIRED": "用 init-agent --model 指定本次获批的精确模型 ID。",
-    "MODEL_GATEWAY_MISMATCH": "将 VERIFY_LM_BASE_URL 设置为本次 AgentConfig 中确认的 API 根地址，再运行 doctor。",
-    "MODEL_GATEWAY_REQUIRED": "请在当前环境设置 VERIFY_LM_BASE_URL 和 VERIFY_LM_API_KEY。",
-    "PI_NOT_FOUND": "安装 Pi CLI 并确保当前终端能运行 pi --version。",
-    "PI_VERSION_FAILED": "检查当前终端能否运行 pi --version，再重试。",
-    "WINDOWS_EXECUTION_BLOCKED": "本机策略阻止了运行器子进程启动。请联系终端管理员确认 Pi 或 Node.js 的执行权限。",
+    "EXTERNAL_ONLY": "先用 eval --plan-file FILE 冻结计划，外部作答并打包后用 eval --bundle DIR --execute 提交。",
 }
 
 
 class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message):
         raise CliError(2, "INVALID_ARGUMENT", message)
 

@@ -114,7 +114,10 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     await datasets.getByText("fixture@one").click();
     await expect(page).toHaveURL(/\/leaderboard\?dataset=fixture%40one$/);
     await expect(page.getByTestId("lb-detail")).toContainText("First × Demo");
+    const declaration = page.getByText(/模型和 Harness 由参评者声明/);
+    await expect(declaration).toHaveCount(0);
     await page.getByRole("button", { name: /external/ }).click();
+    await expect(declaration).toBeVisible();
     await expect(page.getByTestId("lb-detail")).toContainText("Second × Demo");
     await page.reload();
     await expect(datasets.getByText("fixture@one")).toHaveAttribute("aria-pressed", "true");
@@ -368,7 +371,13 @@ test.describe("其它页面交互", () => {
     for (const cli of ["claude", "codex", "opencode", "dsh", "pi"]) {
       expect(guideText).toContain(`${cli} --version`);
     }
-    expect(guideText).toContain("只探测本机 Pi");
+    for (const text of [guideText, await main.textContent()]) {
+      expect(text).toContain("adapter: external");
+      expect(text).toContain("--plan-file plan.json");
+      expect(text).toContain("eval --bundle ./bundle --execute");
+      expect(text).toContain("bundle output/reconciliation.json --plan plan.json");
+      expect(text).not.toMatch(/--remote|init-agent|--baseline|--execute --out-dir|本机 Pi 自动|托管运行/);
+    }
     expect(guideText).not.toContain("SERVICE_URL");
     expect(guideText).not.toContain("uv tool install");
     expect(guideText).toContain("bundle --trace-template trace.jsonl");
@@ -389,8 +398,11 @@ test.describe("其它页面交互", () => {
     const missingWheel = await request.get("/downloads/kb_bench-0.0.0-py3-none-any.whl");
     expect(missingWheel.status()).toBe(404);
     const submission = main.locator("#submission-bundle .codeblock").filter({ hasText: "校验和提交" });
+    await main.getByText("提交 Terminal-v2 产物", { exact: true }).click();
+    await expect(main.locator(".codeblock").filter({ hasText: "打包产物" }).locator("pre"))
+      .toContainText(`${portableCli} bundle output/reconciliation.json --plan plan.json --out-dir ./bundle`);
     await main.getByText("附上执行轨迹", { exact: true }).click();
-    await expect(main.locator(".codeblock").filter({ hasText: "Trace 模板与打包" }).locator("pre"))
+    await expect(main.locator(".codeblock").filter({ hasText: "生成 Trace 模板" }).locator("pre"))
       .toContainText(`${portableCli} bundle --trace-template trace.jsonl`);
     await submission.getByRole("button", { name: "复制" }).click();
     await expect(submission.getByRole("button", { name: "已复制" })).toBeVisible();
@@ -483,6 +495,8 @@ test.describe("其它页面交互", () => {
     await page.getByRole("button", { name: "通过审核" }).click();
     await expect(page.getByText("已通过审核", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "评测令牌", exact: true }).click();
+    await expect(page.getByLabel("创建评测计划")).toBeChecked();
+    await expect(page.locator('input[value="certified:run"]')).toHaveCount(0);
     await page.getByLabel("令牌用途").fill("CI runner");
     await page.getByLabel("评测身份").fill("runner");
     await page.getByRole("button", { name: "签发令牌", exact: true }).click();
@@ -707,7 +721,6 @@ test.describe("其它页面交互", () => {
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
     await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
-    await page.route("**/api/v1/admin/submissions?**", (route) => route.fulfill({ json: { items: [] } }));
     const demo = { dataset_id: "demo950@demo950", track: "demo950", version: "demo950", builtin: true,
       visibility: "public", status: "frozen", task_count: 30 };
     await page.route(/\/api\/v2\/datasets\?owned=true&/, (route) =>
@@ -736,7 +749,6 @@ test.describe("其它页面交互", () => {
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
     await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
-    await page.route("**/api/v1/admin/submissions?**", (route) => route.fulfill({ json: { items: [] } }));
     const dataset = { dataset_id: "directory-fixture@v1", track: "directory-fixture", version: "v1",
       visibility: "public", status: "frozen", task_count: 1 };
     let imported = false;

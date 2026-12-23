@@ -84,7 +84,7 @@ export default function Playground() {
             体验场：<span className="grad">Model × Harness</span> 流式实测
           </h1>
           <p className="sub">
-            使用管理后台配置的裁判模型，选择 Harness，输入问题或从题库选题，查看工具调用与回答。
+            使用管理后台配置的裁判模型，选择 Harness，输入问题或从题库选题，查看工具调用与回答。体验结果不计入正式成绩。
           </p>
         </div>
       </header>

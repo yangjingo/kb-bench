@@ -4,19 +4,19 @@
 
 ## 1. 快速启动
 
-本地已有 `kb-bench:v0.2.3` 时可以直接启动。若镜像以 tar 包交付，先用 `docker load -i <镜像文件>` 导入。
+本分支使用 `kb-bench:astra-external`，镜像与挂载的 `start.sh` 须来自同一版本。首次构建使用仓库原始脚本，配置密码后请勿将服务器上的脚本打包。
 
-当前部署使用增量镜像 `kb-bench:v0.2.3-rc1`（基于 v0.2.3 更新源码与前端，见第 3 节）。指定镜像启动：
-
-```bash
-KB_IMAGE=kb-bench:v0.2.3-rc1 docker compose up -d --wait
-```
+升级前停止旧入口收件，清点未完成上传，在旧版完成或取消执行作业、处理 v1 待审直报，然后停写并按第 5 节备份。新容器启动时检查这两类遗留任务，发现未结记录即退出。请恢复旧镜像和对应脚本继续处理，勿直接删除数据库记录。v2 待审、评分与导出不阻塞切换。
 
 ```bash
+docker build -f Dockerfile -t kb-bench:astra-external ..
 docker compose up -d --wait
 docker compose ps
+docker compose exec -T kb-bench bash /app/start.sh --status
 docker compose logs -f kb-bench
 ```
+
+正常进程为 `api`、`score`、`export`、`mlflow` 和 `mlflow_proxy`。镜像内的 Harness CLI 供体验场使用。
 
 | 服务 | 默认地址 | 说明 |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ KB_MLFLOW_PUBLIC_ORIGIN="${KB_MLFLOW_PUBLIC_ORIGIN:-http://192.0.2.10:8501}"
 直连构建。
 
 ```bash
-docker build -f Dockerfile -t kb-bench:v0.2.3 ..
+docker build -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 Linux 或 WSL 中，若代理监听 Docker 主机的回环地址，使用主机网络。
@@ -80,7 +80,7 @@ PROXY=http://127.0.0.1:7897
 docker build --network=host \
   --build-arg HTTP_PROXY="$PROXY" --build-arg HTTPS_PROXY="$PROXY" \
   --build-arg http_proxy="$PROXY" --build-arg https_proxy="$PROXY" \
-  -f Dockerfile -t kb-bench:v0.2.3 ..
+  -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 Windows Docker Desktop 使用 `host.docker.internal` 访问宿主机代理。
@@ -90,7 +90,7 @@ $proxy = "http://host.docker.internal:7897"
 docker build `
   --build-arg HTTP_PROXY="$proxy" --build-arg HTTPS_PROXY="$proxy" `
   --build-arg http_proxy="$proxy" --build-arg https_proxy="$proxy" `
-  -f Dockerfile -t kb-bench:v0.2.3 ..
+  -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 内部 npm 仓库可通过 `--build-arg NPM_REGISTRY=<仓库地址>` 指定。构建同一标签的新镜像后，执行 `docker compose up -d --force-recreate --wait` 应用更新。镜像标签须与 `docker compose config --images` 的输出一致。

@@ -76,6 +76,8 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
         plan = plan.get("data") if plan["ok"] is True else None
     if not isinstance(plan, dict):
         raise CliError(2, "INVALID_PLAN", "计划文件必须是成功创建的冻结计划")
+    if plan.get("execution_mode", "external") != "external":
+        raise CliError(2, "EXTERNAL_ONLY", "只接受外部作答计划")
     plan_id, digest, config = plan.get("plan_id"), plan.get("dataset_digest"), plan.get("agent_config")
     if (not isinstance(plan_id, str) or not plan_id or not isinstance(digest, str)
             or not SHA256.fullmatch(digest) or not isinstance(config, dict)):
@@ -195,7 +197,7 @@ def validate_bundle(path, plan_id=None):
             raise CliError(5, "FILE_DIGEST_MISMATCH", f"证据文件大小或摘要不符：{name}")
     config = read_object(root / "config.json")
     if config.get("plan_id", plan_id) != plan_id:
-        raise CliError(5, "PLAN_MISMATCH", "config.json 的 plan_id 与 --plan 不一致")
+        raise CliError(5, "PLAN_MISMATCH", "config.json 的 plan_id 与 manifest 不一致")
     rows, content_digest = _read_trials(root / "results.jsonl")
     if manifest.get("content_digest", content_digest) != content_digest:
         raise CliError(5, "CONTENT_DIGEST_MISMATCH", "答卷内容摘要与 manifest 不符")
@@ -254,10 +256,10 @@ def _trial_issue(row, trials):
     return None
 
 
-def upload_bundle(api, path, plan_id, *, validation_only, key=None):
-    root, manifest, summary = validate_bundle(path, plan_id)
+def upload_bundle(api, path, *, key=None):
+    root, manifest, summary = validate_bundle(path)
     identity = {name: summary[name] for name in ("plan_id", "manifest_digest")}
-    if not validation_only and key is None:
+    if key is None:
         key = "bundle-" + hashlib.sha256(json_bytes(identity)).hexdigest()
     with TemporaryDirectory() as directory:
         archive = Path(directory) / "bundle.zip"
@@ -285,10 +287,8 @@ def upload_bundle(api, path, plan_id, *, validation_only, key=None):
         verified = api.post("/submissions/validate", reference, key=f"{key}:validate" if key else None)
         if verified.get("valid") is not True:
             raise CliError(2, "BUNDLE_REJECTED", "服务端未确认该证据束有效", details=verified)
-        if validation_only:
-            return verified
         submitted = api.post("/submissions", reference, key=key)
-        return {**identity, "dataset_digest": summary["dataset_digest"], **submitted}
+        return {**summary, **submitted}
 
 
 def _archive_file(bundle, root, entry):

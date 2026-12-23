@@ -8,7 +8,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from src.kb_core.identity import digest
 
-from .models import EvaluationJob, EvaluationJobTiming
+from .models import EvaluationJob, EvaluationJobTiming, EvaluationSubmission, Submission
 
 
 LEASE_SECONDS = 30
@@ -18,6 +18,20 @@ CERTIFIED_JOBS = ("execute_certified", "certified_retrieval")
 SCORING_JOBS = ("score_artifact", "score", "score_retrieval")
 EXPORT_JOBS = ("export", "feedback")
 PUBLICATION_JOBS = ("score_export", "client_trace", "run_event")
+
+
+def check_external_cutover(db):
+    """Refuse to strand work whose handler is absent from the new container."""
+    if db.scalar(select(EvaluationJob.id).where(
+        EvaluationJob.kind.in_(EXECUTION_JOBS + CERTIFIED_JOBS),
+        EvaluationJob.status.in_(("queued", "running")),
+    ).limit(1)) is not None:
+        raise RuntimeError("请先在旧版本完成或取消未结束的执行作业，再切换到 External。")
+    if db.scalar(select(Submission.id).where(
+        Submission.status == "pending",
+        ~select(EvaluationSubmission.id).where(EvaluationSubmission.id == Submission.id).exists(),
+    ).limit(1)) is not None:
+        raise RuntimeError("请先在旧版本处理 v1 待审直报，再切换到 External。")
 
 
 def active_scoring(submission_id):

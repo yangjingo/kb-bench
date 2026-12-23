@@ -6,26 +6,15 @@ KB-Bench 分别提供体验场和可提交评测。体验场的 Harness 注册�
 
 后端调用 `src/harness/registry.py` 解析命令，按环境变量 `KB_HARNESS_<KEY>_CMD`、系统 PATH、前端 npm 安装目录的顺序寻找可执行文件。当前接口支持 Pi、OpenCode、Claude Code、DSH 等配置，具体可用性以探测结果为准。
 
-`provider_config.py` 负责为支持的运行器生成网关接入配置，`cli_runner.py` 负责子进程执行和超时，`cli_parsers.py` 将原始输出转成 ChatEvent。设置服务端配置后重启 API。体验场可以从站点探测面板查看网关与 Harness 状态，接口为 `GET /api/v1/playground/probe`。使用 API 直连时会标记实际执行方式。
+`provider_config.py` 负责为支持的运行器生成网关接入配置，`cli_runner.py` 负责子进程执行和超时，`cli_parsers.py` 将原始输出转成 ChatEvent。设置服务端配置后重启 API。体验场可以从站点探测面板查看网关与 Harness 状态，接口为 `GET /api/v1/playground/probe`。只列出已安装的 CLI。
 
 新增体验场 Harness 时补充命令模板、事件解析和凭据配置，再检查探测结果和流式输出。
 
 ## 可提交评测
 
-| 适配器 | 配置与执行 |
-|---|---|
-| `pi-local` | 通过 `init-agent` 写入精确模型 ID、网关摘要及 Pi 版本。评测从已确认的环境读取网关及凭据，使用独立 Pi 配置运行。 |
-| `subprocess` | 受控 Worker 按注册表约束版本、命令、制品摘要、运行环境和允许的凭据变量。 |
-| `sandbox` | 管理员登记隔离根文件系统及固定模型，认证 Worker 在受控环境内执行。 |
-| 外部答卷 | 记录实际 Harness 名称与版本，按冻结计划生成证据。服务端独立核验答案。 |
+正式评测只接收外部答卷或产物。Pi、Claude Code、IDE 或自定义程序都由参评者自行运行，无需向 KB-Bench 注册运行器。用实际模型和 Harness 版本填写 AgentConfig，依照[预览与冻结](cli.md#预览与冻结)取得计划。
 
-本地和托管运行通过 `src/harness/evaluation.py` 打开 Harness 会话。Pi 版本探测和适配器位于 `src/harness/pi.py`。评测只传递数据集提供的题目和选项，不附加作答指令，也不强制禁用 Pi 工具。创建计划前明确确认模型、供应商、运行方式和 Harness 版本。使用本机 Pi 时，对照 `doctor` 的 `harness.version`，预览发现配置变化时重新确认。外部 Harness 按 [CLI 指引](cli.md#提交已有答卷) 组织证据。
-
-Pi 和注册运行器共用 `runner_io.py` 管理进程、超时、心跳和输出上限，各自解析原生输出并通过统一会话接口返回结果。Pi 使用临时工作目录和临时配置目录；模型或工具的默认上下文取决于该运行环境。
-
-受控 `subprocess` 从 stdin 读取一个任务请求，执行后在 stdout 返回 JSON。答卷使用 `output.answer`，可选 `output.citations`、`metrics`、`spans` 和 `trace_steps`。缺失的观测保持未知。执行选项、时间和资源限额由冻结计划提供。
-
-Worker 只传递任务输入与执行参数。需要核对引用时，数据集提供可用的来源 ID，答卷通过 `output.citations` 提交 ID，评分端按题目参考值核对。
+每个 Trial 按计划中的题号和轮次记录结果。答卷使用 `output.answer` 和可选的 `output.citations`。客户端可附带 Trace、耗时与费用，未观测的值保留未知。服务端独立评分，审核只确认发布的评分版本。Terminal-v2 按[产物指引](cli.md#提交-terminal-v2-产物)提交。
 
 升级时请从配置中移除 `harness.knowledge`。平台已停用托管知识库检索，非空配置会返回 `RETRIEVAL_REMOVED`。旧版绑定知识快照的题集、计划和成绩可查询。要继续评测，请将所需材料随题集提供，发布新版本并重新创建计划。
 

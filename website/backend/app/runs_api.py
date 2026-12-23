@@ -1,33 +1,29 @@
-"""Managed evaluation lifecycle, private reports, and paired comparisons."""
+"""Historical evaluation lifecycle, private reports, and paired comparisons."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import insert, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, update
 
-from src.harness.certified_runner import certified_binding
-from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.tracing import redact_spans
 
 from .dataset_service import audit, page
 from .db import get_db
-from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
+from .evaluation_admission import QUEUE_LIMIT_RESPONSE
 from .evaluation_service import (
-    _identifier, _owned_plan, attempt_observations, comparison_differences, expected_trials, latest_assessment,
+    _identifier, _owned_plan, attempt_observations, comparison_differences, latest_assessment,
     run_submission, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, owns, require
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, enqueue, record_job_finished, submission_scoring_status,
+    CERTIFIED_JOBS, EXECUTION_JOBS, record_job_finished, submission_scoring_status,
 )
 from .models import (
     Assessment, AssessmentSet, Evaluation, EvaluationJob, EvaluationPlan, EvaluationTrial,
@@ -242,48 +238,16 @@ def read_run(db, evaluation_id, principal, *, scope="eval:read", write=False):
 def create_evaluation(body: RunRequest, request: Request, response: Response, db=Depends(get_db),
                       principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "eval:run")
-    limits = lock_admission(db)
+    # Old clients can retry an acknowledged request without creating another job.
     key = f"{principal.identity}:{idempotency_key}" if idempotency_key else None
-    evaluation_id = _identifier("eval", key)
-    run = db.get(Evaluation, evaluation_id)
+    run = db.get(Evaluation, _identifier("eval", key)) if key else None
     if run and run.plan_id != body.plan_id:
         fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定其他评测计划")
     snapshot = _owned_plan(db, body.plan_id, principal, active=run is None, write=True)
-    if snapshot.get("execution_mode") != "managed":
-        fail(409, "MANAGED_PLAN_REQUIRED", "需要受控执行计划")
-    hidden = snapshot["visibility"] == "hidden"
-    if hidden:
+    if snapshot["visibility"] == "hidden":
         require(principal, "certified:run")
-        if run is None and os.environ.get("KB_DEPLOYMENT_MODE") == "single":
-            fail(503, "CERTIFIED_ISOLATION_REQUIRED", "默认单容器不接受认证作业")
     if run is None:
-        if hidden:
-            try:
-                _, binding = certified_binding(snapshot["agent_config"], principal.tenant)
-            except BenchmarkError as error:
-                fail(503, error.code, str(error))
-            if binding != snapshot.get("certified_binding"):
-                fail(409, "CERTIFIED_RUNTIME_CHANGED", "当前认证运行环境与冻结计划不符")
-        require_queue_capacity(db, principal.tenant, limits)
-        run = Evaluation(id=evaluation_id, plan_id=body.plan_id, tenant=principal.tenant, actor=principal.actor)
-        try:
-            db.add(run)
-            db.flush()
-            trials = [{"id": _identifier("trial", digest([evaluation_id, task_id, repeat])),
-                       "evaluation_id": evaluation_id, "task_id": task_id, "repeat_index": repeat}
-                      for task_id, repeat in expected_trials(snapshot)]
-            if trials:
-                db.execute(insert(EvaluationTrial), trials)
-            enqueue(db, CERTIFIED_JOBS[0] if hidden else EXECUTION_JOBS[0], evaluation_id)
-            audit(db, principal, evaluation_id, "evaluation.created", plan_id=body.plan_id)
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-            run = db.get(Evaluation, evaluation_id)
-            if run is None:
-                raise
-            if run.plan_id != body.plan_id:
-                fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定其他评测计划")
+        fail(410, "MANAGED_EXECUTION_RETIRED", "受控执行已停止，请提交外部评测结果至 /api/v2/submissions")
     response.headers["Location"] = str(request.url_for("get_evaluation", evaluation_id=run.id))
     return run_view(run, snapshot)
 

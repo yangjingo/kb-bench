@@ -88,6 +88,9 @@ export default function DatasetLeaderboard({ dataset, selector }: { dataset: str
       </div>
       {(!data || failed) && <PublicDataStatus label="榜单" failed={failed} retry={refresh} />}
       {data?.items.length === 0 && <p className="lb-empty" role="status">该版本暂无公开成绩。</p>}
+      {selected?.environment_protocol === "external" && (
+        <p className="sub">外部提交的模型和 Harness 由参评者声明，平台核验答卷或产物。</p>
+      )}
       {selected && <Entries key={selected.board_id} board={selected.board_id} />}
     </BoardLayout>
   );

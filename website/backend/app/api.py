@@ -1,32 +1,20 @@
-"""全部 API 路由：GET 与现有静态 JSON 契约同构；写接口用静态 Token 鉴权。
-
-性能：GET 走进程内响应缓存（写操作即失效）+ ETag/304 条件请求，轮询近乎零成本。
-"""
+"""历史榜与题库只读 API，真实 Playground 及管理员 MLflow 查询。"""
 
 import hashlib
 import json
-import random
-import secrets
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from src.kb_core.llm_judge import JudgeConfig, JudgeUnavailable, judge
-
 from . import models, schemas
-from .auth import require_admin, require_local_admin, secret_digest
+from .auth import require_admin, require_local_admin
 from .db import get_db
-from .evaluation_auth import legacy_token
 from .services import harness_client as hc
-from .services import llm
 from .services import mlflow_service as mf
-from .submission_quota import consume_submission_slot
-from .verify_lm import active_config, online_config
+from .verify_lm import active_config
 
 router = APIRouter(prefix="/api/v1")
 
@@ -56,16 +44,6 @@ def _serve_cached(request: Request, key: str, build, *, cache=True) -> Response:
 def _content(db: Session, key: str) -> dict | list | None:
     row = db.get(models.Content, key)
     return row.data if row else None
-
-
-def require_token(request: Request, x_api_token: str = Header(default="")) -> str:
-    expected = legacy_token(request)
-    if not expected or not secrets.compare_digest(x_api_token.encode(), expected.encode()):
-        raise HTTPException(status_code=401, detail="invalid or missing X-Api-Token")
-    return secret_digest(x_api_token)
-
-
-# ---------- 读接口（与旧静态 JSON 同构） ----------
 
 
 def _public_entry(row):
@@ -117,109 +95,12 @@ def _question_fields(q):
     return {field: q[field] for field in ("id", "level", "type", "domain", "q")}
 
 
-def _question_view(q):
-    return {**_question_fields(q), "ref": q["ref"], "evidence": q["evidence_text"]}
-
-
 def _question(db, question_id):
     bank = _content(db, "question_bank") or []
     q = next((item for item in bank if item["id"] == question_id), None)
     if not q:
         raise HTTPException(status_code=404, detail="question not found in bank")
     return q
-
-
-def _required_bank(db):
-    bank = _content(db, "question_bank") or []
-    if not bank:
-        raise HTTPException(status_code=503, detail="题库未导入，请运行 seed.py")
-    return bank
-
-
-def _judge_answer(config, question, text):
-    task = {"question": question["q"], "options": question.get("options", []),
-            "format": question.get("format")}
-    golden = {"answer": question.get("answer_labels") or question["ref"]}
-    rules = {"kind": "set_match" if task["format"] == "multi" else "exact_match"}
-    try:
-        result = judge(config, task, text, golden, rules)
-    except JudgeUnavailable as error:
-        return None, str(error)
-    return result["pass"], result["judge_version"]
-
-
-def _batch_answers(questions, models, gateway):
-    with ThreadPoolExecutor(max_workers=15) as pool:
-        calls = {(q["id"], key): pool.submit(llm.answer, key, "PI", q["q"], q["evidence_text"], gateway=gateway)
-                 for q in questions for key in models}
-        return {key: call.result() for key, call in calls.items()}
-
-
-@router.post("/playground/sample")
-def playground_sample(body: schemas.SampleIn, db: Session = Depends(get_db)):
-    """从题库真实随机抽 n 题 → 双真实模型并行作答 → 按站点配置判定。"""
-    bank = _required_bank(db)
-    picked = random.sample(bank, min(body.n, len(bank)))
-    gateway = online_config(db)
-    judge_config = gateway or JudgeConfig.from_env()
-    labels = {key: model["label"] for key, model in llm.MODELS.items()}
-    results = _batch_answers(picked, labels, gateway)
-    items = []
-    for q in picked:
-        answers = {}
-        for key in labels:
-            result = results[q["id"], key]
-            latency = result["latency_s"]
-            if result.get("error"):
-                answers[key] = {"text": f"调用失败：{result['error']}", "pass": False, "judge": "error",
-                                "latency_s": latency, "error": True}
-            else:
-                passed, how = _judge_answer(judge_config, q, result["text"])
-                answers[key] = {"text": result["text"], "pass": passed, "judge": how,
-                                "latency_s": latency, "usage": result.get("usage") or {}}
-        items.append({**_question_view(q), "answers": answers})
-
-    stats = {}
-    for key in labels:
-        valid = [item["answers"][key] for item in items if not item["answers"][key].get("error")]
-        passes = [answer["pass"] for answer in valid]
-        stats[key] = {
-            "pass": None if None in passes else f"{sum(map(bool, passes))}/{len(items)}",
-            "tokens": sum(answer["usage"].get("total_tokens", 0) for answer in valid),
-            "avg_latency_s": round(sum(answer["latency_s"] for answer in valid) / len(items), 2),
-        }
-    return {"count": len(items), "summary": {key: stat["pass"] for key, stat in stats.items()},
-            "stats": stats, "model_labels": labels, "items": items}
-
-
-@router.post("/playground/answer")
-def playground_answer(body: schemas.AnswerIn, db: Session = Depends(get_db)):
-    """Model × Harness 组合作答：真实模型 + Harness 风格预设（待真实框架接入后替换）。"""
-    q = _question(db, body.question_id)
-    if body.harness not in llm.HARNESS_PRESETS:
-        raise HTTPException(status_code=422, detail=f"harness must be one of {list(llm.HARNESS_PRESETS)}")
-    if body.model not in llm.MODELS:
-        raise HTTPException(status_code=422, detail=f"model must be one of {list(llm.MODELS)}")
-    if not llm.MODELS[body.model].get("enabled"):
-        raise HTTPException(status_code=422, detail=f"模型未接入/未上架：{body.model}")
-    gateway = online_config(db)
-    r = llm.answer(body.model, body.harness, q["q"], q["evidence_text"], gateway=gateway)
-    if r.get("error"):
-        passed, how = False, "error"
-    else:
-        passed, how = _judge_answer(gateway or JudgeConfig.from_env(), q, r["text"])
-    return {
-        "question": _question_view(q),
-        "model": body.model,
-        "model_label": llm.MODELS[body.model]["label"],
-        "harness": body.harness,
-        "text": r["text"],
-        "latency_s": r["latency_s"],
-        "usage": r.get("usage"),
-        "error": r.get("error"),
-        "pass": passed,
-        "judge": how,
-    }
 
 
 @router.post("/playground/chat")
@@ -255,30 +136,6 @@ def playground_probe(force: int = 0, db: Session = Depends(get_db)):
     return hc.probe_all(force=bool(force), gateway=active_config(db))
 
 
-@router.post("/playground/arena")
-def playground_arena(db: Session = Depends(get_db)):
-    """竞技场盲测：题库随机 1 题，双真实模型匿名作答（A/B 随机槽位），投票后由前端揭晓。"""
-    q = random.choice(_required_bank(db))
-    gateway = online_config(db)
-    judge_config = gateway or JudgeConfig.from_env()
-    pair = llm.enabled_models()[:2]
-    answers = _batch_answers([q], pair, gateway)
-    a_mk, b_mk = pair if random.random() < 0.5 else reversed(pair)
-
-    def pack(model_key: str) -> dict:
-        r = answers[q["id"], model_key]
-        if r.get("error"):
-            return {"combo": model_key, "text": f"调用失败：{r['error']}", "latency_s": r["latency_s"], "pass": False, "judge": "error", "usage": None, "error": True}
-        passed, how = _judge_answer(judge_config, q, r["text"])
-        return {"combo": model_key, "text": r["text"], "latency_s": r["latency_s"], "pass": passed, "judge": how, "usage": r.get("usage")}
-
-    return {
-        "question": {"id": q["id"], "level": q["level"], "type": q["type"], "q": q["q"], "ref": q["ref"]},
-        "a": pack(a_mk),
-        "b": pack(b_mk),
-    }
-
-
 @router.get("/faq")
 async def faq(request: Request, db: Session = Depends(get_db)):
     def build() -> dict:
@@ -309,63 +166,6 @@ def healthz():
     return {"ok": True}
 
 
-# ---------- 写接口 ----------
-
-
-@router.get("/playground/votes")
-def vote_tally(question_id: str, combo_a: str, combo_b: str, db: Session = Depends(get_db)):
-    rows = (
-        db.query(models.Vote)
-        .filter(
-            models.Vote.question_id == question_id,
-            models.Vote.combo_a.in_([combo_a, combo_b]),
-            models.Vote.combo_b.in_([combo_a, combo_b]),
-        )
-        .all()
-    )
-    tally = {"a": 0, "b": 0, "tie": 0, "bad": 0}
-    for v in rows:
-        # 归一：vote 存的是「投给 combo_a 槽位」，槽位顺序按提交时的 A/B；
-        # 查询时 A/B 可能对调，故按 vote 记录的 slot 语义对齐
-        slot = v.vote
-        if v.combo_a != combo_a and slot in ("a", "b"):
-            slot = "b" if slot == "a" else "a"
-        tally[slot] += 1
-    return tally
-
-
-@router.post("/playground/votes")
-def vote(body: schemas.VoteIn, db: Session = Depends(get_db)):
-    if body.vote not in ("a", "b", "tie", "bad"):
-        raise HTTPException(status_code=422, detail="vote must be a|b|tie|bad")
-    db.add(models.Vote(question_id=body.question_id, combo_a=body.combo_a, combo_b=body.combo_b, vote=body.vote))
-    db.commit()
-    _invalidate()
-    return {"ok": True}
-
-
-@router.post("/submissions", status_code=201)
-def submit(
-    body: schemas.SubmissionIn,
-    db: Session = Depends(get_db),
-    token_digest: str = Depends(require_token),
-):
-    from .services.aggregation import aggregate_results
-
-    if body.verified:
-        raise HTTPException(status_code=403, detail="请使用管理员审核流程")
-    agg = aggregate_results(body, verified=False)
-    sub_id = f"direct_{uuid4().hex}"
-    consume_submission_slot(db, token_digest)
-
-    db.add(models.Submission(id=sub_id, **agg["fields"]))
-    db.commit()
-    _invalidate()
-    return {"id": sub_id, "mlflow_run_id": None,
-            **agg["summary"], "status": "created",
-            "submission_status": agg["fields"]["status"], "verified": agg["fields"]["verified"]}
-
-
 @router.get("/mlflow/info", dependencies=[Depends(require_admin)])
 def mlflow_info():
     """MLflow 入口信息：UI 地址 / 跟踪库 / 实验（前端 MLflow 入口使用）。"""
@@ -382,36 +182,13 @@ def mlflow_runs(limit: int = 20):
         raise HTTPException(status_code=503, detail=f"MLflow 不可用: {exc}") from exc
 
 
-@router.post("/questions/bulk")
-def upload_questions(
-    body: schemas.QuestionsBulkIn,
-    db: Session = Depends(get_db),
-    _token: str = Depends(require_token),
-):
-    """数据集 CLI 上传原始题目 → 体验场题库（Content.question_bank，按 id 合并）。"""
-    row = db.get(models.Content, "question_bank")
-    bank = row.data if row and row.data and body.mode != "replace" else []
-    by_id = {q.get("id"): q for q in bank if isinstance(q, dict)}
-    by_id.update((q.id, q.model_dump()) for q in body.questions)
-    bank = list(by_id.values())
-    if row:
-        row.data = bank
-    else:
-        db.add(models.Content(key="question_bank", data=bank))
-    db.commit()
-    return {"ok": True, "bank_size": len(bank), "imported": len(body.questions), "mode": body.mode}
-
-
-# ---------- 管理员核实：pending 提交 → 真实榜单 ----------
-
-
 @router.get("/admin/submissions")
 def admin_list_submissions(
     status: str = "pending",
     db: Session = Depends(get_db),
     _admin: models.AdminAccount = Depends(require_local_admin),
 ):
-    """管理员：按状态列出提交（pending=待核实 / verified=已放行 / rejected=已拒绝 / all）。"""
+    """管理员只读查询历史直报（pending=待核实 / verified=已放行 / rejected=已拒绝 / all）。"""
     q = db.query(models.Submission).filter(
         ~db.query(models.EvaluationSubmission).filter(models.EvaluationSubmission.id == models.Submission.id).exists()
     ).order_by(models.Submission.overall.desc())
@@ -421,47 +198,3 @@ def admin_list_submissions(
               "refuse_rate", "avg_steps", "date", "note", "config", "verified", "status")
     items = [{field: getattr(entry, field) for field in fields} for entry in q]
     return {"status": status, "count": len(items), "items": items}
-
-
-def _review_direct(db, admin, submission_id, status):
-    row = db.get(models.Submission, submission_id)
-    if not row or db.get(models.EvaluationSubmission, submission_id):
-        raise HTTPException(status_code=404, detail="submission not found")
-    row.verified = status == "verified"
-    row.status = status
-    db.add(models.EvaluationAuditEvent(resource_id=row.id, tenant=admin.tenant, actor=f"admin:{admin.username}",
-                                       action=f"submission.legacy_{status}"))
-    db.commit()
-    _invalidate()
-    return {"ok": True, "id": row.id, "status": row.status}
-
-
-@router.post("/admin/submissions/{submission_id}/verify")
-def admin_verify_submission(
-    submission_id: str,
-    db: Session = Depends(get_db),
-    _admin: models.AdminAccount = Depends(require_local_admin),
-):
-    """管理员核实通过 → 进入真实榜单。"""
-    return _review_direct(db, _admin, submission_id, "verified")
-
-
-@router.post("/admin/submissions/{submission_id}/reject")
-def admin_reject_submission(
-    submission_id: str,
-    db: Session = Depends(get_db),
-    _admin: models.AdminAccount = Depends(require_local_admin),
-):
-    """管理员拒绝（保留记录可追溯，不进榜单）。"""
-    return _review_direct(db, _admin, submission_id, "rejected")
-
-
-@router.delete("/submissions/{submission_id}")
-def delete_submission(
-    submission_id: str,
-    db: Session = Depends(get_db),
-    _admin: models.AdminAccount = Depends(require_local_admin),
-):
-    """从榜单下架直报成绩并保留审核历史。"""
-    _review_direct(db, _admin, submission_id, "rejected")
-    return {"ok": True, "id": submission_id}

@@ -25,10 +25,12 @@ from app.evidence_store import EvidenceUnavailable, object_path
 from app.export_openapi import check_operation_ids, contract
 from app.evaluation_queue import PUBLICATION_JOBS, claim, enqueue, fenced
 from app.evaluation_auth import Principal
+from app.evaluation_service import _identifier, expected_trials
 from app.evaluation_worker import run_once
 from app.main import app
 from app.models import (
-    AssessmentSet, DatasetTask, DatasetVersion, EvidenceUpload, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial,
+    AssessmentSet, DatasetTask, DatasetVersion, EvidenceUpload, Evaluation, EvaluationJob, EvaluationPlan,
+    EvaluationSubmission, EvaluationTrial,
     RegisteredAgentConfig, TraceRef, VerifyLMSettings,
 )
 from src.bench_cli.artifacts import manifest_digest, prepare_bundle
@@ -74,7 +76,7 @@ def test_pi_bundle_keeps_legacy_board_separate_without_trusting_client_score(tmp
         "harness": {"name": "Pi", "revision": "0.73.0", "adapter": "pi-local"},
     }
     planned = client.post("/api/v2/evaluations/plan", headers=token, json={
-        "dataset": "demo950@demo950", "profile": "full", "execution_mode": "local", "agent_config": config,
+        "dataset": "demo950@demo950", "profile": "full", "execution_mode": "external", "agent_config": config,
     })
     assert planned.status_code == 201, planned.text
     plan = planned.json()
@@ -199,12 +201,46 @@ def _pi_config():
     }
 
 
-def _plan(client, auth, dataset, mode, selector="full", **options):
+def _plan(client, auth, dataset, selector="full", **options):
     response = client.post("/api/v2/evaluations/plan", headers=auth, json={
-        "dataset": dataset, "profile": selector, "execution_mode": mode, "agent_config": _pi_config(), **options,
+        "dataset": dataset, "profile": selector, "execution_mode": "external", "agent_config": _pi_config(), **options,
     })
     assert response.status_code == (200 if options.get("dry_run") else 201), response.text
     return response.json()
+
+
+def _legacy_plan(sessions, client, auth, dataset, selector="full", *, baseline=None, **options):
+    """Reconstruct pre-cutover managed state for worker drain and historical report tests."""
+    plan = _plan(client, auth, dataset, selector, **options)
+    with sessions.begin() as db:
+        row = db.get(EvaluationPlan, plan["plan_id"])
+        snapshot = {**row.snapshot, "execution_mode": "managed", "environment_protocol": "pi-process/raw-task/1",
+                    "budget": {**row.snapshot["budget"], "attempt_limit": 2}}
+        snapshot.pop("tasks")
+        if selector == "regression":
+            profile = db.get(DatasetVersion, dataset).profile_config
+            snapshot["regression_max_drop_bps"] = profile.get("regression_max_drop_bps", 0)
+        if baseline:
+            snapshot["regression_baseline"] = baseline
+        if snapshot["agent_config"]["harness"]["adapter"] == "subprocess":
+            from src.harness.subprocess_runner import binding_for
+            _, binding = binding_for(snapshot["agent_config"])
+            snapshot.update(runner_binding=binding, environment_protocol=binding["environment"])
+        row.snapshot = snapshot
+    return snapshot
+
+
+def _legacy_run(sessions, plan, key=None):
+    owner = Principal(plan["tenant"], plan["actor"], frozenset())
+    run_id = _identifier("eval", f"{owner.identity}:{key}" if key else None)
+    with sessions.begin() as db:
+        db.add(Evaluation(id=run_id, plan_id=plan["plan_id"], tenant=owner.tenant, actor=owner.actor))
+        db.flush()
+        for task, repeat in expected_trials(plan):
+            db.add(EvaluationTrial(id=_identifier("trial", digest([run_id, task, repeat])),
+                                   evaluation_id=run_id, task_id=task, repeat_index=repeat))
+        enqueue(db, "execute_bound", run_id)
+    return run_id
 
 
 def _upload(client, auth, plan, rows, *, traces=(), artifact=None):
@@ -290,7 +326,7 @@ def test_terminal_asset_upload_scores_without_online_judge_and_ranks_after_revie
 
     monkeypatch.setattr("app.evaluation_api.active_config", offline)
     monkeypatch.setattr("app.evaluation_worker.active_config", offline)
-    plan = _plan(client, auth, dataset, "external")
+    plan = _plan(client, auth, dataset)
     assert "judge" not in plan and "golden" not in repr(plan)
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(plan), encoding="utf-8")
@@ -340,7 +376,7 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatc
     public = _publish(client, auth, "knowledge-test", [_task(1), _task(2)])
     profiles = client.get(public).json()["profiles"]
     assert {entry["profile"] for entry in profiles} == {"smoke", "capability", "full"}
-    assert all("external" in entry["modes"] for entry in profiles)
+    assert all(entry["modes"] == ["external"] for entry in profiles)
     manifest = client.get(public + "/manifest").json()
     frozen = client.get(manifest["download_urls"]["evalset.jsonl"]).content
     assert manifest_digest(manifest["manifest"]) == manifest["manifest_digest"]
@@ -369,14 +405,14 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatc
     assert client.post(overlap + "/tasks/bulk", headers=auth, json={"tasks": [_task(1)]}).status_code == 200
     rejected = client.post(overlap + "/publish", headers=auth)
     assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "DATASET_OVERLAP"
-    certified = {"dataset": "private-test@fixture", "profile": "certified", "execution_mode": "managed",
+    certified = {"dataset": "private-test@fixture", "profile": "certified", "execution_mode": "external",
                  "agent_config": _pi_config()}
     assert client.post("/api/v2/evaluations/plan", headers=auth, json=certified).status_code == 403
     assert client.post("/api/v2/evaluations/plan", headers={"Authorization": "Bearer uncertified-test"},
                        json={**certified, "dry_run": True}).status_code == 403
     with sessions() as db:
         assert db.query(EvaluationPlan).count() == db.query(RegisteredAgentConfig).count() == 0
-    exported = _plan(client, auth, "knowledge-test@fixture", "external", "full")
+    exported = _plan(client, auth, "knowledge-test@fixture", "full")
     assert [row["id"] for row in exported["tasks"]] == ["t-1", "t-2"]
     assert all("answer" not in row and "golden" not in row and "source_refs" not in row for row in exported["tasks"])
     assert client.post(public + "/retire", headers=auth).json()["status"] == "retired"
@@ -390,11 +426,11 @@ def test_registry_immutability_and_hidden_isolation(evaluation_store, monkeypatc
 def test_repeated_scores_and_authorized_wrong_answers(evaluation_store):
     client, auth, sessions = evaluation_store
     _publish(client, auth, "repeat-report", [_task(1)])
-    plan = _plan(client, auth, "repeat-report@fixture", "local", repeat_count=3)
+    plan = _plan(client, auth, "repeat-report@fixture", repeat_count=3)
     assert (plan["repeat_count"], plan["expected_trials"], plan["repeat_seeds"]) == (3, 3, [])
     assert "answer-1" not in str(plan)
     seeded = client.post("/api/v2/evaluations/plan", headers=auth, json={
-        "dataset": "repeat-report@fixture", "profile": "full", "execution_mode": "local",
+        "dataset": "repeat-report@fixture", "profile": "full", "execution_mode": "external",
         "agent_config": _pi_config(), "repeat_count": 3, "seed": 4,
     })
     assert seeded.status_code == 422 and seeded.json()["error"]["code"] == "RUNNER_SEED_NOT_SUPPORTED"
@@ -453,7 +489,7 @@ def test_submission_quota_is_per_token_atomic_and_idempotent(evaluation_store, m
         return next(row for row in admin.get("/api/auth/tokens").json()["items"] if row["id"] == item["id"])
 
     _publish(client, publisher, "token-quota", [_task(1)])
-    plan = _plan(client, token, "token-quota@fixture", "external")
+    plan = _plan(client, token, "token-quota@fixture")
     row = {"task_id": "t-1", "repeat_index": 1, "status": "completed", "output": {"answer": "answer-1"}}
     invalid = _upload(client, token, plan, [{**row, "task_id": "unknown"}])
     assert client.post("/api/v2/submissions", headers=token, json=invalid).status_code == 422
@@ -497,7 +533,7 @@ def test_submission_quota_is_per_token_atomic_and_idempotent(evaluation_store, m
 def test_partial_submission_queues_scores_and_keeps_reviewed_assessment(evaluation_store):
     client, auth, sessions = evaluation_store
     _publish(client, auth, "coverage", [_task(i) for i in range(100)])
-    plan = _plan(client, auth, "coverage@fixture", "external")
+    plan = _plan(client, auth, "coverage@fixture")
     rows = [
         {"task_id": f"t-{i}", "repeat_index": 1, "status": "completed", "output": {"answer": f"answer-{i}"},
          "client_assessment": {"pass": False}, "difficulty": "L5", "execution_proof": {"protocol": "linux-bwrap-offline/1"}}
@@ -580,7 +616,7 @@ def test_managed_run_and_worker_reclaim_cancel(evaluation_store, tmp_path, monke
     pricing_file.write_text(json.dumps({"fixture": {_pi_config()["model"]["snapshot"]: pricing}}), encoding="utf-8")
     monkeypatch.setenv("KB_EVAL_PRICING_FILE", str(pricing_file))
     _publish(client, auth, "managed-test", [_task(1), _task(2)], repeat=2)
-    plan = _plan(client, auth, "managed-test@fixture", "managed")
+    plan = _legacy_plan(sessions, client, auth, "managed-test@fixture")
     assert plan["pricing"]["version"] == "test-tariff"
     pricing_file.write_text("{}", encoding="utf-8")
     attempts = {}
@@ -603,16 +639,12 @@ def test_managed_run_and_worker_reclaim_cancel(evaluation_store, tmp_path, monke
 
         yield answer
 
-    def create(key=None):
-        headers = {**auth, "Idempotency-Key": key} if key else auth
-        response = client.post("/api/v2/evaluations", headers=headers, json={"plan_id": plan["plan_id"]})
-        assert response.status_code == 202, response.text
-        return response.json()["evaluation_id"]
-
-    early = create("cancel")
+    early = _legacy_run(sessions, plan, "cancel")
     assert client.post(f"/api/v2/evaluations/{early}/cancel", headers=auth).json()["status"] == "cancelled"
-    first, second = create("first"), create("second")
-    assert first == create("first") and first != second
+    first, second = _legacy_run(sessions, plan, "first"), _legacy_run(sessions, plan, "second")
+    replay = client.post("/api/v2/evaluations", headers={**auth, "Idempotency-Key": "first"},
+                         json={"plan_id": plan["plan_id"]})
+    assert replay.status_code == 202 and replay.json()["evaluation_id"] == first != second
     for evaluation_id in (first, second):
         assert run_once("execute", session_factory=sessions, runner=fixture_runner)
         if evaluation_id == first:
@@ -653,7 +685,7 @@ def test_managed_run_and_worker_reclaim_cancel(evaluation_store, tmp_path, monke
     assert run_once("export", session_factory=sessions, exporter=recovered_export)
     with sessions() as db:
         assert db.get(TraceRef, ref.id).target_trace == "mock-trace"
-    running = create("cancel-running")
+    running = _legacy_run(sessions, plan, "cancel-running")
 
     @contextmanager
     def cancellable_runner(_snapshot):
@@ -689,10 +721,8 @@ def test_regression_run_resumes_frozen_order_and_exports_interrupted_attempt(eva
     client, auth, sessions = evaluation_store
     _publish(client, auth, "ordered-regression", [_task(1), _task(2)],
              repeat=2, regression_tasks=["t-2", "t-1"])
-    plan = _plan(client, auth, "ordered-regression@fixture", "managed", "regression")
-    reply = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-    assert reply.status_code == 202
-    evaluation = reply.json()["evaluation_id"]
+    plan = _legacy_plan(sessions, client, auth, "ordered-regression@fixture", "regression")
+    evaluation = _legacy_run(sessions, plan)
     calls = []
 
     @contextmanager
@@ -759,7 +789,7 @@ def test_regression_gate_pins_baseline_score_and_fails_closed(evaluation_store):
     with sessions() as db:
         profile_config = db.get(DatasetVersion, dataset).profile_config
     assert client.get(dataset_path + "/manifest").json()["manifest"]["profile_config_digest"] == digest(profile_config)
-    bootstrap = _plan(client, auth, dataset, "managed", "regression")
+    bootstrap = _legacy_plan(sessions, client, auth, dataset, "regression")
 
     def run(plan, number_correct, *, infrastructure_failure=False):
         @contextmanager
@@ -773,26 +803,17 @@ def test_regression_gate_pins_baseline_score_and_fails_closed(evaluation_store):
 
             yield execute
 
-        created = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-        assert created.status_code == 202
+        evaluation = _legacy_run(sessions, plan)
         assert run_once("execute", session_factory=sessions, runner=runner)
         assert run_once("score", session_factory=sessions)
-        return created.json()["evaluation_id"]
+        return evaluation
 
     base = run(bootstrap, 4)
     baseline_score = client.get(f"/api/v2/evaluations/{base}/results", headers=auth).json()["assessment_set_id"]
-    baseline_request = {"dataset": dataset, "profile": "regression", "execution_mode": "managed",
-                        "agent_config": _pi_config(), "baseline_evaluation_id": base}
+    request = {"dataset": dataset, "profile": "regression", "execution_mode": "external", "agent_config": _pi_config()}
     plan_route = "/api/v2/evaluations/plan"
-    denied = client.post(plan_route, headers={"Authorization": "Bearer other-tenant"}, json=baseline_request)
-    assert denied.status_code == 404
-    wrong_profile = client.post(plan_route, headers=auth, json={**baseline_request, "profile": "full"})
-    assert wrong_profile.status_code == 422
-    preview = client.post(plan_route, headers=auth, json={**baseline_request, "dry_run": True})
-    assert preview.status_code == 200 and "plan_id" not in preview.json()
-    headers = {**auth, "Idempotency-Key": "fixture-frozen-baseline"}
-    plan = client.post(plan_route, headers=headers, json=baseline_request).json()
-    assert plan["regression_baseline"] == {"evaluation_id": base, "assessment_set_id": baseline_score}
+    baseline = {"evaluation_id": base, "assessment_set_id": baseline_score}
+    plan = _legacy_plan(sessions, client, auth, dataset, "regression", baseline=baseline)
     assert plan["regression_max_drop_bps"] == 2500
     tolerated = run(plan, 3)
     regressed = run(plan, 2)
@@ -819,11 +840,11 @@ def test_regression_gate_pins_baseline_score_and_fails_closed(evaluation_store):
     assert revised.status_code == 202 and run_once("score", session_factory=sessions)
     assert client.get(f"/api/v2/evaluations/{base}/results", headers=auth).json()["assessment_set_id"] != baseline_score
     assert comparison(tolerated)["base"]["assessment_set_id"] == baseline_score
-    assert client.post(plan_route, headers=headers, json=baseline_request).json() == plan
+    assert client.get(f"/api/v2/evaluations/{tolerated}", headers=auth).json()["regression_baseline"] == baseline
     with sessions.begin() as db:
         row = db.get(DatasetVersion, dataset)
         row.profile_config = {**profile_config, "regression_max_drop_bps": 10000}
-    drift = client.post(plan_route, headers=auth, json=baseline_request)
+    drift = client.post(plan_route, headers=auth, json=request)
     assert drift.status_code == 409 and drift.json()["error"]["code"] == "PROFILE_DIGEST_MISMATCH"
     assert comparison(regressed)["regression_gate"]["status"] == "failed"
 
@@ -831,7 +852,8 @@ def test_regression_gate_pins_baseline_score_and_fails_closed(evaluation_store):
 def test_comparison_pages_changes_for_public_assessment_revisions(evaluation_store):
     client, auth, sessions = evaluation_store
     _publish(client, auth, "compare-test", [_task(1), _task(2)])
-    plan_id = _plan(client, auth, "compare-test@fixture", "managed")["plan_id"]
+    plan = _legacy_plan(sessions, client, auth, "compare-test@fixture")
+    plan_id = plan["plan_id"]
 
     @contextmanager
     def runner(snapshot):
@@ -845,11 +867,10 @@ def test_comparison_pages_changes_for_public_assessment_revisions(evaluation_sto
 
     runs = []
     for _ in range(2):
-        reply = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan_id})
-        assert reply.status_code == 202
+        evaluation = _legacy_run(sessions, plan)
         assert run_once("execute", session_factory=sessions, runner=runner)
         assert run_once("score", session_factory=sessions)
-        runs.append(reply.json()["evaluation_id"])
+        runs.append(evaluation)
 
     path = "/api/v2/evaluations/compare"
     query = {"base": runs[0], "candidate": runs[1], "limit": 1}
@@ -937,7 +958,7 @@ def test_approved_managed_score_exports_to_mlflow_and_can_be_revoked(evaluation_
     monkeypatch.setenv("KB_EVAL_MLFLOW_TRACKING_URI", tracking)
     monkeypatch.setenv("MLFLOW_ENABLE_TELEMETRY", "false")
     _publish(client, auth, "approved-score", [_task(1)])
-    plan = _plan(client, auth, "approved-score@fixture", "managed")
+    plan = _legacy_plan(sessions, client, auth, "approved-score@fixture")
 
     @contextmanager
     def runner(_snapshot):
@@ -950,9 +971,7 @@ def test_approved_managed_score_exports_to_mlflow_and_can_be_revoked(evaluation_
 
         yield answer
 
-    started = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-    assert started.status_code == 202, started.text
-    evaluation = started.json()["evaluation_id"]
+    evaluation = _legacy_run(sessions, plan)
     assert run_once("execute", session_factory=sessions, runner=runner)
     assert run_once("score", session_factory=sessions)
     assert run_once("export", session_factory=sessions)
@@ -1007,7 +1026,7 @@ def test_public_score_revisions_are_native_mlflow_runs(evaluation_store, tmp_pat
     client, auth, sessions = evaluation_store
     for track, visibility in (("public-runs", "public"), ("fixture-private-result", "hidden")):
         _publish(client, auth, track, [_task(len(visibility))])
-        plan = _plan(client, auth, f"{track}@fixture", "external")
+        plan = _plan(client, auth, f"{track}@fixture")
         row = {"task_id": f"t-{len(visibility)}", "repeat_index": 1, "status": "completed",
                "output": {"answer": f"answer-{len(visibility)}"}}
         claimed = client.post("/api/v2/submissions", headers=auth, json=_upload(client, auth, plan, [row]))
@@ -1073,7 +1092,7 @@ def test_approved_external_trace_export_is_redacted_and_idempotent(evaluation_st
     client, auth, sessions = evaluation_store
     monkeypatch.setenv("EXPORT_FIXTURE_API_KEY", "synthetic-sensitive-output")
     _publish(client, auth, "observed-trial", [_task(1)])
-    plan = _plan(client, auth, "observed-trial@fixture", "external")
+    plan = _plan(client, auth, "observed-trial@fixture")
     start = datetime.now(timezone.utc)
     row = {
         "task_id": "t-1", "repeat_index": 1, "execution_attempt": 1, "status": "completed",
@@ -1189,14 +1208,11 @@ def test_managed_registry_executes_a_pinned_subprocess(evaluation_store, tmp_pat
     assert client.post("/api/v2/evaluations/plan", headers=auth, json=request).status_code == 422
     registry.write_text(json.dumps({"Registered fixture": record}), encoding="utf-8")
     monkeypatch.setenv("KB_REGISTERED_RUNNERS", str(registry))
-    response = client.post("/api/v2/evaluations/plan", headers=auth, json=request)
-    assert response.status_code == 201, response.text
-    plan = response.json()
+    assert client.post("/api/v2/evaluations/plan", headers=auth, json=request).status_code == 422
+    plan = _legacy_plan(sessions, client, auth, "native-process@fixture", agent_config=config)
     assert plan["runner_binding"]["protocol"] == "registered-subprocess/1"
-    assert str(script) not in response.text
-    created = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-    assert created.status_code == 202, created.text
-    evaluation = created.json()["evaluation_id"]
+    assert str(script) not in repr(plan)
+    evaluation = _legacy_run(sessions, plan)
     assert run_once("execute", session_factory=sessions)
     assert run_once("score", session_factory=sessions)
     result = client.get(f"/api/v2/evaluations/{evaluation}/results", headers=auth).json()
@@ -1224,7 +1240,7 @@ def test_managed_registry_executes_a_pinned_subprocess(evaluation_store, tmp_pat
     assert run_once("export", session_factory=sessions, exporter=export_safe)
     assert exported and all("model_observation" not in payload and "completion-1" not in repr(payload) for payload in exported)
     script.write_text("raise RuntimeError('replaced')\n", encoding="utf-8")
-    drifted = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]}).json()["evaluation_id"]
+    drifted = _legacy_run(sessions, plan)
     assert run_once("execute", session_factory=sessions)
     assert client.get(f"/api/v2/evaluations/{drifted}", headers=auth).json()["status"] == "failed"
 
@@ -1245,10 +1261,10 @@ def test_retrieval_inputs_are_rejected_and_citations_remain_independent(evaluati
     config = _pi_config()
     config["harness"]["knowledge"] = [{"retrieval": {"backend": "worker-local", "top_k": 1}}]
     rejected = client.post("/api/v2/evaluations/plan", headers=auth, json={
-        "dataset": "standalone@fixture", "profile": "full", "execution_mode": "managed", "agent_config": config})
+        "dataset": "standalone@fixture", "profile": "full", "execution_mode": "external", "agent_config": config})
     assert rejected.status_code == 422 and rejected.json()["error"]["code"] == "RETRIEVAL_REMOVED"
 
-    plan = _plan(client, auth, "standalone@fixture", "external")
+    plan = _plan(client, auth, "standalone@fixture")
     assert "retrieval_binding" not in plan
     row = {"task_id": "t-1", "repeat_index": 1, "status": "completed",
            "output": {"answer": "answer-1", "citations": ["source#ref"]},
@@ -1276,11 +1292,9 @@ def test_legacy_retrieval_job_never_runs_without_its_context(evaluation_store):
     client, auth, sessions = evaluation_store
     _publish(client, auth, "retired", [_task(1)])
     dataset = "retired@fixture"
-    plan = _plan(client, auth, dataset, "managed")
+    plan = _legacy_plan(sessions, client, auth, dataset)
     body = {"plan_id": plan["plan_id"]}
-    started = client.post("/api/v2/evaluations", headers=auth, json=body)
-    assert started.status_code == 202
-    run_id = started.json()["evaluation_id"]
+    run_id = _legacy_run(sessions, plan)
     with sessions() as db:
         old = db.get(EvaluationPlan, plan["plan_id"])
         old.snapshot = {**old.snapshot, "retrieval_binding": {"corpus_snapshot": "a" * 64}}
@@ -1291,7 +1305,7 @@ def test_legacy_retrieval_job_never_runs_without_its_context(evaluation_store):
         db.commit()
     assert client.get(f"/api/v2/datasets/{dataset}", headers=auth).json()["profiles"] == []
     new_plan = client.post("/api/v2/evaluations/plan", headers=auth, json={
-        "dataset": dataset, "profile": "full", "execution_mode": "managed", "agent_config": _pi_config()})
+        "dataset": dataset, "profile": "full", "execution_mode": "external", "agent_config": _pi_config()})
     assert new_plan.status_code == 409 and new_plan.json()["error"]["code"] == "RETRIEVAL_REMOVED"
     blocked = client.post("/api/v2/evaluations", headers=auth, json=body)
     assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "RETRIEVAL_REMOVED"
@@ -1314,10 +1328,8 @@ def test_board_filters_keep_reviewed_winners_ranks_and_currency(evaluation_store
     def submit_run(name, metrics, *, verified):
         config = _pi_config()
         config["model"].update(name=name, snapshot=f"fixture/{name}")
-        plan = _plan(client, auth, dataset, "managed", agent_config=config)
-        started = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-        assert started.status_code == 202, started.text
-        run_id = started.json()["evaluation_id"]
+        plan = _legacy_plan(sessions, client, auth, dataset, agent_config=config)
+        run_id = _legacy_run(sessions, plan)
 
         @contextmanager
         def runner(_snapshot):
@@ -1387,7 +1399,7 @@ def test_board_total_duration_reads_current_and_historical_bundles(evaluation_st
     def submit(name, metrics, *, historical=False):
         config = _pi_config()
         config["model"].update(name=name, snapshot=f"fixture/{name}")
-        plan = _plan(client, auth, dataset, "external", agent_config=config)
+        plan = _plan(client, auth, dataset, agent_config=config)
         rows = [
             {"task_id": f"t-{index}", "repeat_index": 1, "execution_attempt": attempt, "status": "completed",
              "output": {"answer": f"answer-{index}"}, "metrics": values}
@@ -1422,21 +1434,26 @@ def test_board_total_duration_reads_current_and_historical_bundles(evaluation_st
 
 
 def test_queue_limits_are_atomic_across_requests_and_tenants(evaluation_store, monkeypatch):
-    client, auth, _ = evaluation_store
+    client, auth, sessions = evaluation_store
     monkeypatch.setenv("KB_EVAL_QUEUE_LIMIT", "3")
     monkeypatch.setenv("KB_EVAL_TENANT_QUEUE_LIMIT", "2")
     monkeypatch.setenv("KB_EVAL_RETRY_AFTER_S", "7")
     other = {"Authorization": "Bearer other-tenant"}
-    alpha = _plan(client, auth, "demo950@demo950", "managed", "smoke")
-    beta = _plan(client, other, "demo950@demo950", "managed", "smoke")
+    _publish(client, auth, "queue-test", [_task(1)])
 
-    def start(plan, headers, key):
-        return client.post("/api/v2/evaluations", headers={**headers, "Idempotency-Key": key},
-                           json={"plan_id": plan["plan_id"]})
+    def prepare(headers):
+        plan = _plan(client, headers, "queue-test@fixture")
+        return _upload(client, headers, plan, [{"task_id": "t-1", "repeat_index": 1, "status": "completed",
+                                              "output": {"answer": "answer-1"}}])
+
+    def start(reference, headers, key):
+        return client.post("/api/v2/submissions", headers={**headers, "Idempotency-Key": key}, json=reference)
 
     names = [f"concurrent-{index}" for index in range(6)]
+    alpha = {key: prepare(auth) for key in names}
+    beta_first, beta_second = prepare(other), prepare(other)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        responses = list(pool.map(lambda key: start(alpha, auth, key), names))
+        responses = list(pool.map(lambda key: start(alpha[key], auth, key), names))
     assert sorted(response.status_code for response in responses) == [202, 202, 429, 429, 429, 429]
     for response in responses:
         if response.status_code == 429:
@@ -1445,14 +1462,13 @@ def test_queue_limits_are_atomic_across_requests_and_tenants(evaluation_store, m
             assert error["code"] == "EVALUATION_TENANT_QUOTA" and error["retryable"] is True
 
     first = next(index for index, response in enumerate(responses) if response.status_code == 202)
-    replayed = start(alpha, auth, names[first])
-    assert replayed.status_code == 202 and replayed.json()["evaluation_id"] == responses[first].json()["evaluation_id"]
-    assert start(beta, other, "tenant-b-first").status_code == 202
-    rejected = start(beta, other, "tenant-b-second")
+    replayed = start(alpha[names[first]], auth, names[first])
+    assert replayed.status_code == 202 and replayed.json()["submission_id"] == responses[first].json()["submission_id"]
+    assert start(beta_first, other, "tenant-b-first").status_code == 202
+    rejected = start(beta_second, other, "tenant-b-second")
     assert rejected.status_code == 429 and rejected.json()["error"]["code"] == "EVALUATION_QUEUE_FULL"
-    identifier = replayed.json()["evaluation_id"]
-    assert client.post(f"/api/v2/evaluations/{identifier}/cancel", headers=auth).status_code == 202
-    assert start(beta, other, "tenant-b-second").status_code == 202
+    assert run_once("score", session_factory=sessions)
+    assert start(beta_second, other, "tenant-b-second").status_code == 202
 
 
 def test_queue_limit_releases_closed_jobs_and_preserves_replay(evaluation_store, monkeypatch):
@@ -1460,12 +1476,11 @@ def test_queue_limit_releases_closed_jobs_and_preserves_replay(evaluation_store,
     monkeypatch.setenv("KB_EVAL_QUEUE_LIMIT", "1")
     _publish(client, auth, "admission-check", [_task(1)])
     dataset = "admission-check@fixture"
-    managed = _plan(client, auth, dataset, "managed")
-    external = _plan(client, auth, dataset, "external")
+    managed = _legacy_plan(sessions, client, auth, dataset)
+    external = _plan(client, auth, dataset)
     reference = _upload(client, auth, external, [{"task_id": "t-1", "repeat_index": 1, "status": "completed",
                                                   "output": {"answer": "answer-1"}}])
-    started = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": managed["plan_id"]})
-    assert started.status_code == 202
+    _legacy_run(sessions, managed)
     upload_path = "/api/v2/submissions"
     assert client.post(upload_path, headers=auth, json=reference).status_code == 429
 
@@ -1518,13 +1533,8 @@ def test_queue_health_observes_expiry_failures_and_export_recovery(evaluation_st
     assert client.get(path + "?scope=all", headers=ops).status_code == 403
 
     _publish(client, auth, "ops-fixture", [_task(1)])
-    own_plan = _plan(client, auth, "ops-fixture@fixture", "managed")
-    other_plan = _plan(client, other, "ops-fixture@fixture", "managed")
-
-    def start(plan, token):
-        response = client.post("/api/v2/evaluations", headers=token, json={"plan_id": plan["plan_id"]})
-        assert response.status_code == 202, response.text
-        return response.json()["evaluation_id"]
+    own_plan = _legacy_plan(sessions, client, auth, "ops-fixture@fixture")
+    other_plan = _legacy_plan(sessions, client, other, "ops-fixture@fixture")
 
     def health(token=ops, scope="tenant"):
         response = client.get(path, headers=token, params={"scope": scope, "window_s": 600})
@@ -1533,8 +1543,8 @@ def test_queue_health_observes_expiry_failures_and_export_recovery(evaluation_st
         assert all(identifier not in response.text for identifier in (run, outside, "t-1", "fixture-number"))
         return {channel["channel"]: channel for channel in response.json()["channels"]}
 
-    run = start(own_plan, auth)
-    outside = start(other_plan, other)
+    run = _legacy_run(sessions, own_plan)
+    outside = _legacy_run(sessions, other_plan)
     now = datetime.now(timezone.utc)
     with sessions.begin() as db:
         queued = db.get(EvaluationJob, f"execute_bound_{run}")
@@ -1583,7 +1593,7 @@ def test_queue_health_observes_expiry_failures_and_export_recovery(evaluation_st
     def broken_runner(_snapshot):
         raise CliError(5, "RUNNER_UNAVAILABLE", "test execution setup failure")
 
-    start(own_plan, auth)
+    _legacy_run(sessions, own_plan)
     assert run_once("execute", session_factory=sessions, runner=broken_runner)
     with sessions.begin() as db:
         legacy = enqueue(db, "score", "legacy-fixture-without-timing")
@@ -1598,12 +1608,7 @@ def test_evaluation_report_preserves_coverage_and_protects_trace(evaluation_stor
     client, owner, sessions = evaluation_store
     reader = {"Authorization": "Bearer report-reader"}
     _publish(client, owner, "report-fixture", [_task(1), _task(2)])
-    plan = _plan(client, owner, "report-fixture@fixture", "managed")
-
-    def start():
-        response = client.post("/api/v2/evaluations", headers=owner, json={"plan_id": plan["plan_id"]})
-        assert response.status_code == 202, response.text
-        return response.json()["evaluation_id"]
+    plan = _legacy_plan(sessions, client, owner, "report-fixture@fixture")
 
     def report(run, failed_only=False):
         response = client.get(f"/api/v2/evaluations/{run}/results", headers=reader, params={"failed_only": failed_only})
@@ -1619,7 +1624,7 @@ def test_evaluation_report_preserves_coverage_and_protects_trace(evaluation_stor
 
         yield answer
 
-    run = start()
+    run = _legacy_run(sessions, plan)
     assert report(run)["scoring_status"] == "pending"
     assert run_once("execute", session_factory=sessions, runner=runner)
     assert run_once("score", session_factory=sessions)
@@ -1645,10 +1650,10 @@ def test_evaluation_report_preserves_coverage_and_protects_trace(evaluation_stor
     assert attempt["execution_attempt"] == 1 and attempt["trace"]["status"] == "trace_pending"
     assert attempt["metrics"] == {"latency_ms": 15} and attempt["spans"][0]["kind"] == "model_request"
 
-    cancelled = start()
+    cancelled = _legacy_run(sessions, plan)
     assert client.post(f"/api/v2/evaluations/{cancelled}/cancel", headers=owner).status_code == 202
     assert report(cancelled)["scoring_status"] == "not_applicable"
-    broken = start()
+    broken = _legacy_run(sessions, plan)
     assert run_once("execute", session_factory=sessions, runner=runner)
     with sessions.begin() as db:
         job = db.query(EvaluationJob).filter_by(kind="score_artifact", status="queued").one()
@@ -1691,7 +1696,7 @@ def test_score_publication_survives_remote_success_and_local_failure(evaluation_
 
     client, auth, sessions = evaluation_store
     _publish(client, auth, "durable-publication", [_task(1)])
-    plan = _plan(client, auth, "durable-publication@fixture", "external")
+    plan = _plan(client, auth, "durable-publication@fixture")
     row = {"task_id": "t-1", "repeat_index": 1, "status": "completed",
            "output": {"answer": "answer-1"}}
     response = client.post("/api/v2/submissions", headers=auth, json=_upload(client, auth, plan, [row]))
@@ -1742,7 +1747,7 @@ def online_store(evaluation_store, monkeypatch):
 
 
 def _online_submission(client, auth):
-    plan = _plan(client, auth, "semantic@fixture", "external")
+    plan = _plan(client, auth, "semantic@fixture")
     assert plan["verifier_version"] == JUDGE_VERSION
     assert "judge-secret" not in repr(plan) and "answer-1" not in repr(plan)
     rows = [{"task_id": task["id"], "repeat_index": 1, "status": "completed",
@@ -1818,7 +1823,7 @@ def test_evaluate_collapses_execution_retries_and_redacts(evaluation_store, tmp_
     tracking = MlflowClient(tracking_uri=f"sqlite:///{tmp_path.as_posix()}/retry.db")
     monkeypatch.setenv("KB_EVAL_MLFLOW_TRACKING_URI", tracking.tracking_uri)
     _publish(client, auth, "retry-trial", [_task(1)], repeat=2)
-    plan = _plan(client, auth, "retry-trial@fixture", "managed")
+    plan = _legacy_plan(sessions, client, auth, "retry-trial@fixture")
 
     @contextmanager
     def runner(_snapshot):
@@ -1829,7 +1834,7 @@ def test_evaluate_collapses_execution_retries_and_redacts(evaluation_store, tmp_
                     "output": {"answer": "  response judge-secret  "}}
         yield answer
 
-    assert client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]}).status_code == 202
+    _legacy_run(sessions, plan)
     assert run_once("execute", session_factory=sessions, runner=runner)
     assert run_once("score", session_factory=sessions)
     submission = client.get("/api/v2/submissions", headers=auth).json()["items"][0]
@@ -2027,7 +2032,7 @@ def test_online_binding_and_visibility_fail_closed(online_store, monkeypatch):
     result = client.post("/api/v2/evaluations/plan", headers=auth, json=request)
     assert result.status_code == 503 and result.json()["error"]["code"] == "JUDGE_NOT_CONFIGURED"
     _publish(client, auth, "private-online", [_task(3, question="A new protected question")], visibility="hidden")
-    request.update(dataset="private-online@fixture", profile="certified", execution_mode="managed")
+    request.update(dataset="private-online@fixture", profile="certified", execution_mode="external")
     result = client.post("/api/v2/evaluations/plan", headers=auth, json=request)
     assert result.status_code == 403 and result.json()["error"]["code"] == "JUDGE_VISIBILITY_DENIED"
 
@@ -2038,9 +2043,8 @@ def test_online_managed_heartbeat_and_mlflow(online_store, monkeypatch, tmp_path
     from app import evaluation_worker as worker
 
     client, auth, sessions = online_store
-    plan = _plan(client, auth, "semantic@fixture", "managed")
-    started = client.post("/api/v2/evaluations", headers=auth, json={"plan_id": plan["plan_id"]})
-    evaluation = started.json()["evaluation_id"]
+    plan = _legacy_plan(sessions, client, auth, "semantic@fixture")
+    evaluation = _legacy_run(sessions, plan)
 
     @contextmanager
     def runner(snapshot):
@@ -2084,7 +2088,7 @@ def test_online_demo950_live(evaluation_store, monkeypatch):
     from app.dataset_service import DEMO, demo_bank
 
     client, auth, sessions = evaluation_store
-    plan = _plan(client, auth, DEMO, "external")
+    plan = _plan(client, auth, DEMO)
     expected = {}
     rows = []
     for index, task in enumerate(plan["tasks"]):
@@ -2127,7 +2131,7 @@ def test_online_mixed_formats_and_legacy_plan_isolation(online_store, monkeypatc
     ]
     _publish(client, auth, "mixed", tasks)
     replay_headers = {**auth, "Idempotency-Key": "retired-plan"}
-    old = _plan(client, replay_headers, "mixed@fixture", "external")
+    old = _plan(client, replay_headers, "mixed@fixture")
     with sessions.begin() as db:
         record = db.get(EvaluationPlan, old["plan_id"])
         record.snapshot = {k: v for k, v in record.snapshot.items() if k != "judge"}
@@ -2135,7 +2139,7 @@ def test_online_mixed_formats_and_legacy_plan_isolation(online_store, monkeypatc
         "dataset": "mixed@fixture", "profile": "full", "execution_mode": "external", "agent_config": _pi_config(),
     })
     assert replay.status_code == 409 and replay.json()["error"]["code"] == "PLAN_RETIRED"
-    current = _plan(client, auth, "mixed@fixture", "external")
+    current = _plan(client, auth, "mixed@fixture")
     answers = ["I choose A.", "Both options.", "One.", {"ok": True}, "It is answer-5."]
     rows = [{"task_id": task["id"], "repeat_index": 1, "status": "completed", "output": {"answer": text}}
             for task, text in zip(tasks, answers)]
@@ -2306,3 +2310,77 @@ def test_lease_completion_payload_and_timing_commit_together(evaluation_store):
         timing = db.get(EvaluationJobTiming, fresh.id)
         assert timing.finished_at - timing.first_claimed_at == timedelta(seconds=6)
         assert not finish(db, fresh, now=now + timedelta(seconds=7))
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_external_only_plan_admission_has_no_side_effects(evaluation_store, dry_run):
+    client, auth, sessions = evaluation_store
+    _publish(client, auth, "cutover", [_task(1)], regression_tasks=["t-1"])
+    dataset = "cutover@fixture"
+    profiles = client.get(f"/api/v2/datasets/{dataset}").json()["profiles"]
+    assert {item["profile"] for item in profiles} == {"smoke", "capability", "full", "regression"}
+    assert all(item["modes"] == ["external"] for item in profiles)
+    body = {"dataset": dataset, "profile": "regression", "execution_mode": "external",
+            "agent_config": _pi_config(), "dry_run": dry_run}
+    for override, code in [
+        ({"execution_mode": "managed"}, "EXTERNAL_ONLY"),
+        ({"execution_mode": "local"}, "EXTERNAL_ONLY"),
+        ({"profile": "certified"}, "INVALID_CERTIFIED_PLAN"),
+        ({"baseline_evaluation_id": "old-run"}, "INVALID_REGRESSION_BASELINE"),
+    ]:
+        denied = client.post("/api/v2/evaluations/plan", headers=auth, json={**body, **override})
+        assert denied.status_code == 422 and denied.json()["error"]["code"] == code
+    with sessions() as db:
+        assert db.query(EvaluationPlan).count() == db.query(RegisteredAgentConfig).count() == 0
+        assert db.query(EvaluationJob).count() == 0
+
+    headers = {**auth, "Idempotency-Key": "plan-cutover"}
+    plan = _plan(client, headers, dataset, "regression", dry_run=dry_run)
+    assert plan["execution_mode"] == plan["environment_protocol"] == "external"
+    assert not {"runner_binding", "regression_baseline", "regression_max_drop_bps"}.intersection(plan)
+    if dry_run:
+        assert "tasks" not in plan and "plan_id" not in plan
+        with sessions() as db:
+            assert db.query(EvaluationPlan).count() == db.query(RegisteredAgentConfig).count() == 0
+    else:
+        assert _plan(client, headers, dataset, "regression") == plan
+        assert [task["id"] for task in plan["tasks"]] == ["t-1"]
+
+
+def test_retired_run_creation_cannot_enqueue_even_with_old_managed_plan(evaluation_store):
+    client, auth, sessions = evaluation_store
+    _publish(client, auth, "retired-run", [_task(1)])
+    for plan in (_legacy_plan(sessions, client, auth, "retired-run@fixture"),
+                 _plan(client, auth, "retired-run@fixture")):
+        body = {"plan_id": plan["plan_id"]}
+        other = {"Authorization": "Bearer other-tenant"}
+        assert client.post("/api/v2/evaluations", headers=other, json=body).status_code == 404
+        for headers in (auth, {**auth, "Idempotency-Key": "never-created"}):
+            rejected = client.post("/api/v2/evaluations", headers=headers, json=body)
+            assert rejected.status_code == 410 and rejected.json()["error"]["code"] == "MANAGED_EXECUTION_RETIRED"
+    with sessions() as db:
+        assert db.query(Evaluation).count() == db.query(EvaluationTrial).count() == db.query(EvaluationJob).count() == 0
+
+
+def test_unexpired_legacy_local_plan_can_finish_submission(evaluation_store):
+    client, auth, sessions = evaluation_store
+    _publish(client, auth, "in-flight", [_task(1)])
+    plan = _plan(client, auth, "in-flight@fixture")
+    with sessions.begin() as db:
+        row = db.get(EvaluationPlan, plan["plan_id"])
+        row.snapshot = {**row.snapshot, "execution_mode": "local", "environment_protocol": "pi-process/raw-task/1"}
+    rows = [{"task_id": "t-1", "repeat_index": 1, "status": "completed", "output": {"answer": "answer-1"}}]
+    submitted = _upload(client, auth, plan, rows)
+    pending = _upload(client, auth, plan, rows)
+    path = "/api/v2/submissions"
+    assert client.post(path + "/validate", headers=auth, json=submitted).status_code == 200
+    accepted = client.post(path, headers=auth, json=submitted)
+    assert accepted.status_code == 202
+    with sessions.begin() as db:
+        row = db.get(EvaluationPlan, plan["plan_id"])
+        row.snapshot = {**row.snapshot, "expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+    expired = client.post(path, headers=auth, json=pending)
+    assert expired.status_code == 409 and expired.json()["error"]["code"] == "PLAN_EXPIRED"
+    assert run_once("score", session_factory=sessions)
+    replay = client.post(path, headers=auth, json=submitted).json()
+    assert replay["submission_id"] == accepted.json()["submission_id"] and replay["passed"] == 1

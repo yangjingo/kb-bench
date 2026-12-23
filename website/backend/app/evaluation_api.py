@@ -11,10 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from src.kb_core.bundle import ARTIFACT_MAX_BYTES, ARTIFACT_PATH, ARTIFACT_VERIFIER, QUERY_FIELDS
-from src.harness.subprocess_runner import binding_for
 from src.kb_core.identity import agent_identity, digest, public_config
 from src.kb_core.llm_judge import JUDGE_VERSION, JudgeUnavailable
-from src.kb_core.errors import BenchmarkError
 
 from .dataset_service import (
     bytes_digest as _digest, dataset_record, public_tasks,
@@ -25,11 +23,11 @@ from .evaluation_auth import authenticate, fail as _fail, operation_id, owns, re
 from .evaluation_pricing import estimated_cost, plan_pricing
 from .evaluation_queue import SCORING_JOBS, enqueue
 from .models import (
-    Evaluation, EvaluationPlan, EvaluationRequestKey, EvaluationSubmission, EvidenceUpload, RegisteredAgentConfig,
+    EvaluationPlan, EvaluationRequestKey, EvaluationSubmission, EvidenceUpload, RegisteredAgentConfig,
 )
 from .evaluation_service import (
     HASH, MAX_UPLOAD, BundleReference, verify_bundle, _identifier, _owned_plan, _uploaded_archive, archive_submission,
-    comparison_differences, latest_assessment, require_active_plan, run_submission,
+    require_active_plan,
 )
 from .submission_quota import consume_submission_slot
 from .verify_lm import active_config
@@ -98,23 +96,6 @@ PROFILE_VERSION = "knowledge/1"
 SENSITIVE_CONFIG = {"api_key", "token", "password", "secret", "authorization", "cookie"}
 
 
-def _freeze_regression_baseline(db, principal, identifier, snapshot):
-    base = db.get(Evaluation, identifier)
-    if not base or not owns(principal, {"tenant": base.tenant, "actor": base.actor}):
-        _fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
-    baseline_plan = db.get(EvaluationPlan, base.plan_id).snapshot
-    if baseline_plan["visibility"] == "hidden" and not principal.has("dataset:read"):
-        _fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
-    submission = run_submission(db, base.id)
-    score = latest_assessment(db, submission)
-    if not score or base.status != "completed" or not score.summary["complete"]:
-        _fail(409, "REGRESSION_BASELINE_INCOMPLETE", "回归基线需要已完成且覆盖完整的评分")
-    if (comparison_differences(baseline_plan, snapshot) or score.verifier_digest != snapshot["verifier_digest"]
-            or score.rules_digest != snapshot["scoring_rules_digest"]):
-        _fail(409, "REGRESSION_BASELINE_INCOMPATIBLE", "基线与回归计划的任务、预算、环境或评分口径不同")
-    return {"evaluation_id": base.id, "assessment_set_id": score.id}
-
-
 def _validate_config(config):
     if isinstance(config, list):
         for value in config:
@@ -147,10 +128,10 @@ def _plan_view(snapshot):
 def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=Depends(authenticate),
          idempotency_key: str | None = Header(None)):
     require(principal, "eval:run")
+    if body.execution_mode != "external":
+        _fail(422, "EXTERNAL_ONLY", "仅支持 external，请导出计划并在自己的环境中执行")
     if body.baseline_evaluation_id:
-        if body.profile != "regression" or body.execution_mode != "managed":
-            _fail(422, "INVALID_REGRESSION_BASELINE", "基线仅用于受控回归计划")
-        require(principal, "eval:read")
+        _fail(422, "INVALID_REGRESSION_BASELINE", "外部评测不接受基线，请在 MLflow 中手动比较结果")
     config = body.agent_config.model_dump()
     _validate_config(config)
     try:
@@ -183,21 +164,18 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
     if info["visibility"] != "public":
         _fail(403, "JUDGE_VISIBILITY_DENIED", "在线裁判仅支持公开题集")
     artifact = info.get("submission_kind") == "artifact"
-    if artifact and (body.execution_mode != "external" or body.profile != "full" or body.repeat_count not in (None, 1)
+    if artifact and (body.profile != "full" or body.repeat_count not in (None, 1)
                      or body.seed is not None or body.filters):
         _fail(422, "ARTIFACT_PLAN_REQUIRED", "产物题只接受 full Profile 的一次外部提交")
     if body.profile == "certified":
-        _fail(422, "INVALID_CERTIFIED_PLAN", "certified 只适用于受控执行的隐藏集")
+        _fail(422, "INVALID_CERTIFIED_PLAN", "外部评测不支持 certified")
     if set(body.filters) - {"difficulty", "question_type", "domain"} or body.filters and body.profile != "capability":
         _fail(422, "INVALID_FILTER", "capability 可按难度、题型或领域过滤")
-    runner_binding = None
     profile_config = registered.profile_config if registered else {"smoke_count": 5, "repeat": 1,
                                                                     "regression_tasks": []}
     profile_config_digest = registered.manifest.get("profile_config_digest") if registered else None
     if profile_config_digest and digest(profile_config) != profile_config_digest:
         _fail(409, "PROFILE_DIGEST_MISMATCH", "Profile 配置与冻结清单的摘要不符")
-    if body.execution_mode in ("local", "managed"):
-        runner_binding = _require_runner_config(config)
     selected = _select_tasks(public_tasks(db, body.dataset), body.profile, body.filters, profile_config)
     scope = [task["id"] for task in selected]
     if not scope:
@@ -208,16 +186,12 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         timeout = min(timeout, 60)
     seeds = profile_config.get("repeat_seeds", [])[:repeats]
     if body.seed is not None:
-        if runner_binding is None:
-            _fail(422, "RUNNER_SEED_NOT_SUPPORTED", "当前运行器不支持显式种子")
-        seeds = list(range(body.seed, body.seed + repeats))
-    elif body.repeat_count is not None and seeds and len(seeds) < repeats:
-        _fail(422, "REPEAT_SEEDS_REQUIRED", "冻结种子数少于请求的重复次数，请显式指定 --seed")
+        _fail(422, "RUNNER_SEED_NOT_SUPPORTED", "外部评测不支持显式指定种子")
+    if body.repeat_count is not None and seeds and len(seeds) < repeats:
+        _fail(422, "REPEAT_SEEDS_REQUIRED", "冻结种子数少于请求的重复次数，请减少重复次数")
     token_limit = profile_config.get("trial_token_limit")
-    if (seeds or token_limit) and body.execution_mode != "external" and not runner_binding:
-        _fail(422, "RUNNER_BUDGET_NOT_SUPPORTED", "该运行器没有注册种子或 token 预算支持")
     expected = len(scope) * repeats
-    attempt_limit = 2 if body.execution_mode == "managed" else 1
+    attempt_limit = 1
     pricing = plan_pricing(config["model"])
     estimate, estimate_reason = estimated_cost(pricing, token_limit, expected, attempt_limit)
     if artifact:
@@ -238,9 +212,7 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         "budget": {"concurrency": 1, "attempt_limit": attempt_limit, "timeout_s": timeout,
                    "estimated_cost": estimate, "estimate_reason": estimate_reason},
         "model_resolution": {"mode": "floating", "requested": config["model"]["snapshot"]},
-        "environment_protocol": runner_binding["environment"] if runner_binding else (
-            "pi-process/raw-task/1" if body.execution_mode in ("local", "managed") else "external"
-        ),
+        "environment_protocol": "external",
         "expires_at": (datetime.now(timezone.utc) + PLAN_TTL).isoformat(),
         "task_coverage": scope, "tenant": principal.tenant, "actor": principal.actor,
     }
@@ -252,18 +224,9 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         snapshot["pricing"] = pricing
     if token_limit is not None:
         snapshot["budget"]["trial_token_limit"] = token_limit
-    if runner_binding:
-        snapshot["runner_binding"] = runner_binding
-    if body.profile == "regression":
-        snapshot["regression_max_drop_bps"] = profile_config.get("regression_max_drop_bps", 0)
-        if body.baseline_evaluation_id:
-            snapshot["regression_baseline"] = _freeze_regression_baseline(db, principal, body.baseline_evaluation_id, snapshot)
-    if body.execution_mode == "local":
-        snapshot["tasks"] = selected
-    elif body.execution_mode == "external" and not body.dry_run:
-        snapshot["tasks"] = [{key: value for key, value in task.items() if key in QUERY_FIELDS} for task in selected]
     if body.dry_run:
         return _plan_view(snapshot)
+    snapshot["tasks"] = [{key: value for key, value in task.items() if key in QUERY_FIELDS} for task in selected]
     _insert(db, RegisteredAgentConfig, RegisteredAgentConfig(id=config_id, content=public_config(config)))
     row = _insert(db, EvaluationPlan, EvaluationPlan(
         id=plan_id, request_digest=fingerprint, snapshot={**snapshot, "plan_id": plan_id},
@@ -272,22 +235,6 @@ def plan(body: PlanRequest, response: Response, db=Depends(get_db), principal=De
         _fail(409, "IDEMPOTENCY_CONFLICT", "该幂等键已绑定不同计划")
     response.status_code = 201
     return _plan_view(row.snapshot)
-
-
-def _require_runner_config(config):
-    harness, model = config["harness"], config["model"]
-    if harness["adapter"] == "subprocess":
-        try:
-            _, binding = binding_for(config)
-        except BenchmarkError as error:
-            _fail(422, error.code, str(error))
-        return binding
-    if harness["adapter"] != "pi-local" or harness["name"].casefold() != "pi":
-        _fail(422, "UNKNOWN_RUNNER", "该运行器未在当前评测服务注册")
-    if set(public_config(harness)) - {"name", "adapter", "revision"} or set(public_config(model)) - {
-        "name", "provider", "snapshot",
-    }:
-        _fail(422, "UNSUPPORTED_RUNNER_CONFIG", "本机 Pi 配置超出了已注册适配器支持范围")
 
 
 @router.post("/submission-uploads", status_code=201)

@@ -1,7 +1,7 @@
 [project]
 name = "kb-bench"
 version = "0.2.3"
-description = "KB-Bench 模型与 Harness 评测工具"
+description = "KB-Bench 外部作答与评测客户端"
 requires-python = ">=3.10"
 dependencies = [
     "pyyaml>=6",
@@ -14,10 +14,6 @@ synthesis = [
     "mlflow>=2.17",
 ]
 
-[project.entry-points."kb_bench.runners"]
-pi-local = "bench_cli.runner_bundle:run"
-subprocess = "bench_cli.runner_bundle:run"
-
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
@@ -27,6 +23,7 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["bench_cli*", "kb_core*"]
 
-[tool.setuptools.package-data]
-harness = ["dsh-volc.patch.yml"]
+[tool.pytest.ini_options]
+pythonpath = ["src"]
