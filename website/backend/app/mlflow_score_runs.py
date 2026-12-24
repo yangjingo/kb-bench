@@ -23,6 +23,9 @@ from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueu
 log = logging.getLogger(__name__)
 SCORE_EXPERIMENT_TAG = "mlflow.experimentKind"
 SCORE_EXPERIMENT_KIND = "custom_model_development"
+CLAIM_TTL_S = 60.0
+WAIT_DEADLINE_S = 90.0
+POLL_INTERVAL_S = 0.25
 
 
 def _experiment(client, name):
@@ -89,6 +92,42 @@ def find_score_run(client, score, submission, snapshot):
             return run.info
 
 
+def _claim_creation(engine, key):
+    """本地毫秒级写：选举唯一创建者。持锁期间不做任何 MLflow 网络调用。"""
+    cutoff = time.time() - CLAIM_TTL_S
+    now = time.time()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        row = connection.exec_driver_sql(
+            "SELECT claimed_at, run_id FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            connection.exec_driver_sql(
+                "INSERT INTO mlflow_run_claims (key, claimed_at, run_id) VALUES (?, ?, NULL)", (key, now))
+            return "owner", None
+        claimed_at, run_id = row
+        if run_id:
+            return "recorded", run_id
+        if claimed_at < cutoff:
+            connection.exec_driver_sql(
+                "UPDATE mlflow_run_claims SET claimed_at = ? WHERE key = ?", (now, key))
+            return "owner", None
+        return "waiting", None
+
+
+def _record_claim(engine, key, run_id):
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ? WHERE key = ?",
+            (run_id, time.time(), key))
+
+
+def _release_claim(engine, key):
+    """创建失败时归还选举权；已记录 run_id 的行保留供崩溃恢复查回。"""
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "DELETE FROM mlflow_run_claims WHERE key = ? AND run_id IS NULL", (key,))
+
+
 def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=None, score=None):
     name, key = _identity(tenant, submission_id, snapshot, score)
     experiment = _experiment(client, name)
@@ -97,18 +136,37 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
     run = _lookup(client, experiment, key)
     if run:
         return run
-    # Execution, Judge and review workers can race on the first event only.
-    with db.bind.begin() as lock:
-        lock.exec_driver_sql("BEGIN IMMEDIATE")
+    engine = db.bind
+    deadline = time.monotonic() + WAIT_DEADLINE_S
+    while True:
+        state, recorded = _claim_creation(engine, key)
+        if state == "recorded":
+            return client.get_run(recorded)
+        if state == "owner":
+            try:
+                # 前任可能在回写前崩溃：按原键优先查回，绝不重复创建。
+                run = _lookup(client, experiment, key)
+                if run:
+                    _record_claim(engine, key, run.info.run_id)
+                    return run
+                tags = {"kb_score_key": key, "kb_submission_id": submission_id}
+                if evaluation_id:
+                    tags["kb_evaluation_id"] = evaluation_id
+                config = snapshot["agent_config"]
+                title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
+                run = client.create_run(experiment, run_name=title, tags=tags)
+                _record_claim(engine, key, run.info.run_id)
+                return run
+            except BaseException:
+                _release_claim(engine, key)
+                raise
+        # 其他进程正在创建：轮询远端结果，不占用任何 SQLite 写锁。
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"另一发布进程正在创建 MLflow Run（{key}）")
+        time.sleep(POLL_INTERVAL_S)
         run = _lookup(client, experiment, key)
         if run:
             return run
-        tags = {"kb_score_key": key, "kb_submission_id": submission_id}
-        if evaluation_id:
-            tags["kb_evaluation_id"] = evaluation_id
-        config = snapshot["agent_config"]
-        title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
-        return client.create_run(experiment, run_name=title, tags=tags)
 
 
 def _versions(db, submission_id):

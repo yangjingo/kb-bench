@@ -59,6 +59,15 @@ class SubmissionTokenUsage(Base):
     __table_args__ = (CheckConstraint("used BETWEEN 0 AND 10", name="ck_submission_token_usage_limit"),)
 
 
+class MlflowRunClaim(Base):
+    """跨进程选举：谁负责远端创建 MLflow Run，避免写锁内做网络调用。"""
+
+    __tablename__ = "mlflow_run_claims"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    claimed_at: Mapped[float] = mapped_column(Float)
+    run_id: Mapped[str | None] = mapped_column(String(64))
+
+
 class Content(Base):
     """低频结构化内容（知识域/难度/题型/示例等），key-value JSON 存储。"""
 
