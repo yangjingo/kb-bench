@@ -129,6 +129,30 @@ docker compose exec kb-bench bash /app/start.sh --check
 docker compose stop
 ```
 
+### 切换前只读清单与迁移演练
+
+升级前在**旧容器**上执行只读清单，分类输出执行与认证队列、取消中任务、v1/v2 待审、有效旧计划、未完成上传和导出积压。命令不改任何数据，可重复执行并留档：
+
+```bash
+docker compose exec -T kb-bench python -c "
+import json
+from app.db import SessionLocal
+from app.evaluation_queue import external_cutover_report
+with SessionLocal() as db:
+    print(json.dumps(external_cutover_report(db), ensure_ascii=False, indent=2))
+"
+```
+
+切换阻塞仅看三类：`execution_queue`、`certified_queue` 未清零，或 `v1_pending_reviews` 非零。新容器启动时自动复核并在受阻时打印同一份清单。v2 待审、评分、导出积压、有效旧计划（`active_local_plans`，有效期内仍可补交，过期后新建 external 计划）与未完成上传只作移交清单，不阻塞切换。
+
+**迁移演练**在隔离副本上覆盖三种状态，逐项记录脱敏计数：
+
+1. **有积压**：清单含未结执行作业或 v1 待审 → 新容器启动退出，退出日志含清单；恢复旧镜像继续处理。
+2. **已排空**：阻塞计数归零 → 新容器启动通过，v2 与导出积压由新容器继续消化。
+3. **恢复旧版**：旧版运行期间新产生的 v1 直报 → 再次切换必须重新被拦截（`test_v1_pending_after_rollback_blocks_recutover` 覆盖）。
+
+**仓外脚本需替换的命令**：`start.sh worker execute` / `worker certified`（角色已删除，仅保留 `score`、`export`）；CLI 的 `eval --execute` 搭配本机运行器的旧用法（改为外部自跑 Agent + `eval --bundle DIR --execute` 提交）；直接调用已退役的 10 个 v1 HTTP 写操作的脚本（改为 v2 提交或仅读接口）。若存在仓外脚本调用其他入口，在演练记录中列为未核实项，逐条核对后再切换。
+
 ### 排查 MLflow Trace 读取失败
 
 在浏览器开发者工具的「网络」中重新打开该 Trace，查看失败请求的 URL、状态码和响应。MLflow 的 Trace 内容请求使用 `/ajax-api/3.0/mlflow/get-trace-artifact`，部分页面使用同一路径的 `2.0` 版本。请求应发到浏览器打开的 MLflow 地址（例如 `http://服务器IP:8501`）。

@@ -1,14 +1,15 @@
 """Transactional operation queue with compare-and-set leasing."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from time import time_ns
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from src.kb_core.identity import digest
 
-from .models import EvaluationJob, EvaluationJobTiming, EvaluationSubmission, Submission
+from .models import Evaluation, EvaluationJob, EvaluationJobTiming, EvaluationPlan, EvidenceUpload, EvaluationSubmission, Submission
 
 
 LEASE_SECONDS = 30
@@ -18,19 +19,50 @@ CERTIFIED_JOBS = ("execute_certified", "certified_retrieval")
 SCORING_JOBS = ("score_artifact", "score", "score_retrieval")
 EXPORT_JOBS = ("export", "feedback")
 PUBLICATION_JOBS = ("score_export", "client_trace", "run_event")
+CUTOVER_BLOCKERS = ("execution_queue", "certified_queue", "v1_pending_reviews")
+
+
+def external_cutover_report(db):
+    """只读迁移清单：分类计数，区分阻止切换与仅移交的记录。全程不写入。"""
+    job_counts = db.execute(select(EvaluationJob.kind, EvaluationJob.status, func.count())
+                            .group_by(EvaluationJob.kind, EvaluationJob.status)).all()
+
+    def pending(kinds):
+        return sum(number for kind, status, number in job_counts
+                   if kind in kinds and status in ("queued", "running"))
+
+    mode = func.json_extract(EvaluationPlan.snapshot, "$.execution_mode")
+    expiry = func.json_extract(EvaluationPlan.snapshot, "$.expires_at")
+    return {
+        "execution_queue": pending(EXECUTION_JOBS),
+        "certified_queue": pending(CERTIFIED_JOBS),
+        "cancelling_runs": db.scalar(select(func.count()).select_from(Evaluation).where(
+            Evaluation.status == "cancel_requested")) or 0,
+        "v1_pending_reviews": db.scalar(select(func.count()).select_from(Submission).where(
+            Submission.status == "pending",
+            ~select(EvaluationSubmission.id).where(EvaluationSubmission.id == Submission.id).exists(),
+        )) or 0,
+        "v2_pending_reviews": db.scalar(select(func.count()).select_from(EvaluationSubmission).where(
+            EvaluationSubmission.review_status == "pending")) or 0,
+        "active_local_plans": db.scalar(select(func.count()).select_from(EvaluationPlan).where(
+            mode != "external", expiry > datetime.now(timezone.utc).isoformat())) or 0,
+        "unfinished_uploads": db.scalar(select(func.count()).select_from(EvidenceUpload).where(
+            EvidenceUpload.archive.is_(None),
+            ~select(EvaluationSubmission.id).where(EvaluationSubmission.upload_id == EvidenceUpload.id).exists(),
+        )) or 0,
+        "export_backlog": pending(EXPORT_JOBS + PUBLICATION_JOBS),
+    }
 
 
 def check_external_cutover(db):
     """Refuse to strand work whose handler is absent from the new container."""
-    if db.scalar(select(EvaluationJob.id).where(
-        EvaluationJob.kind.in_(EXECUTION_JOBS + CERTIFIED_JOBS),
-        EvaluationJob.status.in_(("queued", "running")),
-    ).limit(1)) is not None:
+    report = external_cutover_report(db)
+    blockers = {name: report[name] for name in CUTOVER_BLOCKERS if report[name]}
+    if blockers.get("execution_queue") or blockers.get("certified_queue"):
+        print(json.dumps({"切换受阻": report}, ensure_ascii=False))
         raise RuntimeError("请先在旧版本完成或取消未结束的执行作业，再切换到 External。")
-    if db.scalar(select(Submission.id).where(
-        Submission.status == "pending",
-        ~select(EvaluationSubmission.id).where(EvaluationSubmission.id == Submission.id).exists(),
-    ).limit(1)) is not None:
+    if blockers.get("v1_pending_reviews"):
+        print(json.dumps({"切换受阻": report}, ensure_ascii=False))
         raise RuntimeError("请先在旧版本处理 v1 待审直报，再切换到 External。")
 
 
