@@ -25,17 +25,17 @@ from src.kb_core.tracing import redact_spans, valid_window
 from .dataset_service import accepted_task, public_tasks
 from .db import SessionLocal, engine
 from .evaluation_service import (
-    MAX_MANAGED_BUNDLE, _identifier, archive_submission, artifact_decision, expected_trials, score_submission, scoring_inputs,
+    _identifier, artifact_decision, score_submission, scoring_inputs,
 )
 from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, enqueue, fenced, finish, record_event,
+    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, fenced, finish, record_event,
 )
 from .evaluation_tracing import deliver_feedback, export_feedback, export_trace, schedule_trace
-from .evidence_store import managed_bundle
 from .models import (
     Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
     TrialAttempt,
 )
+from .seal_existing_evidence import _managed_submission, _ordered_trials, backfill_missing_seals
 from .verify_lm import active_config, gateway_env, online_config
 
 
@@ -77,47 +77,6 @@ def _mark_interrupted(db, evaluation_id, status):
         attempt.status = status
         attempt.detail = {"reason_code": "CANCELLED" if status == "cancelled" else "LEASE_LOST"}
         schedule_trace(db, attempt.trial_id, attempt.attempt, attempt.detail)
-
-
-def _ordered_trials(db, snapshot, evaluation_id):
-    rows = {(trial.task_id, trial.repeat_index): trial for trial in db.scalars(
-        select(EvaluationTrial).where(EvaluationTrial.evaluation_id == evaluation_id)
-    )}
-    return [rows[key] for key in expected_trials(snapshot) if key in rows]
-
-
-def archive_managed_run(db, submission, snapshot=None):
-    evaluation_id = submission.evaluation_id
-    if snapshot is None:
-        snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-    trials = _ordered_trials(db, snapshot, evaluation_id)
-    attempts_by_trial = {}
-    for attempt in db.scalars(
-        select(TrialAttempt).join(EvaluationTrial).where(EvaluationTrial.evaluation_id == evaluation_id)
-        .order_by(TrialAttempt.attempt)
-    ):
-        attempts_by_trial.setdefault(attempt.trial_id, []).append(attempt)
-    trace_rows = [{"task_id": trial.task_id, "repeat_index": trial.repeat_index, "execution_attempt": attempt.attempt,
-                   "status": attempt.status, "detail": attempt.detail}
-                  for trial in trials for attempt in attempts_by_trial.get(trial.id, ())]
-    archive, manifest = managed_bundle(snapshot, [trial.outcome for trial in trials if trial.outcome], trace_rows)
-    if sum(entry["size"] for entry in manifest["files"]) > MAX_MANAGED_BUNDLE:
-        raise ValueError("managed evidence bundle exceeds the size limit")
-    archive_submission(db, submission, archive, manifest)
-
-
-def _managed_submission(db, run):
-    submission_id = _identifier("sub", run.id)
-    if db.get(EvaluationSubmission, submission_id) is None:
-        snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
-        if snapshot.get("retrieval_binding"):
-            return
-        submission = EvaluationSubmission(id=submission_id, evaluation_id=run.id, plan_id=run.plan_id,
-                                          tenant=run.tenant, actor=run.actor, source="managed", trust_level="managed")
-        db.add(submission)
-        db.flush()
-        archive_managed_run(db, submission, snapshot)
-        enqueue(db, SCORING_JOBS[0], submission_id)
 
 
 def _finish_exec(session_factory, job, status):
@@ -447,6 +406,12 @@ def main():
             if args.once:
                 return
             if not active:
+                if args.kind == "score":
+                    try:
+                        if backfill_missing_seals():
+                            log.info("已补封缺失封存的旧托管记录")
+                    except Exception as exc:
+                        log.warning("旧证据补封失败 (%s)", type(exc).__name__)
                 time.sleep(1)
     engine.dispose()
 
