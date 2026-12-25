@@ -17,9 +17,9 @@
 | 09 | 简化后台审核和榜单页面 | ✅ 已提交 `4d8c107` | 榜单分组改 SQL DISTINCT、entries 轻量列查询；1000 档 P95 groups 2731→215ms、entries 624→505ms；UI 冲突重试测试 |
 | 10 | 修复体验场打开/停止回退 | ✅ 已提交 `3b0a32d` | 输入即预取会话分片：open P95 78→63ms；页内 stop dispatch P95 3.8→2.0ms；72×240 回放通过 |
 | 11 | 评分提交原子性与重评一致性 | ✅ 已提交 `e14c66d` | `_commit_score` 失租整事务回滚审计/导出/状态；4 项失败注入测试 |
-| 12 | 移除正式执行器 | ✅ 本地部分已提交 `92a3eb6` | Worker 仅 score/export；删除 5 个执行专用模块与执行测试；后端 122 passed、根测试 37 passed；G 现场检查与 Docker 无环境待验证 |
+| 12 | 移除正式执行器 | ✅ 本地部分已提交 `92a3eb6` | Worker 仅 score/export；删除 5 个执行专用模块与执行测试；后端 122 passed、根测试 37 passed；CI runtime（Docker/健康检查）pass；G 现场检查待验证 |
 | 13 | HTTP 契约与性能复测 | ✅ 已提交 `c661d4e` | contract-map 57+10+0；200 档 3 轮×100 次 1/8/32 并发 P95/吞吐全部在 04 的 5% 内；原始历史口径部分未达标，见下 |
-| 14 | 真实网关/容器恢复演练 | ⚠️ 本地项已提交 `21bd3f4`，真实环境阻塞 | 无 Docker / 真实网关 / 生产副本；按 RFC 标记阻塞，未以模拟结果替代 |
+| 14 | 真实网关/容器恢复演练 | ⚠️ 本地项已提交 `21bd3f4`，真实环境阻塞 | 本地 SQLite 副本演练通过；CI runtime（单容器/MLflow 认证/容器恢复）pass；真实 Gateway/生产副本/G 阻塞 |
 
 ## 已完成任务的验收证据
 
@@ -95,7 +95,7 @@
 - `evaluation_worker.py` 删除 execute/certified 分支、Trial 执行/续租/取消处理与 `runner` 参数；`main` choices 只留 `score`/`export`，`run_once` 只认这两种；历史补封通过 `seal_existing_evidence` 保留
 - 保留 `evaluation_queue` 中旧作业类型（升级检查/历史容量）、`runs_api` 旧请求幂等回放与取消、`src/harness` 体验场共用模块（cli_runner/probe/registry/paths/provider_config）
 - 删除 13 个只经旧执行 Worker 构数据的后端测试和 3 个 Pi 执行器/runner 测试；`test_sqlite_upgrade_and_worker_restart` 改为断言 execute/certified 入口被拒
-- 回归：后端 `122 passed, 1 skipped`；根目录 `37 passed, 23 subtests passed`；OpenAPI check 通过；Docker 命令不存在、G 现场数据不可得，二者与真实容器健康检查列为待验证
+- 回归：后端 `122 passed, 1 skipped`；根目录 `37 passed, 23 subtests passed`；OpenAPI check 通过；GitHub Actions `cli`（Ubuntu+Windows）、`e2e`（Ubuntu+Windows）、`contract`、`ui`、`runtime`（单容器/MLflow 认证/容器恢复）全部通过；本地无 Docker 命令仅做 `bash -n`；G 现场数据不可得，列为待验证
 
 ### 13 · HTTP 契约与性能复测（12-25）
 
@@ -108,9 +108,9 @@
 
 ### 14 · 真实网关/容器恢复演练（本地项完成，真实环境阻塞）
 
-- `bash -n docker/start.sh tests/test_docker_runtime.sh` 通过；`docker --version` 不存在（无 Docker 引擎），无法跑 `tests/test_docker_runtime.sh` 的容器启动/重建/健康检查
+- `bash -n docker/start.sh tests/test_docker_runtime.sh` 通过；本地 `docker --version` 不存在（无 Docker 引擎）；GitHub Actions `runtime` job（`tests/test_docker_runtime.sh`：单容器、MLflow 认证与容器恢复）已在 PR #13 通过
 - 本地副本演练 `restore_drill_local.py`：对开发库用 SQLite 在线备份到临时目录，`PRAGMA integrity_check=ok`，逐表 count 与内容摘要和源库一致，副本启动 FastAPI 后 `/healthz`、`/api/v1/leaderboard`、`/api/auth/session` 均 200；该开发库评测表为空，不能替代带历史答卷/评分/追踪的生产一致性副本
-- 未验证：真实 Verify LM 网关公开问答与覆盖率、MLflow 真服务联动、容器重建/回滚、进程异常退出后的租约与导出恢复、账号/令牌/旧题包/授权 Trace 在恢复副本上的完整访问
+- 未验证：真实 Verify LM 网关公开问答与覆盖率、MLflow 真服务联动、生产一致性副本上的账号/令牌/旧题包/授权 Trace 完整访问、生产进程异常退出与回滚；CI runtime 的容器检查不能替代真实网关与生产快照演练
 - 未验证（任务 12/G）：生产旧执行/认证队列排空证据、v1 待审为 0、仓外脚本清单、旧镜像与数据库/证据/MLflow 同一时间点快照；本环境无生产访问权限
 
 ## 07–14 明细（按依赖顺序）
@@ -143,5 +143,6 @@
 - 任务 04/05 两个提交的 SHA 已补记
 - 前端 esbuild 的 npm install-scripts 未批准（构建实际成功，CI 无影响）
 - 分支已推送 `refactor/astra-simplify` 并创建 PR #13；Issue #12 已更新勾选 01–11，并附 2026-12-25 进展评论（含未验证/阻塞项）
-- 任务 14 真实环境项、G 现场检查、Docker 健康检查：无环境，按 RFC 标记阻塞/待验证
+- 任务 14 真实网关/生产副本与 G 现场检查：无环境，按 RFC 标记阻塞/待验证；Docker/容器恢复由 GitHub Actions runtime job 覆盖（pass）
 - 任务 13 原始历史 P95/gzip 门槛中，题目列表 -57% 未达 ≥60%，榜单分组/明细跨环境不可比，主 JS gzip 口径不一致：不标通过
+- PR #13 的 GitHub Actions 全部通过（cli、e2e、contract、ui、runtime，push 与 pull_request 两套 run）
