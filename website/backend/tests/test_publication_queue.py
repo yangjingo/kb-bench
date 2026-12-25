@@ -1,7 +1,8 @@
 """第二阶段任务 08：正常导出、手动补同步与 --watch 共用持久发布队列。"""
 
 import threading
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
@@ -52,6 +53,11 @@ def _job_state(sessions, job_id):
         assert job is not None, job_id
         return {"status": job.status, "fence": job.fence, "lease_until": job.lease_until,
                 "payload": dict(job.payload)}
+
+
+def _as_utc(value):
+    assert value is not None
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def test_offline_writes_queue_and_manual_sync_drains_without_duplicates(evaluation_store, tmp_path):
@@ -327,6 +333,7 @@ def test_manual_score_sync_skips_completed_run_events_and_retries_failed_backoff
     assert len(tracking.search_runs([experiments[0].experiment_id])) == 1
     assert len(tracking.search_traces(locations=[experiments[0].experiment_id])) == 2
 
+
 def test_manual_trace_command_uses_queue_and_requires_current_approval(evaluation_store, tmp_path):
     from mlflow import MlflowClient
 
@@ -368,3 +375,217 @@ def test_manual_trace_command_uses_queue_and_requires_current_approval(evaluatio
     with pytest.raises(ValueError, match="approved"):
         export_traces_now(tracking, submission_id, session_factory=sessions)
     assert publish_approved_client_traces(tracking, session_factory=sessions) == 0
+
+
+def test_publication_heartbeat_keeps_blocked_trace_consumer_owned(
+        evaluation_store, tmp_path, monkeypatch):
+    from mlflow import MlflowClient
+
+    from app import mlflow_score_runs, submission_tracing
+    from app.mlflow_score_runs import drain_publication_queue, export_traces_now, run_publication_once
+
+    client, auth, sessions = evaluation_store
+    _, _, submission_id, _ = _approved_submission(client, auth, sessions)
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{(tmp_path / 'lease-heartbeat.db').as_posix()}")
+    with sessions() as db:
+        job, = db.query(EvaluationJob).filter(
+            EvaluationJob.resource_id == submission_id, EvaluationJob.kind == "client_trace").all()
+        job_id = job.id
+
+    # 先消费与租约无关的其它发布作业（review run_event 可能排在 client_trace 之后），
+    # 临时把目标作业的 lease 推远，避免 B 检查租约期间处理无关积压。
+    with sessions.begin() as db:
+        db.get(EvaluationJob, job_id).lease_until = datetime.now(timezone.utc) + timedelta(hours=1)
+    drain_publication_queue(tracking, session_factory=sessions)
+    with sessions.begin() as db:
+        parked = db.get(EvaluationJob, job_id)
+        assert parked.status == "queued" and parked.fence == 0
+        parked.lease_until = None
+
+    # 仍远短于默认 300s，但给心跳留出足够调度余量，避免测试自身因机器负载偶发失租。
+    lease_seconds = 2.0
+    monkeypatch.setattr(mlflow_score_runs, "PUBLICATION_LEASE_S", lease_seconds)
+    entered, release = threading.Event(), threading.Event()
+    original = submission_tracing.publish_submission_traces
+
+    def gated_publish(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=60), "test never released the trace consumer"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(submission_tracing, "publish_submission_traces", gated_publish)
+    outcome = {}
+
+    def consume():
+        try:
+            drain_publication_queue(tracking, session_factory=sessions)
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=consume, name="lease-heartbeat-consumer")
+    worker.start()
+    try:
+        assert entered.wait(timeout=30), "automatic consumer never reached client trace publication"
+        claimed = _job_state(sessions, job_id)
+        assert claimed["status"] == "running"
+
+        # 跨过原始租期：心跳必须持续续租，且不能改变 fence。
+        time.sleep(lease_seconds * 2.5)
+        renewed = _job_state(sessions, job_id)
+        assert renewed["status"] == "running"
+        assert renewed["fence"] == claimed["fence"]
+        assert _as_utc(renewed["lease_until"]) > _as_utc(claimed["lease_until"])
+        assert _as_utc(renewed["lease_until"]) > datetime.now(timezone.utc)
+
+        # 其他消费者入口不能领取仍由 A 持有的作业。
+        assert run_publication_once(tracking, session_factory=sessions) is False
+        assert drain_publication_queue(tracking, session_factory=sessions) == 0
+        busy = export_traces_now(tracking, submission_id, session_factory=sessions)
+        assert busy["status"] == "in_progress" and busy["job_id"] == job_id
+        after = _job_state(sessions, job_id)
+        assert after["status"] == "running"
+        assert after["fence"] == claimed["fence"]
+        assert _as_utc(after["lease_until"]) > datetime.now(timezone.utc)
+    finally:
+        release.set()
+        worker.join(timeout=90)
+
+    assert not worker.is_alive()
+    assert "error" not in outcome, repr(outcome.get("error"))
+    completed = _job_state(sessions, job_id)
+    assert completed["status"] == "completed"
+    assert completed["payload"]["export_status"] == "exported"
+    assert completed["fence"] == claimed["fence"]
+    experiments = [entry.experiment_id for entry in tracking.search_experiments()]
+    traces = tracking.search_traces(locations=experiments)
+    assert len(traces) == 2
+    assert len({trace.info.trace_id for trace in traces}) == 2
+
+
+def test_lost_publication_lease_stops_stale_trace_consumer_after_takeover(
+        evaluation_store, tmp_path, monkeypatch):
+    from mlflow import MlflowClient
+
+    from app import mlflow_score_runs, submission_tracing
+    from app.mlflow_score_runs import drain_publication_queue, run_publication_once
+
+    client, auth, sessions = evaluation_store
+    _, _, submission_id, _ = _approved_submission(client, auth, sessions)
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{(tmp_path / 'lease-lost.db').as_posix()}")
+    with sessions() as db:
+        job, = db.query(EvaluationJob).filter(
+            EvaluationJob.resource_id == submission_id, EvaluationJob.kind == "client_trace").all()
+        job_id = job.id
+
+    lease_seconds = 0.5
+    monkeypatch.setattr(mlflow_score_runs, "PUBLICATION_LEASE_S", lease_seconds)
+    entered, release = threading.Event(), threading.Event()
+    original = submission_tracing._write_trace
+    calls = []
+
+    def gated_write_trace(*args, **kwargs):
+        call = len(calls)
+        calls.append(call)
+        written = original(*args, **kwargs)
+        if call == 0:
+            entered.set()
+            assert release.wait(timeout=60), "test never released the stale trace consumer"
+        return written
+
+    monkeypatch.setattr(submission_tracing, "_write_trace", gated_write_trace)
+    outcome = {}
+
+    def consume():
+        try:
+            drain_publication_queue(tracking, session_factory=sessions)
+        except BaseException as error:
+            outcome["error"] = error
+
+    worker = threading.Thread(target=consume, name="lease-lost-consumer")
+    worker.start()
+    try:
+        assert entered.wait(timeout=30), "automatic consumer never wrote the first trace"
+        stale = _job_state(sessions, job_id)
+        assert stale["status"] == "running"
+        experiments = [entry.experiment_id for entry in tracking.search_experiments()]
+        assert len(tracking.search_traces(locations=experiments)) == 1
+
+        # 模拟消费者停滞后租期已过：心跳在下一个 tick 发现 UPDATE 落空。
+        with sessions.begin() as db:
+            db.get(EvaluationJob, job_id).lease_until = datetime.now(timezone.utc) - timedelta(seconds=5)
+        time.sleep(lease_seconds * 1.6)
+        expired = _job_state(sessions, job_id)
+        assert expired["status"] == "running"
+        assert _as_utc(expired["lease_until"]) < datetime.now(timezone.utc)
+
+        # B 在 A 仍被阻塞时接管；原 fence 的续租与写入均失效。
+        assert run_publication_once(tracking, session_factory=sessions) is True
+        taken_over = _job_state(sessions, job_id)
+        assert taken_over["status"] == "completed"
+        assert taken_over["fence"] == stale["fence"] + 1
+        assert taken_over["payload"]["export_status"] == "exported"
+        assert taken_over["payload"]["exported_traces"] == 1
+        calls_after_takeover = len(calls)
+    finally:
+        release.set()
+        worker.join(timeout=90)
+
+    assert not worker.is_alive()
+    assert "error" not in outcome, repr(outcome.get("error"))
+    # A 被放行后在第二条 Trace 前的 lease_guard 失租抛错，没有继续写入或覆盖终态。
+    assert len(calls) == calls_after_takeover
+    final = _job_state(sessions, job_id)
+    assert final["status"] == "completed"
+    assert final["fence"] == taken_over["fence"]
+    assert final["payload"] == taken_over["payload"]
+    traces = tracking.search_traces(locations=experiments)
+    assert len(traces) == 2
+    assert len({trace.info.trace_id for trace in traces}) == 2
+
+
+def test_partial_trace_export_retry_only_sends_missing_trace(evaluation_store, tmp_path, monkeypatch):
+    from mlflow import MlflowClient
+
+    from app import submission_tracing
+    from app.mlflow_score_runs import drain_publication_queue, export_traces_now
+
+    client, auth, sessions = evaluation_store
+    _, _, submission_id, _ = _approved_submission(client, auth, sessions)
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{(tmp_path / 'partial-trace.db').as_posix()}")
+    with sessions() as db:
+        job, = db.query(EvaluationJob).filter(
+            EvaluationJob.resource_id == submission_id, EvaluationJob.kind == "client_trace").all()
+        job_id = job.id
+
+    original = submission_tracing._write_trace
+    calls = []
+
+    def lost_confirmation(*args, **kwargs):
+        calls.append(1)
+        written = original(*args, **kwargs)
+        if len(calls) == 1:
+            raise RuntimeError("confirmation lost after writing the first trace")
+        return written
+
+    monkeypatch.setattr(submission_tracing, "_write_trace", lost_confirmation)
+    drain_publication_queue(tracking, session_factory=sessions)
+
+    failed = _job_state(sessions, job_id)
+    assert failed["status"] == "queued"
+    assert failed["payload"]["export_status"] == "publication_failed"
+    assert len(calls) == 1
+    experiments = [entry.experiment_id for entry in tracking.search_experiments()]
+    assert len(tracking.search_traces(locations=experiments)) == 1
+
+    # 手动补同步立即重试同一持久作业：已写入的首条 Trace 不重复发送，只补缺失的一条。
+    exported = export_traces_now(tracking, submission_id, session_factory=sessions)
+    assert exported["exported_traces"] == 1
+    assert len(calls) == 3
+    completed = _job_state(sessions, job_id)
+    assert completed["status"] == "completed"
+    assert completed["payload"]["export_status"] == "exported"
+    assert completed["fence"] == failed["fence"] + 1
+    traces = tracking.search_traces(locations=experiments)
+    assert len(traces) == 2
+    assert len({trace.info.trace_id for trace in traces}) == 2

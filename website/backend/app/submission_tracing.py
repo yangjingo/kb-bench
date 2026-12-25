@@ -84,13 +84,15 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
 
 
 def publish_submission_traces(client, submission_id, *, session_factory=SessionLocal,
-                              expected_assessment_id=None, expected_revision=None):
+                              expected_assessment_id=None, expected_revision=None, lease_guard=None):
     from mlflow import set_tracking_uri
     from mlflow.entities import Metric
 
     from .mlflow_score_runs import find_score_run, sync_judgements
 
     set_tracking_uri(client.tracking_uri)
+    if lease_guard is not None:
+        lease_guard()
     with session_factory.begin() as db:
         submission = db.get(EvaluationSubmission, submission_id)
         if expected_revision is not None and (submission is None or submission.review_revision != expected_revision
@@ -126,6 +128,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         tasks = {t["id"]: t for t in snapshot["tasks"]} if "judge" in snapshot else {}
         observed = exported = token_observed = input_tokens = output_tokens = 0
         for trial, row in rows.items():
+            if lease_guard is not None:
+                lease_guard()
             record = records.get(trace_attempt(row))
             steps = record["steps"] if record else ()
             if steps:
@@ -144,6 +148,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
                 exported += _write_trace(client, run, submission_id, artifact.sha256, trial, row, window, usage,
                                          steps, tasks.get(trial[0]))
         if tasks:
+            if lease_guard is not None:
+                lease_guard()
             sync_judgements(db, client, run, submission_id)
         expected = score.summary["total"]
         metrics = {"client_trace_observed_trials": observed, "client_trace_coverage_pct": 100 * observed / expected,
@@ -156,6 +162,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
             metrics["total_duration_ms"] = duration
         timestamp = int((score.created_at if score.created_at.tzinfo else
                          score.created_at.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+        if lease_guard is not None:
+            lease_guard()
         client.log_batch(run.run_id, metrics=[Metric(name, value, timestamp, 0) for name, value in metrics.items()])
         return {"submission_id": submission_id, "run_id": run.run_id, "exported_traces": exported, **metrics}
 

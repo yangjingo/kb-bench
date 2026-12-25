@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -32,6 +32,7 @@ SCORE_EXPERIMENT_KIND = "custom_model_development"
 CLAIM_TTL_S = 60.0
 WAIT_DEADLINE_S = 90.0
 POLL_INTERVAL_S = 0.25
+PUBLICATION_LEASE_S = 300.0
 
 
 def _experiment(client, name):
@@ -105,15 +106,19 @@ def _claim_creation(engine, key, owner):
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         row = connection.exec_driver_sql(
-            "SELECT claimed_at, run_id, owner FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+            "SELECT claimed_at, run_id, owner, pending_since FROM mlflow_run_claims WHERE key = ?",
+            (key,)).fetchone()
         if row is None:
             connection.exec_driver_sql(
                 "INSERT INTO mlflow_run_claims (key, claimed_at, run_id, owner) VALUES (?, ?, NULL, ?)",
                 (key, now, owner))
             return "owner", None
-        claimed_at, run_id, _current_owner = row
+        claimed_at, run_id, current_owner, pending_since = row
         if run_id:
             return "recorded", run_id
+        if pending_since is not None:
+            # 上次创建请求可能已被远端接受，任何进程都不能仅凭租约到期再次创建。
+            return "reconcile", current_owner
         if claimed_at < cutoff:
             changed = connection.exec_driver_sql(
                 "UPDATE mlflow_run_claims SET claimed_at = ?, owner = ? "
@@ -122,43 +127,104 @@ def _claim_creation(engine, key, owner):
         return "waiting", None
 
 
+def _verify_owner(engine, key, owner):
+    """创建 Run 前在同一短事务里确认 owner 未失租并续租；返回当前状态。"""
+    cutoff = time.time() - CLAIM_TTL_S
+    now = time.time()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        row = connection.exec_driver_sql(
+            "SELECT claimed_at, run_id, owner, pending_since FROM mlflow_run_claims WHERE key = ?",
+            (key,)).fetchone()
+        if row is None:
+            return "missing", None
+        claimed_at, run_id, current_owner, pending_since = row
+        if run_id:
+            return "recorded", run_id
+        if pending_since is not None:
+            return "reconcile", current_owner
+        if current_owner != owner:
+            return "lost", None
+        if claimed_at < cutoff:
+            return "expired", None
+        connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET claimed_at = ? "
+            "WHERE key = ? AND owner = ? AND run_id IS NULL", (now, key, owner))
+        return "owner", None
+
+
 def _record_claim(engine, key, owner, run_id):
     with engine.begin() as connection:
         return connection.exec_driver_sql(
-            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ? "
+            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ?, pending_since = NULL "
             "WHERE key = ? AND owner = ? AND run_id IS NULL",
             (run_id, time.time(), key, owner)).rowcount == 1
+
+
+def _record_found_run(engine, key, run_id):
+    """按 key 查到已有 Run 时回填 claim（含 pending 对账），不依赖调用者是否仍是 owner。"""
+    with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        row = connection.exec_driver_sql(
+            "SELECT owner, run_id FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+        if row is None or row[1] is not None or not row[0]:
+            return False
+        changed = connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ?, pending_since = NULL "
+            "WHERE key = ? AND owner = ? AND run_id IS NULL",
+            (run_id, time.time(), key, row[0])).rowcount
+        return changed == 1
 
 
 def _release_claim(engine, key, owner):
     """创建失败时归还选举权；已记录 run_id 的行保留供崩溃恢复查回。"""
     with engine.begin() as connection:
         return connection.exec_driver_sql(
-            "DELETE FROM mlflow_run_claims WHERE key = ? AND owner = ? AND run_id IS NULL",
+            "DELETE FROM mlflow_run_claims WHERE key = ? AND owner = ? "
+            "AND run_id IS NULL AND pending_since IS NULL",
             (key, owner)).rowcount == 1
+
+
+def _mark_uncertain(engine, key, owner):
+    """创建请求可能已发出但结果未知：保留 claim 等待按 key 对账，禁止再次创建。"""
+    now = time.time()
+    with engine.begin() as connection:
+        return connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET pending_since = ?, claimed_at = ? "
+            "WHERE key = ? AND owner = ? AND run_id IS NULL",
+            (now, now, key, owner)).rowcount == 1
+
+
+def _creation_outcome_unknown(error):
+    # 本地参数错误不可能已经发到远端；其余异常都可能发生在远端接受之后。
+    return not isinstance(error, (TypeError, ValueError, KeyError))
 
 
 @contextmanager
 def _renew_claim(engine, key, owner):
     """远端调用期间按 CLAIM_TTL_S/3 续租；失去 owner 后不再更新。"""
     stop = threading.Event()
+    lost = threading.Event()
     interval = max(0.05, CLAIM_TTL_S / 3)
 
     def heartbeat():
         while not stop.wait(interval):
             try:
                 with engine.begin() as connection:
-                    connection.exec_driver_sql(
+                    changed = connection.exec_driver_sql(
                         "UPDATE mlflow_run_claims SET claimed_at = ? "
                         "WHERE key = ? AND owner = ? AND run_id IS NULL",
-                        (time.time(), key, owner))
+                        (time.time(), key, owner)).rowcount
+                if not changed:
+                    lost.set()
+                    return
             except Exception as error:  # 续租失败不应杀掉业务线程；下一次 tick 会再试
                 log.warning("MLflow Run claim heartbeat failed (%s)", type(error).__name__)
 
     thread = threading.Thread(target=heartbeat, name="mlflow-claim-heartbeat", daemon=True)
     thread.start()
     try:
-        yield
+        yield lost
     finally:
         stop.set()
         thread.join(timeout=5)
@@ -169,30 +235,53 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
     experiment = _experiment(client, name)
     if experiment is None:
         return None
+    engine = db.bind
     run = _lookup(client, experiment, key)
     if run:
+        _record_found_run(engine, key, run.info.run_id)
         return run
-    engine = db.bind
     deadline = time.monotonic() + WAIT_DEADLINE_S
     while True:
         owner = secrets.token_hex(16)
-        state, recorded = _claim_creation(engine, key, owner)
+        state, value = _claim_creation(engine, key, owner)
         if state == "recorded":
-            return client.get_run(recorded)
+            return client.get_run(value)
+        if state == "reconcile":
+            run = _lookup(client, experiment, key)
+            if run:
+                _record_found_run(engine, key, run.info.run_id)
+                return run
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"MLflow Run 创建结果待对账（{key}）")
+            time.sleep(POLL_INTERVAL_S)
+            continue
         if state == "owner":
-            with _renew_claim(engine, key, owner):
+            with _renew_claim(engine, key, owner) as lost:
                 try:
                     # 前任可能在回写前崩溃：按原键优先查回，绝不重复创建。
                     run = _lookup(client, experiment, key)
                     if run:
-                        _record_claim(engine, key, owner, run.info.run_id)
+                        if not _record_claim(engine, key, owner, run.info.run_id):
+                            _record_found_run(engine, key, run.info.run_id)
                         return run
+                    if lost.is_set():
+                        continue
+                    verified, recorded = _verify_owner(engine, key, owner)
+                    if verified == "recorded":
+                        return client.get_run(recorded)
+                    if verified != "owner":
+                        continue
                     tags = {"kb_score_key": key, "kb_submission_id": submission_id}
                     if evaluation_id:
                         tags["kb_evaluation_id"] = evaluation_id
                     config = snapshot["agent_config"]
                     title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
-                    run = client.create_run(experiment, run_name=title, tags=tags)
+                    try:
+                        run = client.create_run(experiment, run_name=title, tags=tags)
+                    except BaseException as error:
+                        if _creation_outcome_unknown(error):
+                            _mark_uncertain(engine, key, owner)
+                        raise
                     if not _record_claim(engine, key, owner, run.info.run_id):
                         raise RuntimeError("MLflow Run 创建所有权已失效")
                     return run
@@ -205,6 +294,7 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
         time.sleep(POLL_INTERVAL_S)
         run = _lookup(client, experiment, key)
         if run:
+            _record_found_run(engine, key, run.info.run_id)
             return run
 
 
@@ -410,12 +500,64 @@ def recover_publication_jobs(*, session_factory=SessionLocal):
                 enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
 
 
+class PublicationLeaseLost(Exception):
+    pass
+
+
+@contextmanager
+def _publication_lease(session_factory, job, lease_seconds):
+    """发布作业执行期间按 lease/3 续租；失租后拒绝后续远端写入与终态提交。"""
+    stop = threading.Event()
+    lost = threading.Event()
+    interval = max(0.05, lease_seconds / 3)
+
+    def renew():
+        now = datetime.now(timezone.utc)
+        with session_factory.begin() as db:
+            changed = db.execute(update(EvaluationJob).where(
+                EvaluationJob.id == job.id, EvaluationJob.fence == job.fence,
+                EvaluationJob.status == "running", EvaluationJob.lease_until > now,
+            ).values(lease_until=now + timedelta(seconds=lease_seconds))).rowcount
+        if not changed:
+            lost.set()
+            return False
+        return True
+
+    def heartbeat():
+        while not stop.wait(interval):
+            if lost.is_set():
+                return
+            try:
+                renew()
+            except Exception as error:  # 短暂数据库错误下一 tick 再试
+                log.warning("Publication lease heartbeat failed (%s)", type(error).__name__)
+
+    def check():
+        if lost.is_set():
+            raise PublicationLeaseLost(job.id)
+        try:
+            ok = renew()
+        except Exception as error:
+            raise PublicationLeaseLost(job.id) from error
+        if not ok:
+            raise PublicationLeaseLost(job.id)
+
+    thread = threading.Thread(target=heartbeat, name="publication-lease-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield check
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
 def run_publication_once(client, *, session_factory=SessionLocal):
     """Claim one durable publication; recheck permission before exporting evidence."""
     from .submission_tracing import publish_submission_traces
 
+    lease_seconds = PUBLICATION_LEASE_S
     with session_factory() as db:
-        job = claim(db, PUBLICATION_JOBS, lease_seconds=300)
+        job = claim(db, PUBLICATION_JOBS, lease_seconds=lease_seconds)
     if job is None:
         return False
     if "export_status" in job.payload or "last_error" in job.payload:
@@ -428,36 +570,42 @@ def run_publication_once(client, *, session_factory=SessionLocal):
                 EvaluationJob.status == "running",
             ).values(payload=clean_payload))
     try:
-        result = {"export_status": "skipped"}
-        with session_factory.begin() as db:
-            submission = db.get(EvaluationSubmission, job.resource_id)
-            snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-            public = snapshot["visibility"] == "public"
-            if public and job.kind == "run_event" and "judge" in snapshot:
-                result = _publish_event(db, client, submission, snapshot, job)
-            if public and job.kind == "score_export":
-                score = db.get(AssessmentSet, job.payload["assessment_set_id"])
-                if score.submission_id != submission.id:
-                    raise ValueError("assessment belongs to a different submission")
-                target = _publish(db, client, score, submission, snapshot)
-                if not target:
-                    raise RuntimeError("MLflow score experiment unavailable")
-                result = {"export_status": "exported", "mlflow_run_id": target}
-        if public and job.kind == "client_trace":
-            published = publish_submission_traces(
-                client, job.resource_id, session_factory=session_factory,
-                expected_assessment_id=job.payload["assessment_set_id"],
-                expected_revision=job.payload["review_revision"],
-            )
-            if published is not None:
-                result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
-                          "observed_trials": published["client_trace_observed_trials"],
-                          "exported_traces": published["exported_traces"], "publication": published}
-        with session_factory.begin() as db:
-            payload = {**job.payload, **result}
-            payload.pop("last_error", None)
-            if not finish(db, job, payload=payload):
-                raise RuntimeError("publication lease lost")
+        with _publication_lease(session_factory, job, lease_seconds) as lease_check:
+            result = {"export_status": "skipped"}
+            with session_factory.begin() as db:
+                submission = db.get(EvaluationSubmission, job.resource_id)
+                snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
+                public = snapshot["visibility"] == "public"
+                if public and job.kind == "run_event" and "judge" in snapshot:
+                    lease_check()
+                    result = _publish_event(db, client, submission, snapshot, job)
+                if public and job.kind == "score_export":
+                    score = db.get(AssessmentSet, job.payload["assessment_set_id"])
+                    if score.submission_id != submission.id:
+                        raise ValueError("assessment belongs to a different submission")
+                    lease_check()
+                    target = _publish(db, client, score, submission, snapshot)
+                    if not target:
+                        raise RuntimeError("MLflow score experiment unavailable")
+                    result = {"export_status": "exported", "mlflow_run_id": target}
+            if public and job.kind == "client_trace":
+                published = publish_submission_traces(
+                    client, job.resource_id, session_factory=session_factory,
+                    expected_assessment_id=job.payload["assessment_set_id"],
+                    expected_revision=job.payload["review_revision"],
+                    lease_guard=lease_check,
+                )
+                if published is not None:
+                    result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
+                              "observed_trials": published["client_trace_observed_trials"],
+                              "exported_traces": published["exported_traces"], "publication": published}
+            with session_factory.begin() as db:
+                payload = {**job.payload, **result}
+                payload.pop("last_error", None)
+                if not finish(db, job, payload=payload):
+                    raise PublicationLeaseLost(job.id)
+    except PublicationLeaseLost:
+        log.info("publication lease lost for %s", job.id)
     except Exception as error:
         log.warning("Publication %s deferred (%s)", job.id, type(error).__name__)
         with session_factory.begin() as db:

@@ -67,6 +67,7 @@ class MlflowRunClaim(Base):
     claimed_at: Mapped[float] = mapped_column(Float)
     run_id: Mapped[str | None] = mapped_column(String(64))
     owner: Mapped[str | None] = mapped_column(String(64))
+    pending_since: Mapped[float | None] = mapped_column(Float)
 
 
 class Content(Base):

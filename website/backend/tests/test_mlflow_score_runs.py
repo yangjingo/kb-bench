@@ -43,16 +43,20 @@ class CrashAfterCreate(Exception):
 class FakeClient:
     """MLflow 假客户端：可控挂起、延迟与建 Run 后崩溃。"""
 
-    def __init__(self, *, delay=0.0, gate=None, crash_after_create=False):
+    def __init__(self, *, delay=0.0, gate=None, crash_after_create=False,
+                 raise_after_create=None):
         self.delay = delay
         self.gate = gate
         self.crash_after_create = crash_after_create
+        self.raise_after_create = raise_after_create
         self.lock = threading.Lock()
         self.experiments = {}
-        self.runs = {}
+        self.runs = {}  # key -> 按创建顺序排列的 Run；重复创建会保留而不是互相覆盖
         self.created = []
         self.create_calls = 0
         self.entered_create = threading.Event()
+        self.hidden_lookups = 0  # 接下来多少次 search_runs 暂时看不到已存在的 Run
+        self.search_hook = None  # 可选的 lookup 钩子；取完快照后调用，便于制造陈旧结果
 
     def get_experiment_by_name(self, name):
         return self.experiments.get(name)
@@ -69,8 +73,15 @@ class FakeClient:
 
     def search_runs(self, experiment_ids, filter_string="", max_results=2):
         key = filter_string.split("= '")[1].rstrip("'")
-        run = self.runs.get(key)
-        return [run] if run else []
+        with self.lock:
+            if self.hidden_lookups:
+                self.hidden_lookups -= 1
+                matches = []
+            else:
+                matches = list(self.runs.get(key, []))
+        if self.search_hook is not None:
+            self.search_hook(key)
+        return matches[:max_results]
 
     def create_run(self, experiment, run_name="", tags=None):
         with self.lock:
@@ -81,17 +92,21 @@ class FakeClient:
         if self.delay:
             time.sleep(self.delay)
         with self.lock:
-            run = FakeRun(f"run-{len(self.runs) + 1}", tags or {})
-            self.runs[tags["kb_score_key"]] = run
+            run = FakeRun(f"run-{len(self.created) + 1}", tags or {})
+            self.runs.setdefault(tags["kb_score_key"], []).append(run)
             self.created.append(run)
         if self.crash_after_create:
             raise CrashAfterCreate
+        if self.raise_after_create is not None:
+            raise self.raise_after_create
         return run
 
     def get_run(self, run_id):
-        for run in self.runs.values():
-            if run.info.run_id == run_id:
-                return run
+        with self.lock:
+            for runs in self.runs.values():
+                for run in runs:
+                    if run.info.run_id == run_id:
+                        return run
         if run_id.startswith("run-"):
             return FakeRun(run_id, {})  # 模拟真实 MLflow：按 id 取回远端已有 Run
         raise ValueError(run_id)
@@ -114,7 +129,8 @@ def _consume(sessions, client, tenant="tenant-a", submission_id="sub_1", **kwarg
 def _claim_row(engine, key):
     with engine.connect() as connection:
         row = connection.exec_driver_sql(
-            "SELECT owner, run_id FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+            "SELECT owner, run_id, pending_since FROM mlflow_run_claims WHERE key = ?",
+            (key,)).fetchone()
     return None if row is None else tuple(row)
 
 
@@ -233,6 +249,7 @@ def test_active_creator_renews_claim_across_ttl(business_db, monkeypatch):
 
     active_claim = _claim_row(engine, key)
     assert active_claim is not None and active_claim[0] and active_claim[1] is None
+    assert active_claim[2] is None
     waiter = threading.Thread(target=consume, args=("b",))
     waiter.start()
     time.sleep(0.6)  # 旧实现中 B 会在此窗口内接管并进入 create_run。
@@ -263,14 +280,105 @@ def test_stale_owner_cannot_overwrite_or_release_new_claim(business_db):
     assert mlflow_score_runs._claim_creation(engine, key, "owner-b") == ("owner", None)
 
     assert mlflow_score_runs._record_claim(engine, key, "owner-a", "run-a") is False
-    assert _claim_row(engine, key) == ("owner-b", None), "A must not overwrite B's claim"
+    assert _claim_row(engine, key) == ("owner-b", None, None), "A must not overwrite B's claim"
     assert mlflow_score_runs._release_claim(engine, key, "owner-a") is False
-    assert _claim_row(engine, key) == ("owner-b", None), "A must not release B's claim"
+    assert _claim_row(engine, key) == ("owner-b", None, None), "A must not release B's claim"
 
     assert mlflow_score_runs._record_claim(engine, key, "owner-b", "run-b") is True
-    assert _claim_row(engine, key) == ("owner-b", "run-b")
+    assert _claim_row(engine, key) == ("owner-b", "run-b", None)
 
     # B 已记录结果后，A 的迟到操作仍不能删除或覆盖。
     assert mlflow_score_runs._release_claim(engine, key, "owner-a") is False
     assert mlflow_score_runs._record_claim(engine, key, "owner-a", "run-a") is False
-    assert _claim_row(engine, key) == ("owner-b", "run-b")
+    assert _claim_row(engine, key) == ("owner-b", "run-b", None)
+
+
+def test_stale_empty_lookup_cannot_create_after_ownership_loss(business_db):
+    """旧 owner 的第二次 lookup 返回陈旧空结果时已失租：create 前校验阻止重复 Run。"""
+    engine, sessions = business_db
+    key = _identity("tenant-a", "sub_1", SNAPSHOT, SCORE)[1]
+    client = FakeClient()
+    at_stale_lookup = threading.Event()
+    release_stale_lookup = threading.Event()
+    owner_thread = {}
+    owner_lookups = [0]
+
+    def block_owner_lookup(lookup_key):
+        # 第一次 lookup 在选举前；第二次在成为 owner 后、create 前。
+        if threading.current_thread() is not owner_thread["thread"]:
+            return
+        owner_lookups[0] += 1
+        if owner_lookups[0] == 2:
+            at_stale_lookup.set()
+            assert release_stale_lookup.wait(timeout=30), "test never released the stale lookup"
+
+    client.search_hook = block_owner_lookup
+    outcome = {}
+
+    def owner():
+        try:
+            outcome["run"] = _consume(sessions, client)
+        except BaseException as error:  # pragma: no cover - surfaced via assertion below
+            outcome["error"] = error
+
+    stale_owner = threading.Thread(target=owner)
+    owner_thread["thread"] = stale_owner
+    stale_owner.start()
+    assert at_stale_lookup.wait(timeout=10), "owner never reached the post-claim lookup"
+    claim_a = _claim_row(engine, key)
+    assert claim_a is not None and claim_a[0] and claim_a[1] is None and claim_a[2] is None
+
+    # A 卡在陈旧 lookup 内（心跳间隔为 TTL/3，默认 20s，不会在测试窗口内续租）。
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET claimed_at = ? WHERE key = ?",
+            (time.time() - mlflow_score_runs.CLAIM_TTL_S - 1, key))
+    run_b = _consume(sessions, client)
+    claim_b = _claim_row(engine, key)
+    assert claim_b is not None and claim_b[0] not in (None, claim_a[0])
+    assert claim_b[1] == run_b.info.run_id and claim_b[2] is None
+    assert client.create_calls == 1, "B should be the only creator"
+    assert [run.info.run_id for run in client.runs[key]] == [run_b.info.run_id]
+
+    release_stale_lookup.set()
+    stale_owner.join(timeout=30)
+    assert not stale_owner.is_alive()
+    assert "error" not in outcome, f"stale owner failed: {outcome.get('error')!r}"
+    assert outcome["run"].info.run_id == run_b.info.run_id
+    assert client.create_calls == 1, "the stale owner must not call create_run"
+    assert len(client.created) == 1
+    assert _claim_row(engine, key) == claim_b, "the stale owner must not touch B's recorded claim"
+    assert [run.info.run_id for run in client.runs[key]] == [run_b.info.run_id]
+
+
+def test_timed_out_create_reconciles_without_duplicate_run(business_db, monkeypatch):
+    """create 结果未知时保留 pending claim：只按 key 对账，恢复可见后回写原 Run。"""
+    engine, sessions = business_db
+    monkeypatch.setattr(mlflow_score_runs, "WAIT_DEADLINE_S", 0.4)
+    monkeypatch.setattr(mlflow_score_runs, "POLL_INTERVAL_S", 0.05)
+    key = _identity("tenant-a", "sub_1", SNAPSHOT, SCORE)[1]
+    client = FakeClient(raise_after_create=TimeoutError("mlflow create timed out"))
+    with pytest.raises(TimeoutError):
+        _consume(sessions, client)
+    assert client.create_calls == 1
+    assert len(client.created) == 1
+    run_id = client.created[0].info.run_id
+    owner, recorded, pending = _claim_row(engine, key)
+    assert owner and recorded is None and pending is not None
+
+    # 远端已保存 Run，但接下来的查询暂时看不到它：对账期间不得再次 create。
+    client.hidden_lookups = 10 ** 9
+    with pytest.raises(TimeoutError):
+        _consume(sessions, client)
+    assert client.create_calls == 1, "pending reconciliation must never create another run"
+    assert _claim_row(engine, key) == (owner, None, pending)
+    assert [run.info.run_id for run in client.runs[key]] == [run_id]
+
+    # 本次 consume 的首次 lookup 仍为空，随后恢复可见：走对账回写并清空 pending_since。
+    client.hidden_lookups = 1
+    recovered = _consume(sessions, client)
+    assert recovered.info.run_id == run_id
+    assert client.create_calls == 1
+    assert len(client.created) == 1
+    assert [run.info.run_id for run in client.runs[key]] == [run_id]
+    assert _claim_row(engine, key) == (owner, run_id, None)
