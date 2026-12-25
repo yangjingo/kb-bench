@@ -1068,7 +1068,10 @@ def test_public_score_revisions_are_native_mlflow_runs(evaluation_store, tmp_pat
     assert runs[0].data.metrics["pass_rate_pct"] == 100 and runs[0].data.metrics["expected_trials"] == 1
     assert runs[0].data.params["harness"] == "Pi"
     assert runs[0].data.params["environment_protocol"] == "external"
-    assert "answer-" not in repr(runs[0].data) and not tracking.list_artifacts(runs[0].info.run_id)
+    # 手动补同步与自动导出共用队列后，同一 Run 也会收到既有事件记录；其中不得含参考答案。
+    events = [event for stage in ("archive", "judge") for event in _events(tracking, runs[0], stage)]
+    assert "answer-" not in repr(runs[0].data) and "answer-" not in repr(events)
+    assert {item.path for item in tracking.list_artifacts(runs[0].info.run_id)} == {"events"}
     tracking.delete_experiment(experiment_id)
     published = set()
     assert publish_scores(tracking, published, session_factory=sessions) == 0

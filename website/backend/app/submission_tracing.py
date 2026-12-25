@@ -4,7 +4,7 @@ import logging
 from datetime import timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
@@ -15,8 +15,9 @@ from src.kb_core.tracing import SPAN_KINDS
 from .db import SessionLocal
 from .evaluation_service import BundleReference, load_artifact, verify_bundle
 from .evaluation_tracing import trace_secrets, trial_io
+from .evaluation_queue import PUBLICATION_JOBS
 from .evidence_store import bundle_duration_ms
-from .models import AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 
 
 log = logging.getLogger(__name__)
@@ -160,11 +161,15 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         return {"submission_id": submission_id, "run_id": run.run_id, "exported_traces": exported, **metrics}
 
 
-def publish_approved_client_traces(client, published, *, session_factory=SessionLocal):
+def publish_approved_client_traces(client, published=None, *, session_factory=SessionLocal):
     # Judge plans can reconstruct each question and answer without a client trace file.
+    from .mlflow_score_runs import _rearm, drain_publication_queue, enqueue_publication
+
+    published = set() if published is None else published
     has_judge = func.json_type(EvaluationPlan.snapshot, "$.judge") == "object"
     statement = (
-        select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, has_judge, SubmissionArtifact.manifest)
+        select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, EvaluationSubmission.review_revision,
+               has_judge, SubmissionArtifact.manifest)
         .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
         .join(EvaluationPlan, EvaluationPlan.id == EvaluationSubmission.plan_id)
         .where(EvaluationSubmission.evaluation_id.is_(None),
@@ -173,16 +178,29 @@ def publish_approved_client_traces(client, published, *, session_factory=Session
                EvaluationPlan.snapshot["visibility"].as_string() == "public")
     )
     with session_factory() as db:
-        pending = [(submission_id, assessment_id) for submission_id, assessment_id, judged, manifest in db.execute(statement)
+        pending = [(submission_id, assessment_id, revision)
+                   for submission_id, assessment_id, revision, judged, manifest in db.execute(statement)
                    if (submission_id, assessment_id) not in published
                    and (judged or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]))]
+    if not pending:
+        return 0
+    jobs = []
+    with session_factory.begin() as db:
+        for submission_id, assessment_id, revision in pending:
+            job_id = enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
+            jobs.append((submission_id, assessment_id, job_id))
+        _rearm(db, [job_id for _, _, job_id in jobs])
+        # 手动补同步同时唤醒该提交积压的评分与事件作业，仍由同一个消费入口按序处理。
+        db.execute(update(EvaluationJob).where(
+            EvaluationJob.resource_id.in_(sorted({submission_id for submission_id, _, _ in jobs})),
+            EvaluationJob.kind.in_(PUBLICATION_JOBS),
+        ).values(status="queued", lease_until=None))
+    drain_publication_queue(client, session_factory=session_factory)
     total = 0
-    for submission_id, assessment_id in pending:
-        try:
-            result = publish_submission_traces(client, submission_id, session_factory=session_factory)
-        except Exception as error:
-            log.warning("Approved client Trace synchronization deferred for %s (%s)", submission_id, type(error).__name__)
-            continue
-        published.add((submission_id, assessment_id))
-        total += result["exported_traces"]
+    with session_factory() as db:
+        for submission_id, assessment_id, job_id in jobs:
+            job = db.get(EvaluationJob, job_id)
+            if job and job.status == "completed" and job.payload.get("export_status") == "exported":
+                published.add((submission_id, assessment_id))
+                total += job.payload.get("exported_traces", 0)
     return total

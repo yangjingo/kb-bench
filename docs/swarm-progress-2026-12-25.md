@@ -2,7 +2,7 @@
 
 2026-12-25 · 分支 `refactor/astra-simplify` · 总跟踪 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12)
 
-## 总览：7/14 已提交，7 待开发
+## 总览：8/14 已提交，6 待开发
 
 | # | 任务 | 状态 | 证据 |
 |---|------|------|------|
@@ -13,7 +13,8 @@
 | 05 | Playwright 独立 CI | ✅ 已提交 `ac78bae` | kb-bench-ui.yml；webServer 隔离库 + seed；本地 UI 套件 49/49 |
 | 06 | 旧证据补封 | ✅ 已提交（12-25） | 补封逻辑移入 seal_existing_evidence；6 项测试；后端全量 123 passed, 1 skipped |
 | 07 | 统一答卷与产物证据校验 | ✅ 已提交（12-25） | 计数定位：上传/封存/首评/重评各只解包 1 次；5 项异常与边界测试 |
-| 08–14 | 其余七项 | ⏳ 待开发 | 见下方明细 |
+| 08 | 自动导出与手动补同步共用持久队列 | ✅ 已提交（12-25） | publish_scores / --watch / --export-traces 都投递并消费持久队列；3 项排队/撤销/隐藏测试 |
+| 09–14 | 其余六项 | ⏳ 待开发 | 见下方明细 |
 
 ## 已完成任务的验收证据
 
@@ -54,6 +55,13 @@
 
 - 用 ZipFile 打开计数定位：普通答卷、含 Trace 答卷、结构化产物在 validate / submit(封存) / 首评 / 重评四个边界都只解包 1 次，无重复逻辑可合并；跨边界均重新核对摘要，未改动生产代码
 - `test_evidence_validation.py` 5 项：三类证据的逐边界解包计数；文件摘要不符、ZIP 重复路径、manifest 重复路径、重复/未知 Trial、manifest 与计划不符；缺交仍计入分母；自报分数被忽略；跨租户拒绝；公开访问和错误信息不泄露私有答案
+
+### 08 · 自动导出与手动补同步共用持久队列（12-25）
+
+- `publish_scores`、`synchronize_scores`（--watch）、`export_traces_now`（--export-traces）统一复用 `score_export` / `client_trace` / `run_event` 持久作业与 `run_publication_once` 消费入口，不再直接写 MLflow
+- 手动补同步唤醒同一提交的积压作业（不改作业 id 与去重键）；队列新增 `exported_traces` 与 `publication` 回执，租约失配的消费者不能提交终态
+- `recover_publication_jobs` 只为有裁判或带客户端 Trace 的已审核公开提交补 `client_trace`，已撤销、过期修订、隐藏题由消费者再次校验后跳过
+- `test_publication_queue.py` 3 项：断网积压→恢复补同步→重复不增版本、撤销审核/隐藏计划不导出 Trace、--export-traces 走同一队列且要求当前审核
 
 ## 07–14 明细（按依赖顺序）
 

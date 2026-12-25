@@ -10,13 +10,16 @@ import os
 import time
 from math import isfinite
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from src.kb_core.identity import digest
+from src.kb_core.trace_protocol import CLIENT_TRACE_PATH
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
-from .models import Assessment, AssessmentSet, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
+from .models import (
+    Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact,
+)
 from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
 
 
@@ -276,24 +279,55 @@ def sync_judgements(db, client, run, submission_id, *, trace_id=None):
         page = traces.token
 
 
+def _rearm(db, job_ids):
+    """手动补同步立即重试同一持久作业；作业 id 与去重键保持不变。"""
+    identifiers = [identifier for identifier in job_ids if identifier]
+    if identifiers:
+        db.execute(update(EvaluationJob).where(EvaluationJob.id.in_(identifiers))
+                   .values(status="queued", lease_until=None))
+    return identifiers
+
+
+def drain_publication_queue(client, *, session_factory=SessionLocal, limit=None):
+    """按队列顺序消费持久发布作业，正常导出与手动补同步共用这一入口。"""
+    processed = 0
+    while limit is None or processed < limit:
+        if not run_publication_once(client, session_factory=session_factory):
+            break
+        processed += 1
+    return processed
+
+
 def publish_scores(client, published=None, *, session_factory=SessionLocal):
-    """Reconcile scores from SQLite without re-running any evaluation."""
+    """补同步公开评分版本：投递到与正常导出相同的持久队列，再消费队列。"""
     published = set() if published is None else published
-    statement = (select(AssessmentSet.id).join(EvaluationSubmission).join(EvaluationPlan)
-                 .where(EvaluationPlan.snapshot["visibility"].as_string() == "public")
-                 .order_by(AssessmentSet.id))
-    with session_factory() as db:
-        identifiers = [identifier for identifier in db.scalars(statement) if identifier not in published]
+    targets, job_ids = [], []
+    with session_factory.begin() as db:
+        statement = (select(AssessmentSet.id, EvaluationSubmission.id).join(EvaluationSubmission)
+                     .join(EvaluationPlan)
+                     .where(EvaluationPlan.snapshot["visibility"].as_string() == "public")
+                     .order_by(AssessmentSet.id))
+        for assessment_id, submission_id in db.execute(statement):
+            if assessment_id in published:
+                continue
+            targets.append((assessment_id, submission_id))
+            job_ids.append(enqueue_publication(db, "score_export", submission_id, assessment_id))
+        _rearm(db, job_ids)
+        if targets:
+            # 手动补同步是追补入口：同一提交积压的事件与 Trace 一并唤醒，按原作业顺序消费。
+            db.execute(update(EvaluationJob).where(
+                EvaluationJob.resource_id.in_(sorted({submission_id for _, submission_id in targets})),
+                EvaluationJob.kind.in_(PUBLICATION_JOBS),
+            ).values(status="queued", lease_until=None))
+    if job_ids:
+        drain_publication_queue(client, session_factory=session_factory)
     synchronized = 0
-    for identifier in identifiers:
-        with session_factory.begin() as db:
-            score = db.get(AssessmentSet, identifier)
-            submission = db.get(EvaluationSubmission, score.submission_id)
-            snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-            synchronized_score = _publish(db, client, score, submission, snapshot)
-        if synchronized_score:
-            published.add(identifier)
-            synchronized += 1
+    with session_factory() as db:
+        for assessment_id, submission_id in targets:
+            job = db.get(EvaluationJob, f"score_export_{assessment_id}")
+            if job and job.status == "completed" and job.payload.get("export_status") == "exported":
+                published.add(assessment_id)
+                synchronized += 1
     return synchronized
 
 
@@ -309,7 +343,7 @@ def recover_publication_jobs(*, session_factory=SessionLocal):
             enqueue_publication(db, "score_export", submission_id, assessment_id)
         approved = db.execute(
             select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id,
-                   EvaluationSubmission.review_revision)
+                   EvaluationSubmission.review_revision, EvaluationPlan.snapshot, SubmissionArtifact.manifest)
             .join(EvaluationPlan)
             .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
             .where(public, EvaluationSubmission.evaluation_id.is_(None),
@@ -317,8 +351,10 @@ def recover_publication_jobs(*, session_factory=SessionLocal):
                    EvaluationSubmission.trust_level == "server_verified",
                    EvaluationSubmission.reviewed_set_id.is_not(None))
         ).all()
-        for submission_id, assessment_id, revision in approved:
-            enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
+        for submission_id, assessment_id, revision, snapshot, manifest in approved:
+            # 无裁判且没有客户端 Trace 的产物提交没有可导出的 Trace，不再空转作业。
+            if "judge" in snapshot or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]):
+                enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
 
 
 def run_publication_once(client, *, session_factory=SessionLocal):
@@ -353,11 +389,13 @@ def run_publication_once(client, *, session_factory=SessionLocal):
             )
             if published is not None:
                 result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
-                          "observed_trials": published["client_trace_observed_trials"]}
+                          "observed_trials": published["client_trace_observed_trials"],
+                          "exported_traces": published["exported_traces"], "publication": published}
         with session_factory.begin() as db:
             payload = {**job.payload, **result}
             payload.pop("last_error", None)
-            finish(db, job, payload=payload)
+            if not finish(db, job, payload=payload):
+                raise RuntimeError("publication lease lost")
     except Exception as error:
         log.warning("Publication %s deferred (%s)", job.id, type(error).__name__)
         with session_factory.begin() as db:
@@ -365,20 +403,41 @@ def run_publication_once(client, *, session_factory=SessionLocal):
     return True
 
 
-def synchronize_scores(client, published, published_traces):
-    from .submission_tracing import publish_approved_client_traces
+def export_traces_now(client, submission_id, *, session_factory=SessionLocal):
+    """命令行为指定提交补导出 Trace，同样投递到持久队列并由消费者执行。"""
+    with session_factory.begin() as db:
+        submission = db.get(EvaluationSubmission, submission_id)
+        if (submission is None or submission.evaluation_id or submission.review_status != "verified"
+                or submission.trust_level != "server_verified" or not submission.reviewed_set_id):
+            raise ValueError("Trace import requires an approved externally scored submission")
+        snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
+        if snapshot.get("visibility") != "public":
+            raise ValueError("Only public submissions are eligible for this trace import")
+        artifact = db.get(SubmissionArtifact, submission_id)
+        score = db.get(AssessmentSet, submission.reviewed_set_id)
+        if artifact is None or artifact.tenant != submission.tenant or score is None or score.submission_id != submission_id:
+            raise ValueError("The approved assessment or sealed submission artifact is unavailable")
+        job_id = enqueue_publication(db, "client_trace", submission_id, score.id, revision=submission.review_revision)
+        _rearm(db, [job_id])
+    drain_publication_queue(client, session_factory=session_factory)
+    with session_factory() as db:
+        job = db.get(EvaluationJob, job_id)
+        if job is None or job.status != "completed" or job.payload.get("export_status") != "exported":
+            raise ValueError("The approved client Trace export was deferred or skipped")
+        return job.payload.get("publication") or {
+            "submission_id": submission_id, "run_id": job.payload.get("mlflow_run_id"),
+            "exported_traces": job.payload.get("exported_traces", 0),
+        }
 
-    count = publish_scores(client, published)
-    if count:
-        log.info("Synchronized %d public assessment revisions to MLflow", count)
-    trace_count = publish_approved_client_traces(client, published_traces)
-    if trace_count:
-        log.info("Imported %d approved client traces to MLflow", trace_count)
+
+def synchronize_scores(client, published=None, published_traces=None, *, session_factory=SessionLocal):
+    """自动导出的补同步入口：先补齐持久作业，再按队列顺序消费。"""
+    recover_publication_jobs(session_factory=session_factory)
+    return drain_publication_queue(client, session_factory=session_factory)
 
 
 def main():
     from mlflow import MlflowClient
-    from .submission_tracing import publish_submission_traces
 
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -393,7 +452,7 @@ def main():
     client = MlflowClient(tracking_uri=tracking_uri)
     if args.export_traces:
         try:
-            print(json.dumps(publish_submission_traces(client, args.export_traces)))
+            print(json.dumps(export_traces_now(client, args.export_traces)))
         except ValueError as error:
             parser.exit(1, f"{error}\n")
         except Exception as error:
