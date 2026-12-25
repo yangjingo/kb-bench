@@ -57,8 +57,12 @@ def test_sqlite_upgrade_and_worker_restart(tmp_path):
     with sqlite3.connect(database) as db:
         db.execute("INSERT INTO submission_token_usage(token_digest, used) VALUES ('fixture', 2)")
     run("alembic", "upgrade", "head")
-    for worker in ("execute", "score", "export"):
+    for worker in ("score", "export"):
         run("app.evaluation_worker", worker, "--check")
+    for worker in ("execute", "certified"):
+        retired = subprocess.run([sys.executable, "-m", "app.evaluation_worker", worker, "--check"],
+                                 cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True)
+        assert retired.returncode != 0, "正式执行 Worker 入口已移除"
     run("alembic", "upgrade", "head")
     with sqlite3.connect(database) as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)

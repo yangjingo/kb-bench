@@ -19,10 +19,7 @@ from zipfile import ZipFile
 
 from bench_cli.cli import main
 from bench_cli.artifacts import answer_content_digest
-from harness.evaluation import open_session
-from harness.pi import _answer, endpoint_digest
 from kb_core.bundle import ARTIFACT_MAX_BYTES, ARTIFACT_PATH, ARTIFACT_VERIFIER, task_prompt
-from harness.runner_io import ProcessResult
 from bench_cli.transport import CliError, _http_error
 from bench_cli.commands import _read_result
 
@@ -258,19 +255,6 @@ class CliContract(unittest.TestCase):
         self.assertEqual((status, output["error"]["code"]), (2, "INVALID_ARGUMENT"))
         self.assertNotIn("flag-secret", json.dumps(output))
 
-    def test_pi_session_checks_frozen_gateway_before_launching(self):
-        config = {
-            "model": {"snapshot": "expected-model"},
-            "harness": {"adapter": "pi-local", "pi_gateway_digest": endpoint_digest("https://approved.invalid/v1")},
-        }
-        plan = {"agent_config": config, "timeout_s": 10}
-        environment = {"VERIFY_LM_BASE_URL": "https://other.invalid/v1", "VERIFY_LM_API_KEY": "fixture-key"}
-        with patch.dict(os.environ, environment), patch("harness.pi._command") as launch:
-            with self.assertRaises(CliError) as error, open_session(plan):
-                self.fail("mismatched gateway may not start a runner")
-        self.assertEqual(error.exception.code, "MODEL_GATEWAY_MISMATCH")
-        launch.assert_not_called()
-
     def test_historical_evaluation_failed_only_keeps_summary(self):
         self.respond("GET", f"/api/v2/evaluations/{EVAL}/results?failed_only=true",
                      {"expected_trials": 30, "passed_trials": 29, "items": [{"pass": False}]})
@@ -303,48 +287,6 @@ class CliContract(unittest.TestCase):
         self.assertEqual(answer_content_digest([first, second]), answer_content_digest([second, equivalent]))
         self.assertNotEqual(answer_content_digest([first, second]),
                             answer_content_digest([{**first, "repeat_index": 2}, second]))
-
-    def test_pi_observation_records_upstream_metadata_without_echoing_credentials(self):
-        task = {"id": "q1", "format": "short_answer", "question": "What is 2 + 2?"}
-        token = "fixture-gateway-key"
-        request_model = "fixture/rolling"
-        message = {"role": "assistant", "model": request_model, "responseModel": "fixture/backend-17",
-                   "responseId": "resp-17", "content": [{"type": "thinking", "thinking": "internal"},
-                                                        {"type": "text", "text": '  {"answer":4}  '}],
-                   "stopReason": "stop"}
-
-        with patch("harness.pi.run_process") as launch:
-            def observed_reply():
-                event = json.dumps({"type": "message_end", "message": message}).encode()
-                launch.return_value = ProcessResult(event, b"", 0, False)
-                return _answer(["pi"], task, request_model, {"VERIFY_LM_API_KEY": token}, self.directory, 10,
-                               capture_trace=True)
-
-            reply = observed_reply()
-            argv = launch.call_args.args[0]
-            self.assertEqual(argv[-1], task["question"])
-            self.assertFalse(any(arg in argv for arg in ("--no-tools", "--no-extensions", "--no-context-files")))
-            records = reply["model_observation"]
-            step, = reply["trace_steps"]
-            self.assertEqual(step["inputs"]["messages"][0]["content"], launch.call_args.args[0][-1])
-            self.assertEqual(step["outputs"]["messages"][0]["content"], '  {"answer":4}  ')
-            self.assertNotIn("internal", json.dumps(step))
-            self.assertEqual(records["requested_model"], request_model)
-            self.assertEqual(records["response_model"], "fixture/backend-17")
-            self.assertEqual(records["response_id"], "resp-17")
-            self.assertEqual(records["source"], "pi_stream")
-            self.assertTrue(records["started_at"].endswith("+00:00") and records["ended_at"].endswith("+00:00"))
-            message.pop("responseModel")
-            message.update(responseId=token, stopReason="error", errorMessage=f"test failure {token}")
-            with self.assertRaises(CliError) as failed:
-                observed_reply()
-            observation = failed.exception.model_observation
-            self.assertNotEqual(observation["invocation_id"], records["invocation_id"])
-            self.assertIsNone(observation["response_model"])
-            self.assertIsNone(observation["response_id"])
-            self.assertNotIn(token, json.dumps(failed.exception.details))
-            self.assertEqual(failed.exception.trace_steps[0]["status"], "error")
-
     def test_pi_prompt_contains_only_question_and_options(self):
         question = "原始题目？"
         for options in ({"A": "甲", "B": "乙"},
@@ -352,13 +294,6 @@ class CliContract(unittest.TestCase):
             self.assertEqual(task_prompt({"question": question, "format": "single", "options": options}),
                              "原始题目？\nA. 甲\nB. 乙")
         self.assertEqual(task_prompt({"question": question, "format": "short_answer"}), question)
-
-    def test_pi_rejects_plan_with_old_prompt_protocol(self):
-        with self.assertRaises(CliError) as error:
-            with open_session({"environment_protocol": "pi-process/1",
-                               "agent_config": {"harness": {"adapter": "pi-local"}}}):
-                pass
-        self.assertEqual(error.exception.code, "RUNNER_CONFIGURATION_CHANGED")
 
     def test_bundle_trace_template_preserves_ordered_visible_inputs_and_outputs(self):
         template = self.directory / "client.jsonl"

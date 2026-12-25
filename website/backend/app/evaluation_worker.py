@@ -1,4 +1,4 @@
-"""Independent execution and scoring processes for the evaluation queue."""
+"""Independent scoring and export processes for the evaluation queue."""
 
 from __future__ import annotations
 
@@ -11,32 +11,20 @@ from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.kb_core.errors import BenchmarkError
 from src.kb_core.identity import digest
 from src.kb_core.llm_judge import JudgeUnavailable, judge
-from src.harness.evaluation import enforce_token_budget, open_session, runner_error_status
 from src.harness.paths import load_env_file
-from src.kb_core.model_observation import redact_model_observation
-from src.kb_core.tracing import redact_spans, valid_window
 
-from .dataset_service import accepted_task, public_tasks
 from .db import SessionLocal, engine
-from .evaluation_service import (
-    _identifier, artifact_decision, score_submission, scoring_inputs,
-)
-from .evaluation_queue import (
-    CERTIFIED_JOBS, EXECUTION_JOBS, EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, fenced, finish, record_event,
-)
-from .evaluation_tracing import deliver_feedback, export_feedback, export_trace, schedule_trace
-from .models import (
-    Evaluation, EvaluationJob, EvaluationPlan, EvaluationSubmission, EvaluationTrial, EvidenceUpload, JudgeAttempt,
-    TrialAttempt,
-)
-from .seal_existing_evidence import _managed_submission, _ordered_trials, backfill_missing_seals
-from .verify_lm import active_config, gateway_env, online_config
+from .evaluation_queue import EXPORT_JOBS, LEASE_SECONDS, SCORING_JOBS, claim, fenced, finish, record_event
+from .evaluation_service import _identifier, artifact_decision, score_submission, scoring_inputs
+from .evaluation_tracing import deliver_feedback, export_feedback, export_trace
+from .models import EvaluationJob, EvaluationSubmission, EvidenceUpload, JudgeAttempt
+from .seal_existing_evidence import backfill_missing_seals
+from .verify_lm import active_config
 
 
 log = logging.getLogger(__name__)
@@ -46,169 +34,9 @@ class LeaseLost(Exception):
     pass
 
 
-class CancellationRequested(Exception):
-    pass
-
-
 def _protect(db, job):
     if not fenced(db, job):
         raise LeaseLost
-
-
-def _active_run(db, job):
-    _protect(db, job)
-    run = db.get(Evaluation, job.resource_id)
-    if run.status == "cancel_requested":
-        raise CancellationRequested
-    return run
-
-
-def _renew_run(session_factory, job):
-    with session_factory() as db:
-        _active_run(db, job)
-        db.commit()
-
-
-def _mark_interrupted(db, evaluation_id, status):
-    attempts = db.scalars(select(TrialAttempt).join(EvaluationTrial).where(
-        EvaluationTrial.evaluation_id == evaluation_id, TrialAttempt.status == "running",
-    ))
-    for attempt in attempts:
-        attempt.status = status
-        attempt.detail = {"reason_code": "CANCELLED" if status == "cancelled" else "LEASE_LOST"}
-        schedule_trace(db, attempt.trial_id, attempt.attempt, attempt.detail)
-
-
-def _finish_exec(session_factory, job, status):
-    with session_factory() as db:
-        _protect(db, job)
-        run = db.get(Evaluation, job.resource_id)
-        if run.status == "cancel_requested":
-            status = "cancelled"
-        _mark_interrupted(db, run.id, "cancelled" if status == "cancelled" else "infra_error")
-        if status != "cancelled":
-            _managed_submission(db, run)
-        run.status = status
-        if not finish(db, job, status):
-            raise LeaseLost
-        db.commit()
-
-
-def _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget):
-    with session_factory() as db:
-        _active_run(db, job)
-        trial = db.get(EvaluationTrial, trial_id)
-        if trial.outcome:
-            return trial.outcome["status"]
-        latest = db.scalar(select(func.max(TrialAttempt.attempt)).where(TrialAttempt.trial_id == trial_id))
-        index = (latest or 0) + 1
-        if index > budget["attempt_limit"]:
-            trial.outcome = {"task_id": task["id"], "repeat_index": repeat, "status": "infra_error",
-                             "execution_attempt": index - 1, "output": {}}
-            db.commit()
-            return "infra_error"
-        db.add(TrialAttempt(trial_id=trial_id, attempt=index, status="running"))
-        db.commit()
-
-    def heartbeat():
-        _renew_run(session_factory, job)
-
-    started_at_ns = time.time_ns()
-    try:
-        reply = answer(task, repeat, heartbeat)
-        row = enforce_token_budget(reply, budget.get("trial_token_limit"))
-        status = row["status"]
-        reason = "RESPONSE_RECEIVED"
-        if row is not reply:
-            reason = "TRIAL_TOKEN_LIMIT" if status == "budget_exceeded" else "TOKEN_USAGE_UNOBSERVED"
-    except (BenchmarkError, OSError) as failure:
-        code = getattr(failure, "code", "")
-        status = runner_error_status(code)
-        reason = code or "RUNNER_IO_ERROR"
-        row = {"task_id": task["id"], "repeat_index": repeat, "status": status, "output": {}}
-        if proof := getattr(failure, "execution_proof", None):
-            row["execution_proof"] = proof
-        if attempt_observation := getattr(failure, "model_observation", None):
-            row["model_observation"] = attempt_observation
-    ended_at_ns = time.time_ns()
-    row["execution_attempt"] = index
-    row.pop("retrieval_observation", None)
-    spans = redact_spans(row.pop("spans", None))
-    model_observation = redact_model_observation(row.pop("model_observation", None))
-    if model_observation:
-        row["model_observation"] = model_observation
-    with session_factory() as db:
-        _active_run(db, job)
-        attempt = db.get(TrialAttempt, (trial_id, index))
-        attempt.status = status
-        attempt.detail = {
-            "reason_code": reason,
-            "metrics": {name: value for name, value in row.get("metrics", {}).items()
-                        if name in {"latency_ms", "input_tokens", "output_tokens"} and type(value) is int and value >= 0},
-        }
-        if valid_window(started_at_ns, ended_at_ns):
-            attempt.detail["observed_window"] = [started_at_ns, ended_at_ns]
-        if spans:
-            attempt.detail["spans"] = spans
-        if model_observation:
-            attempt.detail["model_observation"] = model_observation
-        schedule_trace(db, trial_id, index, attempt.detail)
-        trial = db.get(EvaluationTrial, trial_id)
-        retry = status == "infra_error" and index < budget["attempt_limit"]
-        if not retry:
-            trial.outcome = row
-        db.commit()
-    return None if retry else status
-
-
-def _run_trial(session_factory, job, trial_id, task, repeat, answer, budget):
-    while True:
-        status = _run_trial_attempt(session_factory, job, trial_id, task, repeat, answer, budget)
-        if status is not None:
-            return status
-
-
-def _execute(session_factory, job, runner):
-    with session_factory() as db:
-        run = _active_run(db, job)
-        if job.fence > job.try_limit:
-            return "failed"
-        run.status = "running"
-        _mark_interrupted(db, run.id, "infra_error")
-        snapshot = db.get(EvaluationPlan, run.plan_id).snapshot
-        if snapshot.get("retrieval_binding"):
-            return "failed"
-        hidden = snapshot["visibility"] == "hidden"
-        if hidden != (job.kind in CERTIFIED_JOBS) or hidden and (runner or not snapshot.get("certified_binding")):
-            return "failed"
-        tasks = {} if hidden else {task["id"]: task for task in public_tasks(db, snapshot["dataset"])}
-        trials = [(trial.id, trial.task_id, trial.repeat_index) for trial in _ordered_trials(db, snapshot, run.id)]
-        if len(trials) != snapshot["expected_trials"]:
-            return "failed"
-        gateway = online_config(db) if not hidden and runner is None else None
-        db.commit()
-    if hidden:
-        def heartbeat():
-            _renew_run(session_factory, job)
-
-        session = open_session(snapshot, heartbeat=heartbeat)
-    elif gateway is not None:
-        session = open_session(snapshot, gateway_env=gateway_env(gateway))
-    else:
-        session = (runner or open_session)(snapshot)
-    failed = False
-    with session as answer:
-        for trial, task_id, repeat in trials:
-            if hidden:
-                with session_factory() as db:
-                    task = accepted_task(db, snapshot["dataset"], task_id)
-                    if task is None:
-                        raise BenchmarkError(5, "FROZEN_TASK_UNAVAILABLE", "无法读取计划中的冻结题目")
-            else:
-                task = tasks[task_id]
-            status = _run_trial(session_factory, job, trial, task, repeat, answer, snapshot["budget"])
-            failed |= status == "infra_error"
-    return "failed" if failed else "completed"
 
 
 def _set_score_status(db, submission, status):
@@ -326,25 +154,14 @@ def _score(session_factory, job):
         _commit_score(db, job, submission, set_id, inputs, decisions)
 
 
-def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=None,
-             feedback_exporter=deliver_feedback):
-    kinds = {"execute": EXECUTION_JOBS, "certified": CERTIFIED_JOBS, "score": SCORING_JOBS,
-             "export": EXPORT_JOBS}
+def run_once(kind, *, session_factory=SessionLocal, exporter=None, feedback_exporter=deliver_feedback):
+    kinds = {"score": SCORING_JOBS, "export": EXPORT_JOBS}
     with session_factory() as db:
         job = claim(db, kinds[kind])
     if job is None:
         return False
     try:
-        if kind in {"execute", "certified"}:
-            try:
-                status = _execute(session_factory, job, runner)
-            except CancellationRequested:
-                status = "cancelled"
-            except (BenchmarkError, OSError) as exc:
-                log.warning("evaluation %s runner setup failed (%s)", job.resource_id, type(exc).__name__)
-                status = "failed"
-            _finish_exec(session_factory, job, status)
-        elif kind == "score":
+        if kind == "score":
             _score(session_factory, job)
         elif job.kind == "export":
             export_trace(session_factory, job, exporter)
@@ -357,15 +174,13 @@ def run_once(kind, *, session_factory=SessionLocal, runner=None, exporter=None,
 
 def main():
     parser = argparse.ArgumentParser(description="KB-Bench evaluation worker")
-    parser.add_argument("kind", choices=("execute", "certified", "score", "export"))
+    parser.add_argument("kind", choices=("score", "export"))
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument("--once", action="store_true")
     startup.add_argument("--check", action="store_true", help="Check the SQLite queue without claiming jobs")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    if args.kind == "execute":
-        load_env_file()
-    elif args.kind == "score":
+    if args.kind == "score":
         load_env_file(only={"KB_MODEL_DSV41", "VERIFY_LM_BASE_URL", "VERIFY_LM_API_KEY",
                             "VERIFY_LM_AUTH_SCHEME", "VERIFY_LM_MODEL"})
     if args.check:

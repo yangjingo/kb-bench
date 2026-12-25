@@ -2,7 +2,7 @@
 
 2026-12-25 · 分支 `refactor/astra-simplify` · 总跟踪 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12)
 
-## 总览：11/14 已提交，3 待开发
+## 总览：12/14 已提交，2 待开发
 
 | # | 任务 | 状态 | 证据 |
 |---|------|------|------|
@@ -17,7 +17,8 @@
 | 09 | 简化后台审核和榜单页面 | ✅ 已提交（12-25） | 榜单分组改 SQL DISTINCT、entries 轻量列查询；1000 档 P95 groups 2731→215ms、entries 624→505ms；UI 冲突重试测试 |
 | 10 | 修复体验场打开/停止回退 | ✅ 已提交（12-25） | 输入即预取会话分片：open P95 78→63ms；页内 stop dispatch P95 3.8→2.0ms；72×240 回放通过 |
 | 11 | 评分提交原子性与重评一致性 | ✅ 已提交（12-25） | `_commit_score` 失租整事务回滚审计/导出/状态；4 项失败注入测试 |
-| 12–14 | 其余三项 | ⏳ 待开发 | 见下方明细 |
+| 12 | 移除正式执行器 | ✅ 本地部分已提交（12-25） | Worker 仅 score/export；删除 5 个执行专用模块与执行测试；后端 122 passed、根测试 37 passed；G 现场检查与 Docker 无环境待验证 |
+| 13–14 | 其余两项 | ⏳ 待开发 | 见下方明细 |
 
 ## 已完成任务的验收证据
 
@@ -86,6 +87,14 @@
 - 同一作业租约过期重领后只生成 1 个评分版本/1 条审计/1 条导出任务；显式重评生成第 2 个版本，`reviewed_set_id` 与榜单仍指向旧审核版本
 - 失租旧作业的 `finish` 被 fence 拒绝，不能写终态或覆盖新结果；问答与产物两种证据都通过
 - `test_scoring_atomicity.py` 4 项；未修改生产代码（现有事务与 fence 实现已满足）
+
+### 12 · 移除正式执行器并保留历史读取与体验场（12-25）
+
+- 引用检查后删除 `src/harness/` 的 `evaluation.py`、`certified_runner.py`、`subprocess_runner.py`、`pi.py`、`runner_io.py`，以及 `tests/test_harness_process.py`
+- `evaluation_worker.py` 删除 execute/certified 分支、Trial 执行/续租/取消处理与 `runner` 参数；`main` choices 只留 `score`/`export`，`run_once` 只认这两种；历史补封通过 `seal_existing_evidence` 保留
+- 保留 `evaluation_queue` 中旧作业类型（升级检查/历史容量）、`runs_api` 旧请求幂等回放与取消、`src/harness` 体验场共用模块（cli_runner/probe/registry/paths/provider_config）
+- 删除 13 个只经旧执行 Worker 构数据的后端测试和 3 个 Pi 执行器/runner 测试；`test_sqlite_upgrade_and_worker_restart` 改为断言 execute/certified 入口被拒
+- 回归：后端 `122 passed, 1 skipped`；根目录 `37 passed, 23 subtests passed`；OpenAPI check 通过；Docker 命令不存在、G 现场数据不可得，二者与真实容器健康检查列为待验证
 
 ## 07–14 明细（按依赖顺序）
 
