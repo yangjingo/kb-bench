@@ -2,7 +2,7 @@
 
 2026-12-25 · 分支 `refactor/astra-simplify` · 总跟踪 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12)
 
-## 总览：8/14 已提交，6 待开发
+## 总览：10/14 已提交，4 待开发
 
 | # | 任务 | 状态 | 证据 |
 |---|------|------|------|
@@ -14,7 +14,9 @@
 | 06 | 旧证据补封 | ✅ 已提交（12-25） | 补封逻辑移入 seal_existing_evidence；6 项测试；后端全量 123 passed, 1 skipped |
 | 07 | 统一答卷与产物证据校验 | ✅ 已提交（12-25） | 计数定位：上传/封存/首评/重评各只解包 1 次；5 项异常与边界测试 |
 | 08 | 自动导出与手动补同步共用持久队列 | ✅ 已提交（12-25） | publish_scores / --watch / --export-traces 都投递并消费持久队列；3 项排队/撤销/隐藏测试 |
-| 09–14 | 其余六项 | ⏳ 待开发 | 见下方明细 |
+| 09 | 简化后台审核和榜单页面 | ✅ 已提交（12-25） | 榜单分组改 SQL DISTINCT、entries 轻量列查询；1000 档 P95 groups 2731→215ms、entries 624→505ms；UI 冲突重试测试 |
+| 10 | 修复体验场打开/停止回退 | ✅ 已提交（12-25） | 输入即预取会话分片：open P95 78→63ms；页内 stop dispatch P95 3.8→2.0ms；72×240 回放通过 |
+| 11–14 | 其余四项 | ⏳ 待开发 | 见下方明细 |
 
 ## 已完成任务的验收证据
 
@@ -62,6 +64,20 @@
 - 手动补同步唤醒同一提交的积压作业（不改作业 id 与去重键）；队列新增 `exported_traces` 与 `publication` 回执，租约失配的消费者不能提交终态
 - `recover_publication_jobs` 只为有裁判或带客户端 Trace 的已审核公开提交补 `client_trace`，已撤销、过期修订、隐藏题由消费者再次校验后跳过
 - `test_publication_queue.py` 3 项：断网积压→恢复补同步→重复不增版本、撤销审核/隐藏计划不导出 Trace、--export-traces 走同一队列且要求当前审核
+
+### 09 · 简化后台审核和榜单页面（12-25）
+
+- `_board_candidates` 拆成 `_board_groups`（SQL `DISTINCT`，每行只 `json_extract` 榜单身份字段）与 entries 的轻量列查询；board_id 按榜单签名只算一次，不再为每个候选加载整份计划快照与 ORM 对象
+- 1000 档 base（1 轮×20 样）：groups P95 2730.8→214.6ms（-92%）、alloc 6632→992KB；entries P95 623.8→505.1ms（-19%）、alloc 7562→4738KB；两条路径 SQL 仍为 2 条
+- `ui.spec.ts` 新增审核修订冲突回归：第一次 409 后刷新列表，用最新 `assessment_set_id`/`review_revision` 重试成功；非 soak Playwright 49 项通过
+- 首屏请求：同规格重跑 04 与当前均为 8 个请求（04 记录里的 6 是 heading 可见前的取样竞态，现已等 networkidle 再计数）
+
+### 10 · 修复体验场打开/停止回退（12-25）
+
+- 原因定位：首次发送才触发 `PlaygroundConversation` 懒加载，打开会话要等分片下载；04 的 `stop_ms` 从工具事件开始前计时，包含等待工具流的时间，并非纯停止响应
+- 修复：输入框首次有内容时预取会话分片（`import("./PlaygroundConversation")`），不增加首屏请求；停止仍走 AbortController 同步响应
+- 同规格回放 72×240（更新后的 spec 也回放了 04 代码）：open P50/P95 58/78→28/63ms；页内 stop dispatch P50/P95 2.0/3.8→1.8/2.0ms；stop_response 51/64→41/54ms；首屏均 8 请求，主 JS gzip 60881→60880B；12 次停止旧片段零污染
+- 原始 12-16 的 39.4→41.9ms / 4.8→5.2ms 为另一套取样口径，无法用当前脚本还原，标为未验证；以同脚本重跑的 04 数据为对照
 
 ## 07–14 明细（按依赖顺序）
 

@@ -49,9 +49,16 @@ export default function Playground() {
     setDraft("");
     void chat.send(question.trim(), model, harness);
   }
+  // 用户开始输入时预取会话组件，使首次发送不再等待懒加载分片。
+  const warmConversation = useCallback(() => {
+    void import("./PlaygroundConversation");
+  }, []);
 
   const composer = (
-    <PromptInput value={draft} onValueChange={setDraft} onSubmit={send} onStop={chat.stop}
+    <PromptInput value={draft} onValueChange={(value) => {
+      setDraft(value);
+      if (value) warmConversation();
+    }} onSubmit={send} onStop={chat.stop}
       streaming={streaming} disabled={!canSend} status={
         <div className="pg-judge" role="status">
           <span>{checking ? "正在检测…" : !options ? "检测失败，请重试。"

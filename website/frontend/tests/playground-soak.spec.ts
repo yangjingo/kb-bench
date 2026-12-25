@@ -21,8 +21,8 @@ const online = {
 };
 
 interface Step {
-  first_input: number; send: number; stream: number; tool_stream: number;
-  scroll_bottom: number; stop?: number; stop_aborted?: boolean;
+  open: number; first_input: number; send: number; stream: number; tool_stream: number;
+  scroll_bottom: number; stop?: number; stop_response?: number; stop_dispatch?: number; stop_aborted?: boolean;
 }
 
 async function openPlayground(page: Page) {
@@ -83,8 +83,10 @@ test("体验场固定回放", async ({ browser }) => {
       const opened = Date.now();
       await page.goto("/playground");
       await expect(page.getByRole("heading", { name: "体验场" })).toBeVisible({ timeout: 15000 });
-      firstScreenRequests = count;
       firstScreenMs = Date.now() - opened;
+      // 首屏请求数等网络空闲后再读，避免只恰好数到 heading 绘制前发出的请求。
+      await page.waitForLoadState("networkidle").catch(() => {});
+      firstScreenRequests = count;
     } else {
       await page.goto("/playground");
       await expect(page.getByRole("heading", { name: "体验场" })).toBeVisible({ timeout: 15000 });
@@ -92,7 +94,7 @@ test("体验场固定回放", async ({ browser }) => {
     // 等 probe 结果应用、裁判就绪后再输入，避免 composer 离线态吞掉 Enter
     await expect(page.locator(".pg-judge")).toContainText("soak-judge", { timeout: 10000 });
     const box = page.getByRole("textbox", { name: "Message" });
-    const step: Step = { first_input: 0, send: 0, stream: 0, tool_stream: 0, scroll_bottom: 0 };
+    const step: Step = { open: 0, first_input: 0, send: 0, stream: 0, tool_stream: 0, scroll_bottom: 0 };
 
     let mark = Date.now();
     await box.fill(`soak ${index}`);
@@ -101,6 +103,9 @@ test("体验场固定回放", async ({ browser }) => {
     await box.press("Enter");
     await expect(page.getByRole("button", { name: "停止生成" })).toBeEnabled({ timeout: 5000 });
     step.send = Date.now() - mark;
+    // 打开会话：从回车发送到懒加载的会话视口可见（冻结上一轮交互基线中的同名指标）。
+    await expect(page.locator("[data-slot=conversation]")).toBeVisible({ timeout: 5000 });
+    step.open = Date.now() - mark;
 
     const stopAt = index % 6 === 5; // 每 6 次会话演练一次停止
     mark = Date.now();
@@ -114,9 +119,28 @@ test("体验场固定回放", async ({ browser }) => {
     step.tool_stream = Date.now() - mark;
     if (stopAt) {
       const before = (await page.evaluate(() => (window as any).fixture.aborted)) as number;
+      const stopMark = Date.now();
+      await page.evaluate(() => {
+        const state = { removed: 0 };
+        (window as any).__soakStop = state;
+        const button = document.querySelector('[aria-label="停止生成"]');
+        button?.addEventListener("click", () => {
+          const clicked = performance.now();
+          const observer = new MutationObserver(() => {
+            if (document.querySelector('[aria-label="停止生成"]')) return;
+            state.removed = performance.now() - clicked;
+            observer.disconnect();
+          });
+          observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+        }, { capture: true, once: true });
+      });
       await page.getByRole("button", { name: "停止生成" }).click();
       await expect(page.getByRole("button", { name: "停止生成" })).toHaveCount(0, { timeout: 5000 });
       step.stop = Date.now() - mark;
+      // 04 的 stop 从工具流开始前计时（含等待工具事件），保留以便跨版本对比；stop_response 仅量点击后的响应。
+      step.stop_response = Date.now() - stopMark;
+      // 页面内从 click 到停止按钮被移除的时间，排除 Playwright 点击本身的往返与轮询开销。
+      step.stop_dispatch = (await page.evaluate(() => (window as any).__soakStop?.removed ?? 0)) as number;
       step.stop_aborted = ((await page.evaluate(() => (window as any).fixture.aborted)) as number) === before + 1;
       // 停止后旧片段不得污染当前会话
       await emit([{ type: "content", text: "迟到的旧片段" }]);
@@ -179,6 +203,9 @@ test("体验场固定回放", async ({ browser }) => {
     tool_stream_ms: { p50: median(pick("tool_stream")), p95: p95(pick("tool_stream")) },
     scroll_bottom_ms: { p50: median(pick("scroll_bottom")), p95: p95(pick("scroll_bottom")) },
     stop_ms: { p50: median(pick("stop")), p95: p95(pick("stop")) },
+    stop_response_ms: { p50: median(pick("stop_response")), p95: p95(pick("stop_response")) },
+    stop_dispatch_ms: { p50: median(pick("stop_dispatch")), p95: p95(pick("stop_dispatch")) },
+    open_ms: { p50: median(pick("open")), p95: p95(pick("open")) },
     stop_sessions: steps.filter(step => step.stop !== undefined).length,
     stale_chunks_rejected: steps.every(step => step.stop === undefined || step.stop_aborted),
     raw: steps,
