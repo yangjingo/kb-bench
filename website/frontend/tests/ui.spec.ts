@@ -514,6 +514,47 @@ test.describe("其它页面交互", () => {
     await expect(page.getByRole("link", { name: "MLflow" })).toHaveCount(0);
   });
 
+  test("审核修订冲突后刷新列表并按最新评分版本重试", async ({ page }) => {
+    const user = { username: "fixture-admin", tenant: "team" };
+    let revision = 0;
+    let attempts = 0;
+    const pending = () => ({
+      submission_id: "sub_conflict", dataset: "fixture@one", model: "冲突模型", harness: "Pi",
+      visibility: "public", status: "scored", review_status: "pending", review_revision: revision,
+      assessment_set_id: `asmt_rev${revision}`, reviewed_set_id: null,
+      summary: { overall: 100, coverage: { submitted: 1, expected: 1 }, complete: true },
+    });
+    await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user } }));
+    await page.route("**/api/v2/submissions?**", (route) =>
+      route.fulfill({ json: { items: [pending()], next_cursor: null } }));
+    await page.route("**/api/v2/submissions/sub_conflict/review", async (route) => {
+      const body = route.request().postDataJSON();
+      attempts++;
+      if (attempts === 1) {
+        expect(body).toMatchObject({ assessment_set_id: "asmt_rev0", review_revision: 0 });
+        revision = 1; // 另一名管理员已绑定新评分版本
+        return route.fulfill({ status: 409, json: { error: {
+          code: "REVIEW_REVISION_CONFLICT", message: "审核修订已更新",
+        } } });
+      }
+      expect(body).toEqual({ decision: "verify", reason: "核对最新版本",
+        assessment_set_id: "asmt_rev1", review_revision: 1 });
+      return route.fulfill({ json: { review_status: "verified" } });
+    });
+    await page.goto("/admin");
+    await page.getByText("填写审核结论", { exact: true }).click();
+    await page.getByLabel("审核理由").fill("核对最新版本");
+    const refreshed = page.waitForResponse((response) =>
+      response.url().includes("/api/v2/submissions?") && response.request().method() === "GET");
+    await page.getByRole("button", { name: "通过审核" }).click();
+    await expect(page.getByRole("alert")).toContainText("审核修订已更新");
+    await refreshed;
+    await expect(page.getByText("填写审核结论", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "通过审核" }).click();
+    await expect(page.getByText("已通过审核", { exact: true })).toBeVisible();
+    expect(attempts).toBe(2);
+  });
+
   test("在线判分失败时提示错误并提供原始资产包", async ({ page }) => {
     const submission = {
       submission_id: "sub_judge_failed", dataset: "demo950@demo950", model: "待人工核对",
