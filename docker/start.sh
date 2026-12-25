@@ -28,12 +28,9 @@ case "${1:-}" in
         role="$2"
         shift 2
         unset KB_EVAL_TOKENS KB_API_TOKEN KB_ADMIN_PASSWORD KB_MLFLOW_ADMIN_PASSWORD
-        if [[ "$role" != execute && "$role" != score ]]; then
-            unset VERIFY_LM_API_KEY
-        fi
-        if [[ "$role" != execute ]]; then
-            unset SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
-        fi
+        [[ "$role" == score || "$role" == export ]] || exit 2
+        [[ "$role" == score ]] || unset VERIFY_LM_API_KEY
+        unset SYNTH_LM_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENAI_API_KEY
         exec python -m app.evaluation_worker "$role" "$@"
         ;;
     --status|--check)
@@ -42,7 +39,7 @@ case "${1:-}" in
             [[ "$1" != --status ]] || echo "$name $pid"
         done < /run/kb-bench/processes
         [[ "$1" != --status ]] || exit 0
-        [[ $(wc -l < /run/kb-bench/processes) -eq 6 ]]
+        [[ $(wc -l < /run/kb-bench/processes) -eq 5 ]]
         curl -fsS --noproxy '*' http://127.0.0.1:8000/healthz >/dev/null
         curl -fsS --noproxy '*' http://127.0.0.1:8502/health >/dev/null
         [[ "$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' http://127.0.0.1:8501/health)" == 401 ]]
@@ -60,8 +57,10 @@ from os import environ
 from app.auth import set_admin_password
 from app.db import SessionLocal
 from app.models import AdminAccount
+from app.evaluation_queue import check_external_cutover
 
 with SessionLocal() as db:
+    check_external_cutover(db)
     username = environ["KB_ADMIN_USERNAME"]
     if db.get(AdminAccount, username) is None:
         set_admin_password(db, username, environ["KB_ADMIN_TENANT"], environ["KB_ADMIN_PASSWORD"])
@@ -108,7 +107,7 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 
 start api python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
-for role in execute score export; do
+for role in score export; do
     start "$role" bash /app/start.sh worker "$role"
 done
 

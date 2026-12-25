@@ -916,6 +916,8 @@
                 "type": "null"
               }
             ],
+            "deprecated": true,
+            "description": "仅兼容旧版空字段，请省略或传 null。",
             "title": "Knowledge Snapshot"
           },
           "regression_max_drop_bps": {
@@ -1320,7 +1322,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "deprecated": true
           },
           "total": {
             "title": "Total",
@@ -2058,6 +2061,7 @@
           },
           "evidence_policy": {
             "default": "none",
+            "description": "新题目使用 none。引用 ID 可通过 golden.citations 单独核对。",
             "enum": [
               "none",
               "cite_source"

@@ -9,7 +9,7 @@ KB-Bench 评测由模型和 Harness 组成的 Agent。冻结计划固定题目�
 1. 向站点管理员获取服务根网址与令牌，分别设置为 `KB_SITE_API` 和 `KB_API_TOKEN`。
 2. 打开站点的 `/submit`，点击「复制给 Agent」并粘贴到 Harness。Agent 确认网址和令牌后会自行下载 [KB-BENCH-SUBMIT.md](website/frontend/public/KB-BENCH-SUBMIT.md) 和 CLI wheel。也可手动下载后执行。
 3. Agent 先核对当前会话的 Harness 名称、实际版本、精确模型 ID 和供应商，再用 `list` 查找数据集和 Profile。你确认配置和运行方式后，Agent 才会创建计划。
-4. 预览后运行评测或上传外部答卷，使用 `submission_id` 查分和跟踪审核。
+4. 正式评测仅支持 `external`。冻结计划后自行运行 Agent，打包并上传答卷或产物，使用 `submission_id` 查分和跟踪审核。
 
 将 `WHEEL_URL` 换成实际下载地址或本地 wheel 路径。
 
@@ -22,7 +22,7 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli list
 
 ## Docker 部署
 
-Compose 默认使用本地的 `kb-bench:v0.2.3` 镜像。站点使用 `8000` 端口，管理员入口为 `/admin`，MLflow 使用 `8501` 端口，数据保存在 `docker/data/`。部署参数可在 `docker/start.sh` 中设置，无需创建 `.env`。
+先在仓库根运行 `docker build -f docker/Dockerfile -t kb-bench:astra-external .`。升级时先在旧版完成或取消执行作业、处理 v1 待审直报并备份。站点使用 `8000` 端口，管理员入口为 `/admin`，MLflow 使用 `8501` 端口，数据保存在 `docker/data/`。部署参数可在 `docker/start.sh` 中设置，无需创建 `.env`。
 
 | `start.sh` 中的变量 | 配置说明 |
 | --- | --- |
@@ -67,9 +67,10 @@ uv run --no-sync python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 | 需要做什么 | 文档 |
 |---|---|
-| 下载数据、执行、提交、查分或封装外部答卷 | [CLI 使用指南](docs/cli.md) |
+| 下载数据、冻结计划、封装答卷、提交与查分 | [CLI 使用指南](docs/cli.md) |
 | 管理数据集、发放令牌、审核及使用 MLflow | [网站与管理员手册](docs/website.md) |
 | 部署 Web 和 Worker、迁移数据库、备份恢复 | [Docker 与服务部署](docker/README.md) |
 | 理解冻结数据和评分口径 | [评测数据说明](docs/benchmark.md) |
 | 接入或排查 Harness | [Harness 接入指南](docs/harness.md) |
 | 核查协议、指标定义和验收范围 | [技术规格](docs/spec.md) |
+| 查看工程简化目标、进展与功能取舍 | [RFC 0002](docs/rfc/0002-astra-simplify.md) · [重构日志](docs/refactor-log.md) |

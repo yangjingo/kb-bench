@@ -9,10 +9,11 @@ from collections import Counter
 from datetime import datetime, timezone
 from math import ceil
 from statistics import fmean, pstdev
+from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import insert, select
 
 from src.kb_core.bundle import (
     ARTIFACT_MAX_BYTES, ARTIFACT_PATH, ARTIFACT_VERIFIER, BUNDLE_CONTEXT_FIELDS,
@@ -24,7 +25,6 @@ from src.kb_core.verifier import evidence_metrics
 
 from .dataset_service import DEMO, audit, bytes_digest as _digest, dataset_record, demo_bank, scoring_rules_digest, trusted_bank
 from .evaluation_auth import Principal, fail as _fail, owns
-from .evaluation_knowledge import observed_retrieval
 from .evaluation_pricing import attempt_costs
 from .evaluation_queue import enqueue_publication, record_event
 from .evidence_store import EvidenceUnavailable, bundle_duration_ms, read_object, seal_object
@@ -72,16 +72,22 @@ def run_submission(db, evaluation_id):
     return db.scalar(select(EvaluationSubmission).where(EvaluationSubmission.evaluation_id == evaluation_id))
 
 
+def latest_assessment_id(submission_id):
+    return (select(AssessmentSet.id).where(AssessmentSet.submission_id == submission_id)
+            .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1)
+            .correlate(EvaluationSubmission).scalar_subquery())
+
+
 def latest_assessment(db, submission):
-    if not submission:
-        return None
-    return db.scalar(select(AssessmentSet).where(AssessmentSet.submission_id == submission.id)
-                     .order_by(AssessmentSet.created_at.desc(), AssessmentSet.id.desc()).limit(1))
+    if submission:
+        return db.scalar(select(AssessmentSet).where(AssessmentSet.id == latest_assessment_id(submission.id)))
 
 
 def require_active_plan(snapshot):
     artifact = snapshot.get("artifact")
     valid_artifact = artifact == {"version": ARTIFACT_VERIFIER, "path": ARTIFACT_PATH, "max_bytes": ARTIFACT_MAX_BYTES}
+    if snapshot.get("retrieval_binding"):
+        _fail(409, "RETRIEVAL_REMOVED", "旧知识库检索计划仅供查询")
     if (not ("judge" in snapshot or valid_artifact and digest(artifact) == snapshot["verifier_digest"])
             or snapshot["visibility"] != "public"):
         _fail(409, "PLAN_RETIRED", "旧计划仅供查询，请使用新的幂等键创建公开评测计划")
@@ -125,17 +131,19 @@ def _verified_files(archive: bytes, reference: BundleReference, snapshot, *, lim
             _fail(422, "INVALID_BUNDLE", "额外文件必须放在 traces 下并列入 manifest")
         if artifact and not 0 < bundle.getinfo(ARTIFACT_PATH).file_size <= ARTIFACT_MAX_BYTES:
             _fail(422, "INVALID_ARTIFACT_SIZE", "产物文件应在 1 到 65536 字节之间")
+        verified = {}
         for item in entries:
-            payload = bundle.read(item["path"])
+            name = item["path"]
+            payload = bundle.read(name)
             if len(payload) != item["size"] or _digest(payload) != item["sha256"]:
                 _fail(409, "FILE_DIGEST_MISMATCH", "证据束文件与 manifest 不符")
-        config = json.loads(bundle.read("config.json"))
+            if name in FILE_NAMES or name in (CLIENT_TRACE_PATH, ARTIFACT_PATH):
+                verified[name] = payload
+        config = json.loads(verified.pop("config.json"))
         if config["plan_id"] != reference.plan_id or config["agent_config"] != snapshot["agent_config"]:
             _fail(409, "CONFIG_MISMATCH", "证据束的 AgentConfig 与冻结计划不符")
-        trace_data = bundle.read(CLIENT_TRACE_PATH) if CLIENT_TRACE_PATH in paths else None
-        artifact_data = bundle.read(ARTIFACT_PATH) if artifact else None
-        rows = [json.loads(line) for line in bundle.read("results.jsonl").splitlines() if line.strip()]
-        return manifest, rows, trace_data, artifact_data
+        rows = [json.loads(line) for line in verified.pop("results.jsonl").splitlines() if line.strip()]
+        return manifest, rows, verified.get(CLIENT_TRACE_PATH), verified.get(ARTIFACT_PATH)
 
 
 def archive_submission(db, submission, archive, manifest):
@@ -181,8 +189,6 @@ def _frozen_bank(db, snapshot):
         allowed_digests.add(manifest["files"][0]["sha256"])
     if snapshot["dataset_digest"] not in allowed_digests:
         _fail(409, "DATASET_DIGEST_MISMATCH", "评测集摘要与计划不一致")
-    if (binding := snapshot.get("retrieval_binding")) and binding["corpus_snapshot"] != info.get("knowledge_snapshot"):
-        _fail(409, "KNOWLEDGE_DIGEST_MISMATCH", "冻结知识库与计划不一致")
     bank = trusted_bank(db, snapshot["dataset"])
     rules_digest = snapshot.get("scoring_rules_digest")
     if rules_digest and scoring_rules_digest(bank) != rules_digest:
@@ -198,7 +204,13 @@ class _VerifierAccess:
         return scope == "dataset:read"
 
 
-def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
+class VerifiedBundle(NamedTuple):
+    manifest: dict
+    trials: dict[tuple[str, int], dict]
+    traces: dict[tuple[str, int, int], dict]
+
+
+def verify_bundle(archive, reference, snapshot, *, limit=MAX_UPLOAD) -> VerifiedBundle:
     expected = set(expected_trials(snapshot))
     try:
         manifest, rows, trace_data, artifact_data = _verified_files(archive, reference, snapshot, limit=limit)
@@ -223,16 +235,17 @@ def _bundle_rows(archive, reference, snapshot, *, limit=MAX_UPLOAD):
             if row["status"] != "completed" or row["output"] != expected_output:
                 _fail(422, "ARTIFACT_REFERENCE_MISMATCH", "产物引用与封存文件不符")
             row["artifact_bytes"] = artifact_data
+        traces = {}
         if trace_data is not None:
             if snapshot["visibility"] != "public" or snapshot["execution_mode"] not in {"local", "external"}:
                 _fail(422, "INVALID_TRACE", "客户端 Trace 只适用于公开的本地或外部评测")
             try:
-                trace_records(trace_data.splitlines(), {trace_attempt(row) for row in rows})
+                traces = trace_records(trace_data.splitlines(), {trace_attempt(row) for row in rows})
             except ValueError as error:
                 _fail(422, "INVALID_TRACE", f"客户端 Trace 格式或 Trial 对应关系不符（{error}）")
     except (BadZipFile, KeyError, TypeError, ValueError, AttributeError, RuntimeError, RecursionError):
         _fail(422, "INVALID_BUNDLE", "证据束内容或作答格式无法读取")
-    return manifest, trials
+    return VerifiedBundle(manifest, trials, traces)
 
 
 def artifact_decision(payload, expected):
@@ -252,20 +265,18 @@ def artifact_decision(payload, expected):
     return {"pass": matches, "reason_code": "MATCH" if matches else "ARTIFACT_MISMATCH"}
 
 
-def score_trials(snapshot, bank, trials, *, decisions, managed_retrieval=False):
+def score_trials(snapshot, bank, trials, *, decisions):
     outcomes = {}
-    binding = snapshot.get("retrieval_binding") if managed_retrieval else None
     for key in expected_trials(snapshot):
         row = trials.get(key)
         public, golden, _ = bank[key[0]]
-        retrieval_hit = observed_retrieval(binding, row, golden) if binding and row else None
         result = {"pass": False, "score": 0, "reason_code": "MISSING",
                   "rule_version": snapshot["verifier_version"],
-                  "evidence_status": "unobserved", "citation_hit": None, "retrieval_hit": retrieval_hit}
+                  "evidence_status": "unobserved", "citation_hit": None}
         status = row["status"] if row else "missing"
         if status == "completed":
             decision = decisions[key]
-            result.update(evidence_metrics(row["output"], golden, retrieval_hit))
+            result.update(evidence_metrics(row["output"], golden))
             result.update(decision, score=int(decision["pass"]),
                           reason_code=decision.get("reason_code", "MATCH" if decision["pass"] else "WRONG_ANSWER"))
         elif row:
@@ -275,10 +286,10 @@ def score_trials(snapshot, bank, trials, *, decisions, managed_retrieval=False):
     return outcomes
 
 
-def _group_summary(outcomes, field):
+def _group_summary(outcomes, field=None):
     groups = {}
-    for result in outcomes.values():
-        key = result[field]
+    for (_, repeat), result in outcomes.items():
+        key = result[field] if field else repeat
         if key:
             group = groups.setdefault(key, {"passed": 0, "total": 0})
             group["passed"] += result["pass"]
@@ -289,24 +300,18 @@ def _group_summary(outcomes, field):
 def score_summary(outcomes, submitted):
     passed, total = sum(result["pass"] for result in outcomes.values()), len(outcomes)
     statuses = Counter(result["terminal_status"] for result in outcomes.values())
-    evidence = {"citation": {}, "retrieval": {}}
-    for metric in evidence:
-        values = [result[f"{metric}_hit"] for result in outcomes.values() if result[f"{metric}_hit"] is not None]
-        evidence[metric] = {"hits": sum(values), "observed": len(values), "expected": total,
-                            "rate": sum(values) / len(values) if values else None}
+    citations = [v["citation_hit"] for v in outcomes.values() if v["citation_hit"] is not None]
     summary = {
         "total": total, "passed": passed, "overall": round(100 * passed / total, 1),
         "coverage": {"submitted": submitted, "expected": total, "rate": submitted / total},
         "complete": submitted == total and not any(statuses[key] for key in ("cancelled", "infra_error", "verifier_error")),
         "terminal_statuses": dict(statuses), "reason_counts": dict(Counter(row["reason_code"] for row in outcomes.values())),
         "by_format": _group_summary(outcomes, "format"), "by_difficulty": _group_summary(outcomes, "difficulty"),
-        "by_question_type": _group_summary(outcomes, "question_type"), **evidence,
+        "by_question_type": _group_summary(outcomes, "question_type"),
+        "citation": {"hits": sum(citations), "observed": len(citations), "expected": total,
+                     "rate": sum(citations) / len(citations) if citations else None},
     }
-    rounds = {}
-    for (_, repeat_index), outcome in outcomes.items():
-        tally = rounds.setdefault(repeat_index, {"passed": 0, "total": 0})
-        tally["passed"] += outcome["pass"]
-        tally["total"] += 1
+    rounds = _group_summary(outcomes)
     if len(rounds) > 1:
         scores = [100 * tally["passed"] / tally["total"] for _, tally in sorted(rounds.items())]
         summary["repeat_statistics"] = {
@@ -322,23 +327,26 @@ def store_assessments(db, submission_id, set_id, snapshot, outcomes, summary):
                          rules_digest=snapshot.get("scoring_rules_digest") or snapshot["dataset_digest"],
                          summary=summary))
     db.flush()
-    db.add_all([Assessment(assessment_set_id=set_id, task_id=task, repeat_index=repeat, outcome=outcome)
-                for (task, repeat), outcome in outcomes.items()])
+    if outcomes:
+        db.execute(insert(Assessment), [
+            {"assessment_set_id": set_id, "task_id": task, "repeat_index": repeat, "outcome": outcome}
+            for (task, repeat), outcome in outcomes.items()
+        ])
 
 
 def scoring_inputs(db, submission):
     snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-    upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
+    if snapshot.get("retrieval_binding"):
+        _fail(409, "RETRIEVAL_REMOVED", "旧知识库检索计划仅供查询")
     artifact = db.get(SubmissionArtifact, submission.id)
-    if artifact:
+    upload = db.get(EvidenceUpload, submission.upload_id) if not artifact and submission.upload_id else None
+    if artifact or upload:
         reference = BundleReference(plan_id=submission.plan_id, upload_id=submission.upload_id or submission.id,
-                                    manifest_digest=manifest_digest(artifact.manifest))
-        limit = MAX_MANAGED_BUNDLE if submission.source == "managed" else MAX_UPLOAD
-        _, trial_rows = _bundle_rows(load_artifact(artifact), reference, snapshot, limit=limit)
-    elif upload:
-        reference = BundleReference(plan_id=submission.plan_id, upload_id=upload.id,
-                                    manifest_digest=upload.request_data["manifest_digest"])
-        _, trial_rows = _bundle_rows(_uploaded_archive(db, upload), reference, snapshot)
+                                    manifest_digest=manifest_digest(artifact.manifest) if artifact
+                                    else upload.request_data["manifest_digest"])
+        archive = load_artifact(artifact) if artifact else _uploaded_archive(db, upload)
+        limit = MAX_MANAGED_BUNDLE if artifact and submission.source == "managed" else MAX_UPLOAD
+        trial_rows = verify_bundle(archive, reference, snapshot, limit=limit).trials
     else:
         rows = db.query(EvaluationTrial).filter_by(evaluation_id=submission.evaluation_id)
         trial_rows = {(row.task_id, row.repeat_index): row.outcome for row in rows if row.outcome is not None}
@@ -347,11 +355,7 @@ def scoring_inputs(db, submission):
 
 def score_submission(db, submission, set_id, *, decisions, inputs):
     snapshot, bank, trial_rows = inputs
-    upload = db.get(EvidenceUpload, submission.upload_id) if submission.upload_id else None
-    artifact = db.get(SubmissionArtifact, submission.id)
-    outcomes = score_trials(snapshot, bank, trial_rows, decisions=decisions, managed_retrieval=(
-        submission.source == "managed" and bool(submission.evaluation_id) and artifact is not None
-    ))
+    outcomes = score_trials(snapshot, bank, trial_rows, decisions=decisions)
     summary = score_summary(outcomes, len(trial_rows))
     if "judge" in snapshot:
         summary["judge"] = snapshot["judge"]
@@ -363,7 +367,7 @@ def score_submission(db, submission, set_id, *, decisions, inputs):
                   "status": "scored", "review_status": submission.review_status,
                   "score_source": submission.trust_level, **summary}
     if submission.scoring_status != "scored":
-        if upload:
+        if submission.upload_id and (upload := db.get(EvidenceUpload, submission.upload_id)):
             upload.assessment = assessment
         submission.scoring_status = "scored"
     actor = Principal(submission.tenant, submission.actor, frozenset())
@@ -374,10 +378,10 @@ def score_submission(db, submission, set_id, *, decisions, inputs):
 def attempt_observations(db, evaluation_ids):
     observations = {identifier: [] for identifier in evaluation_ids}
     if observations:
-        statement = (select(EvaluationTrial.evaluation_id, TrialAttempt.detail).join(EvaluationTrial)
+        statement = (select(EvaluationTrial.evaluation_id, TrialAttempt.detail["metrics"]).join(EvaluationTrial)
                      .where(EvaluationTrial.evaluation_id.in_(observations)))
-        for identifier, detail in db.execute(statement):
-            observations[identifier].append(detail.get("metrics", {}))
+        for identifier, metrics in db.execute(statement):
+            observations[identifier].append(metrics or {})
     return observations
 
 

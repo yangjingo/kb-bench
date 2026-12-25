@@ -36,7 +36,15 @@ def read_object(path):
     return value
 
 
-def write_bundle_manifest(root, plan_id, dataset_digest, files, *, plan=None):
+def write_bundle_manifest(root, plan_id, dataset_digest, files, *, plan=None, trace_path=None, secrets=()):
+    rows, content_digest = _read_trials(root / "results.jsonl")
+    if trace_path is not None:
+        records = _read_traces(trace_path, rows, secrets=secrets)
+        output = root / CLIENT_TRACE_PATH
+        output.parent.mkdir()
+        with output.open("wb") as target:
+            target.writelines(json_bytes(record) + b"\n" for record in records.values())
+        files = [*files, CLIENT_TRACE_PATH]
     entries = [{"path": name, "size": (root / name).stat().st_size, "sha256": sha256(root / name)}
                for name in files]
     manifest = {
@@ -44,12 +52,7 @@ def write_bundle_manifest(root, plan_id, dataset_digest, files, *, plan=None):
     }
     if plan:
         manifest.update({field: plan[field] for field in BUNDLE_CONTEXT_FIELDS if field in plan})
-    try:
-        with (root / "results.jsonl").open("rb") as source:
-            manifest["content_digest"] = answer_content_digest(json.loads(line) for line in source)
-    except (ValueError, KeyError, TypeError, RecursionError):
-        # The bundle validator reports malformed Trial rows with line numbers.
-        pass
+    manifest["content_digest"] = content_digest
     (root / "manifest.json").write_bytes(json_bytes(manifest))
 
 
@@ -59,10 +62,10 @@ def trace_secrets(*extra):
     return tuple(sorted((item for item in values if item and item.strip()), key=len, reverse=True))
 
 
-def _read_traces(path, attempts, *, secrets=None):
+def _read_traces(path, rows, *, secrets=None):
     try:
         with path.open("rb") as source:
-            return trace_records(source, attempts, secrets=secrets)
+            return trace_records(source, {trace_attempt(row) for row in rows}, secrets=secrets)
     except ValueError as error:
         raise CliError(2, "INVALID_TRACE", "Trace 文件未通过校验", details={"issue": str(error)}) from None
 
@@ -73,6 +76,8 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
         plan = plan.get("data") if plan["ok"] is True else None
     if not isinstance(plan, dict):
         raise CliError(2, "INVALID_PLAN", "计划文件必须是成功创建的冻结计划")
+    if plan.get("execution_mode", "external") != "external":
+        raise CliError(2, "EXTERNAL_ONLY", "只接受外部作答计划")
     plan_id, digest, config = plan.get("plan_id"), plan.get("dataset_digest"), plan.get("agent_config")
     if (not isinstance(plan_id, str) or not plan_id or not isinstance(digest, str)
             or not SHA256.fullmatch(digest) or not isinstance(config, dict)):
@@ -112,20 +117,7 @@ def prepare_bundle(results, plan_path, destination, *, trace_path=None, secrets=
             (staged / "results.jsonl").write_bytes(json_bytes(row) + b"\n")
         else:
             copyfile(results, staged / "results.jsonl")
-        write_bundle_manifest(staged, plan_id, digest, files, plan=plan)
-        if trace_path is not None:
-            # Validate Trial rows before using their attempt identities.
-            validate_bundle(staged, plan_id)
-            with (staged / "results.jsonl").open("rb") as source:
-                attempts = {trace_attempt(json.loads(line)) for line in source}
-            traces = _read_traces(trace_path, attempts, secrets=secrets)
-            output = staged / CLIENT_TRACE_PATH
-            output.parent.mkdir()
-            with output.open("wb") as target:
-                for record in traces.values():
-                    target.write(json_bytes(record) + b"\n")
-            files.append(CLIENT_TRACE_PATH)
-            write_bundle_manifest(staged, plan_id, digest, files, plan=plan)
+        write_bundle_manifest(staged, plan_id, digest, files, plan=plan, trace_path=trace_path, secrets=secrets)
         _, _, summary = validate_bundle(staged, plan_id)
         staged.rename(destination)
     return {"bundle": str(destination), **summary, "expected_trials": plan.get("expected_trials")}
@@ -143,6 +135,36 @@ def manifest_files(manifest):
         return bundle_protocol.manifest_files(manifest)
     except bundle_protocol.ManifestError as error:
         raise CliError(2, error.code, str(error)) from None
+
+
+def _read_trials(path):
+    trials = set()
+    rows = []
+    errors = []
+    error_count = 0
+    with path.open("rb") as source:
+        for number, line in enumerate(source, 1):
+            try:
+                row = json.loads(line.decode("utf-8"))
+            except UnicodeError:
+                raise CliError(2, "INVALID_ENCODING", "results.jsonl 必须使用 UTF-8",
+                               details={"file": "results.jsonl", "line": number}) from None
+            except ValueError:
+                row = None
+            issue = _trial_issue(row, trials)
+            if issue:
+                error_count += 1
+                if len(errors) < 100:
+                    errors.append({"line": number, "code": issue})
+            else:
+                rows.append(row)
+    if error_count:
+        raise CliError(2, "INVALID_TRIALS", "results.jsonl 存在无效的 Trial",
+                       details={"file": "results.jsonl", "error_count": error_count, "issues": errors})
+    try:
+        return rows, answer_content_digest(rows)
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise CliError(2, "INVALID_TRIALS", "答卷内容无法生成稳定摘要") from None
 
 
 def validate_bundle(path, plan_id=None):
@@ -175,39 +197,8 @@ def validate_bundle(path, plan_id=None):
             raise CliError(5, "FILE_DIGEST_MISMATCH", f"证据文件大小或摘要不符：{name}")
     config = read_object(root / "config.json")
     if config.get("plan_id", plan_id) != plan_id:
-        raise CliError(5, "PLAN_MISMATCH", "config.json 的 plan_id 与 --plan 不一致")
-    trials = set()
-    attempts = set()
-    rows = []
-    failed_tasks = []
-    errors = []
-    error_count = 0
-    with (root / "results.jsonl").open("rb") as source:
-        for number, line in enumerate(source, 1):
-            try:
-                row = json.loads(line.decode("utf-8"))
-            except UnicodeError:
-                raise CliError(2, "INVALID_ENCODING", "results.jsonl 必须使用 UTF-8",
-                               details={"file": "results.jsonl", "line": number}) from None
-            except ValueError:
-                row = None
-            issue = _trial_issue(row, trials)
-            if issue:
-                error_count += 1
-                if len(errors) < 100:
-                    errors.append({"line": number, "code": issue})
-            else:
-                rows.append(row)
-                attempts.add(trace_attempt(row))
-                if row["status"] != "completed":
-                    failed_tasks.append({key: row[key] for key in ("task_id", "repeat_index", "execution_attempt", "status")})
-    if error_count:
-        raise CliError(2, "INVALID_TRIALS", "results.jsonl 存在无效的 Trial",
-                       details={"file": "results.jsonl", "error_count": error_count, "issues": errors})
-    try:
-        content_digest = answer_content_digest(rows)
-    except (ValueError, TypeError, RecursionError, UnicodeError):
-        raise CliError(2, "INVALID_TRIALS", "答卷内容无法生成稳定摘要") from None
+        raise CliError(5, "PLAN_MISMATCH", "config.json 的 plan_id 与 manifest 不一致")
+    rows, content_digest = _read_trials(root / "results.jsonl")
     if manifest.get("content_digest", content_digest) != content_digest:
         raise CliError(5, "CONTENT_DIGEST_MISMATCH", "答卷内容摘要与 manifest 不符")
     report = {
@@ -216,13 +207,14 @@ def validate_bundle(path, plan_id=None):
         "content_digest": content_digest,
         "dataset_digest": dataset_digest,
         "files": len(files),
-        "trials": len(trials),
-        "failed_tasks": failed_tasks,
+        "trials": len(rows),
+        "failed_tasks": [{key: row[key] for key in ("task_id", "repeat_index", "execution_attempt", "status")}
+                         for row in rows if row["status"] != "completed"],
         **{field: manifest.get(field) for field in BUNDLE_CONTEXT_FIELDS},
         **_trial_metrics(rows),
     }
     if CLIENT_TRACE_PATH in paths:
-        records = _read_traces(root / CLIENT_TRACE_PATH, attempts)
+        records = _read_traces(root / CLIENT_TRACE_PATH, rows)
         report["trace_attempts"] = len(records)
         report["trace_steps"] = sum(len(record["steps"]) for record in records.values())
     return root, manifest, report
@@ -232,15 +224,11 @@ def _trial_metrics(rows):
     detail = []
     for row in rows:
         metrics = row.get("metrics")
-        if not isinstance(metrics, dict):
-            metrics = {}
-        counts = {}
-        for field in ("latency_ms", "input_tokens", "output_tokens"):
-            value = metrics.get(field)
-            counts[field] = value if type(value) is int and value >= 0 else None
-        detail.append({**{field: row[field] for field in ("task_id", "repeat_index", "execution_attempt")},
-                       "duration_ms": counts.get("latency_ms"), "input_tokens": counts.get("input_tokens"),
-                       "output_tokens": counts.get("output_tokens")})
+        fields = {key: row[key] for key in ("task_id", "repeat_index", "execution_attempt")}
+        for source, name in (("latency_ms", "duration_ms"), ("input_tokens", "input_tokens"), ("output_tokens", "output_tokens")):
+            value = metrics.get(source) if isinstance(metrics, dict) else None
+            fields[name] = value if type(value) is int and value >= 0 else None
+        detail.append(fields)
     durations = [trial["duration_ms"] for trial in detail if trial["duration_ms"] is not None]
     usage = {}
     for field in ("input_tokens", "output_tokens"):
@@ -268,10 +256,10 @@ def _trial_issue(row, trials):
     return None
 
 
-def upload_bundle(api, path, plan_id, *, validation_only, key=None):
-    root, manifest, summary = validate_bundle(path, plan_id)
+def upload_bundle(api, path, *, key=None):
+    root, manifest, summary = validate_bundle(path)
     identity = {name: summary[name] for name in ("plan_id", "manifest_digest")}
-    if not validation_only and key is None:
+    if key is None:
         key = "bundle-" + hashlib.sha256(json_bytes(identity)).hexdigest()
     with TemporaryDirectory() as directory:
         archive = Path(directory) / "bundle.zip"
@@ -299,10 +287,8 @@ def upload_bundle(api, path, plan_id, *, validation_only, key=None):
         verified = api.post("/submissions/validate", reference, key=f"{key}:validate" if key else None)
         if verified.get("valid") is not True:
             raise CliError(2, "BUNDLE_REJECTED", "服务端未确认该证据束有效", details=verified)
-        if validation_only:
-            return verified
         submitted = api.post("/submissions", reference, key=key)
-        return {**identity, "dataset_digest": summary["dataset_digest"], **submitted}
+        return {**summary, **submitted}
 
 
 def _archive_file(bundle, root, entry):

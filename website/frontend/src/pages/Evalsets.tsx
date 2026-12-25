@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { getDatasetCatalog, getDatasetOverview, type DatasetOverview, type DatasetVersionSummary } from "../api/datasets";
 import CodeBlock from "../components/CodeBlock";
 import PublicDataStatus from "../components/PublicDataStatus";
-import { usePublicData } from "../hooks/use-public-data";
+import { useRequest } from "../hooks/use-request";
 import "./Evalsets.css";
 
 const FORMAT_LABELS: Record<string, string> = {
@@ -48,7 +48,7 @@ function Example({ task }: { task: DatasetOverview["examples"][number] }) {
 
 function DatasetDetails({ id }: { id: string }) {
   const load = useCallback(() => getDatasetOverview(id), [id]);
-  const { data, failed, refresh } = usePublicData(load);
+  const { data, failed, refresh } = useRequest(load);
   const [level, setLevel] = useState("");
 
   if (!data) return <PublicDataStatus label="版本详情" failed={failed} retry={refresh} />;
@@ -114,7 +114,7 @@ function DatasetDetails({ id }: { id: string }) {
 }
 
 export default function Evalsets() {
-  const { data: catalog, failed, refresh } = usePublicData(getDatasetCatalog);
+  const { data: catalog, failed, refresh } = useRequest(getDatasetCatalog);
   const [search, setSearch] = useSearchParams();
   const [filter, setFilter] = useState("");
   const source = SOURCES.find(({ id }) => search.get("source") === id)?.id ?? "all";

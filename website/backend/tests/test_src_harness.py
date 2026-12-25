@@ -5,6 +5,7 @@
 
 import os
 import shutil
+import time
 import sys
 import json
 
@@ -162,3 +163,16 @@ def test_parser_dsh_lenient():
 def test_parser_text_fallback():
     assert cli_parsers.parse_text("hello") == [{"type": "content", "text": "hello\n"}]
     assert cli_parsers.parse_text("") == []
+
+
+def test_stream_deadline_also_covers_silent_child_and_stderr(monkeypatch):
+    monkeypatch.setattr(cli_runner, "resolve_harness", lambda _: ("cli", sys.executable))
+    monkeypatch.setattr(cli_runner, "cli_command", lambda _, script, **kwargs: [sys.executable, "-c", script])
+    monkeypatch.setattr(cli_runner, "required_env_status", lambda *_: {})
+    started = time.monotonic()
+    events = list(cli_stream("fixture", "import time; time.sleep(8)", timeout=0.4))
+    assert time.monotonic() - started < 5
+    assert events[-1]["type"] == "error" and "执行超时" in events[-1]["text"]
+    events = list(cli_stream("fixture", "import sys; sys.stderr.write('x'*1048576); print('ok')", timeout=5))
+    assert events[-1] == {"type": "done"}
+    assert [ev["text"].strip() for ev in events if ev["type"] == "content"] == ["ok"]
