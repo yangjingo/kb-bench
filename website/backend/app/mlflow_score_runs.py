@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
-from datetime import timezone
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import logging
 import os
+import secrets
+import threading
 import time
 from math import isfinite
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 
 from src.kb_core.identity import digest
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH
@@ -95,40 +98,70 @@ def find_score_run(client, score, submission, snapshot):
             return run.info
 
 
-def _claim_creation(engine, key):
-    """本地毫秒级写：选举唯一创建者。持锁期间不做任何 MLflow 网络调用。"""
+def _claim_creation(engine, key, owner):
+    """本地毫秒级写：按 owner 选举唯一创建者；持锁期间不做任何 MLflow 网络调用。"""
     cutoff = time.time() - CLAIM_TTL_S
     now = time.time()
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         row = connection.exec_driver_sql(
-            "SELECT claimed_at, run_id FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+            "SELECT claimed_at, run_id, owner FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
         if row is None:
             connection.exec_driver_sql(
-                "INSERT INTO mlflow_run_claims (key, claimed_at, run_id) VALUES (?, ?, NULL)", (key, now))
+                "INSERT INTO mlflow_run_claims (key, claimed_at, run_id, owner) VALUES (?, ?, NULL, ?)",
+                (key, now, owner))
             return "owner", None
-        claimed_at, run_id = row
+        claimed_at, run_id, _current_owner = row
         if run_id:
             return "recorded", run_id
         if claimed_at < cutoff:
-            connection.exec_driver_sql(
-                "UPDATE mlflow_run_claims SET claimed_at = ? WHERE key = ?", (now, key))
-            return "owner", None
+            changed = connection.exec_driver_sql(
+                "UPDATE mlflow_run_claims SET claimed_at = ?, owner = ? "
+                "WHERE key = ? AND claimed_at < ? AND run_id IS NULL", (now, owner, key, cutoff)).rowcount
+            return ("owner", None) if changed else ("waiting", None)
         return "waiting", None
 
 
-def _record_claim(engine, key, run_id):
+def _record_claim(engine, key, owner, run_id):
     with engine.begin() as connection:
-        connection.exec_driver_sql(
-            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ? WHERE key = ?",
-            (run_id, time.time(), key))
+        return connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ? "
+            "WHERE key = ? AND owner = ? AND run_id IS NULL",
+            (run_id, time.time(), key, owner)).rowcount == 1
 
 
-def _release_claim(engine, key):
+def _release_claim(engine, key, owner):
     """创建失败时归还选举权；已记录 run_id 的行保留供崩溃恢复查回。"""
     with engine.begin() as connection:
-        connection.exec_driver_sql(
-            "DELETE FROM mlflow_run_claims WHERE key = ? AND run_id IS NULL", (key,))
+        return connection.exec_driver_sql(
+            "DELETE FROM mlflow_run_claims WHERE key = ? AND owner = ? AND run_id IS NULL",
+            (key, owner)).rowcount == 1
+
+
+@contextmanager
+def _renew_claim(engine, key, owner):
+    """远端调用期间按 CLAIM_TTL_S/3 续租；失去 owner 后不再更新。"""
+    stop = threading.Event()
+    interval = max(0.05, CLAIM_TTL_S / 3)
+
+    def heartbeat():
+        while not stop.wait(interval):
+            try:
+                with engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        "UPDATE mlflow_run_claims SET claimed_at = ? "
+                        "WHERE key = ? AND owner = ? AND run_id IS NULL",
+                        (time.time(), key, owner))
+            except Exception as error:  # 续租失败不应杀掉业务线程；下一次 tick 会再试
+                log.warning("MLflow Run claim heartbeat failed (%s)", type(error).__name__)
+
+    thread = threading.Thread(target=heartbeat, name="mlflow-claim-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
 
 
 def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=None, score=None):
@@ -142,27 +175,30 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
     engine = db.bind
     deadline = time.monotonic() + WAIT_DEADLINE_S
     while True:
-        state, recorded = _claim_creation(engine, key)
+        owner = secrets.token_hex(16)
+        state, recorded = _claim_creation(engine, key, owner)
         if state == "recorded":
             return client.get_run(recorded)
         if state == "owner":
-            try:
-                # 前任可能在回写前崩溃：按原键优先查回，绝不重复创建。
-                run = _lookup(client, experiment, key)
-                if run:
-                    _record_claim(engine, key, run.info.run_id)
+            with _renew_claim(engine, key, owner):
+                try:
+                    # 前任可能在回写前崩溃：按原键优先查回，绝不重复创建。
+                    run = _lookup(client, experiment, key)
+                    if run:
+                        _record_claim(engine, key, owner, run.info.run_id)
+                        return run
+                    tags = {"kb_score_key": key, "kb_submission_id": submission_id}
+                    if evaluation_id:
+                        tags["kb_evaluation_id"] = evaluation_id
+                    config = snapshot["agent_config"]
+                    title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
+                    run = client.create_run(experiment, run_name=title, tags=tags)
+                    if not _record_claim(engine, key, owner, run.info.run_id):
+                        raise RuntimeError("MLflow Run 创建所有权已失效")
                     return run
-                tags = {"kb_score_key": key, "kb_submission_id": submission_id}
-                if evaluation_id:
-                    tags["kb_evaluation_id"] = evaluation_id
-                config = snapshot["agent_config"]
-                title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
-                run = client.create_run(experiment, run_name=title, tags=tags)
-                _record_claim(engine, key, run.info.run_id)
-                return run
-            except BaseException:
-                _release_claim(engine, key)
-                raise
+                except BaseException:
+                    _release_claim(engine, key, owner)
+                    raise
         # 其他进程正在创建：轮询远端结果，不占用任何 SQLite 写锁。
         if time.monotonic() > deadline:
             raise TimeoutError(f"另一发布进程正在创建 MLflow Run（{key}）")
@@ -279,13 +315,33 @@ def sync_judgements(db, client, run, submission_id, *, trace_id=None):
         page = traces.token
 
 
-def _rearm(db, job_ids):
-    """手动补同步立即重试同一持久作业；作业 id 与去重键保持不变。"""
+def _rearm(db, job_ids, *, now=None):
+    """手动补同步立即重试同一持久作业；保留活跃消费者的租约与 fence。"""
+    now = now or datetime.now(timezone.utc)
     identifiers = [identifier for identifier in job_ids if identifier]
     if identifiers:
-        db.execute(update(EvaluationJob).where(EvaluationJob.id.in_(identifiers))
+        db.execute(update(EvaluationJob).where(
+            EvaluationJob.id.in_(identifiers),
+            or_(EvaluationJob.status.in_(("queued", "completed")),
+                and_(EvaluationJob.status == "running",
+                     or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now))),
+        )
                    .values(status="queued", lease_until=None))
     return identifiers
+
+
+def _wake_backlog(db, submission_ids, *, now=None):
+    """只唤醒排队/失败退避/租约过期的发布作业；不重放已完成事件，不抢占活跃消费者。"""
+    now = now or datetime.now(timezone.utc)
+    identifiers = sorted({identifier for identifier in submission_ids if identifier})
+    if identifiers:
+        db.execute(update(EvaluationJob).where(
+            EvaluationJob.resource_id.in_(identifiers),
+            EvaluationJob.kind.in_(PUBLICATION_JOBS),
+            or_(EvaluationJob.status == "queued",
+                and_(EvaluationJob.status == "running",
+                     or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now))),
+        ).values(status="queued", lease_until=None))
 
 
 def drain_publication_queue(client, *, session_factory=SessionLocal, limit=None):
@@ -315,10 +371,7 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
         _rearm(db, job_ids)
         if targets:
             # 手动补同步是追补入口：同一提交积压的事件与 Trace 一并唤醒，按原作业顺序消费。
-            db.execute(update(EvaluationJob).where(
-                EvaluationJob.resource_id.in_(sorted({submission_id for _, submission_id in targets})),
-                EvaluationJob.kind.in_(PUBLICATION_JOBS),
-            ).values(status="queued", lease_until=None))
+            _wake_backlog(db, [submission_id for _, submission_id in targets])
     if job_ids:
         drain_publication_queue(client, session_factory=session_factory)
     synchronized = 0
@@ -365,6 +418,15 @@ def run_publication_once(client, *, session_factory=SessionLocal):
         job = claim(db, PUBLICATION_JOBS, lease_seconds=300)
     if job is None:
         return False
+    if "export_status" in job.payload or "last_error" in job.payload:
+        # 退避标记只属于等待重试的作业；领取后先清掉，避免活跃任务被运维统计成失败。
+        clean_payload = {key: value for key, value in job.payload.items()
+                         if key not in {"export_status", "last_error"}}
+        with session_factory.begin() as db:
+            db.execute(update(EvaluationJob).where(
+                EvaluationJob.id == job.id, EvaluationJob.fence == job.fence,
+                EvaluationJob.status == "running",
+            ).values(payload=clean_payload))
     try:
         result = {"export_status": "skipped"}
         with session_factory.begin() as db:
@@ -422,6 +484,12 @@ def export_traces_now(client, submission_id, *, session_factory=SessionLocal):
     drain_publication_queue(client, session_factory=session_factory)
     with session_factory() as db:
         job = db.get(EvaluationJob, job_id)
+        if job is not None and job.status == "running" and job.lease_until is not None:
+            lease_until = job.lease_until
+            if lease_until.tzinfo is None:
+                lease_until = lease_until.replace(tzinfo=timezone.utc)
+            if lease_until > datetime.now(timezone.utc):
+                return {"submission_id": submission_id, "status": "in_progress", "job_id": job_id}
         if job is None or job.status != "completed" or job.payload.get("export_status") != "exported":
             raise ValueError("The approved client Trace export was deferred or skipped")
         return job.payload.get("publication") or {

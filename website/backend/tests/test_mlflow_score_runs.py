@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app import mlflow_score_runs
 from app.db import Base
 from app.mlflow_score_runs import _identity, submission_run
 from app.models import MlflowRunClaim
@@ -50,6 +51,7 @@ class FakeClient:
         self.experiments = {}
         self.runs = {}
         self.created = []
+        self.create_calls = 0
         self.entered_create = threading.Event()
 
     def get_experiment_by_name(self, name):
@@ -71,6 +73,8 @@ class FakeClient:
         return [run] if run else []
 
     def create_run(self, experiment, run_name="", tags=None):
+        with self.lock:
+            self.create_calls += 1
         self.entered_create.set()
         if self.gate is not None:
             assert self.gate.wait(timeout=30), "test gate never opened"
@@ -105,6 +109,13 @@ def _consume(sessions, client, tenant="tenant-a", submission_id="sub_1", **kwarg
         return submission_run(db, client, tenant, submission_id, SNAPSHOT,
                               score=SimpleNamespace(id="asmt_1", verifier_digest=DIGEST,
                                                     rules_digest=DIGEST), **kwargs)
+
+
+def _claim_row(engine, key):
+    with engine.connect() as connection:
+        row = connection.exec_driver_sql(
+            "SELECT owner, run_id FROM mlflow_run_claims WHERE key = ?", (key,)).fetchone()
+    return None if row is None else tuple(row)
 
 
 def test_suspended_mlflow_keeps_business_writes_flow(business_db):
@@ -187,3 +198,79 @@ def test_recorded_claim_short_circuits_remote_lookup(business_db):
     run = _consume(sessions, client)
     assert run.info.run_id == "run-already-made"
     assert client.created == []
+
+
+def test_active_creator_renews_claim_across_ttl(business_db, monkeypatch):
+    """活跃创建者续租跨过 TTL：等候者不接管，同一逻辑键只建一个 Run。"""
+    engine, sessions = business_db
+    monkeypatch.setattr(mlflow_score_runs, "CLAIM_TTL_S", 0.3)
+    key = _identity("tenant-a", "sub_1", SNAPSHOT,
+                    SimpleNamespace(id="asmt_1", verifier_digest=DIGEST, rules_digest=DIGEST))[1]
+    gate = threading.Event()
+    client = FakeClient(gate=gate)
+    results, errors = {}, {}
+
+    def consume(label):
+        try:
+            results[label] = _consume(sessions, client)
+        except BaseException as error:  # pragma: no cover - surfaced via assertion below
+            errors[label] = error
+
+    owner = threading.Thread(target=consume, args=("a",))
+    owner.start()
+    assert client.entered_create.wait(timeout=10), "owner never reached create_run"
+
+    time.sleep(1.0)  # 远超缩短后的 TTL；没有续租时 claim 此时已经过期。
+    started = time.monotonic()
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO submission_token_usage (token_digest, used) VALUES ('submit-key', 1)")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE submission_token_usage SET used = 2 WHERE token_digest = 'submit-key'")
+    elapsed = time.monotonic() - started
+    assert elapsed < 5, f"business writes blocked for {elapsed:.1f}s while the claim was renewed"
+
+    active_claim = _claim_row(engine, key)
+    assert active_claim is not None and active_claim[0] and active_claim[1] is None
+    waiter = threading.Thread(target=consume, args=("b",))
+    waiter.start()
+    time.sleep(0.6)  # 旧实现中 B 会在此窗口内接管并进入 create_run。
+    assert _claim_row(engine, key) == active_claim, "a waiter must not take over an active claim"
+    assert client.create_calls == 1, "only the active owner may call create_run"
+    assert len(client.created) == 0, "create_run is still suspended on the gate"
+
+    gate.set()
+    owner.join(timeout=30)
+    waiter.join(timeout=30)
+    assert not owner.is_alive() and not waiter.is_alive()
+    assert not errors, f"unexpected errors: {errors!r}"
+    assert set(results) == {"a", "b"}
+    assert len(client.created) == 1, "same logical key must create exactly one run"
+    assert results["a"].info.run_id == results["b"].info.run_id == client.created[0].info.run_id
+
+
+def test_stale_owner_cannot_overwrite_or_release_new_claim(business_db):
+    """claim 过期被接管后，旧 owner 的迟到回写与释放都不能影响新 owner。"""
+    engine, _ = business_db
+    key = "claim-key"
+    assert mlflow_score_runs._claim_creation(engine, key, "owner-a") == ("owner", None)
+    # 模拟 A 的租约过期，无需真实等待 TTL。
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET claimed_at = ? WHERE key = ?",
+            (time.time() - mlflow_score_runs.CLAIM_TTL_S - 1, key))
+    assert mlflow_score_runs._claim_creation(engine, key, "owner-b") == ("owner", None)
+
+    assert mlflow_score_runs._record_claim(engine, key, "owner-a", "run-a") is False
+    assert _claim_row(engine, key) == ("owner-b", None), "A must not overwrite B's claim"
+    assert mlflow_score_runs._release_claim(engine, key, "owner-a") is False
+    assert _claim_row(engine, key) == ("owner-b", None), "A must not release B's claim"
+
+    assert mlflow_score_runs._record_claim(engine, key, "owner-b", "run-b") is True
+    assert _claim_row(engine, key) == ("owner-b", "run-b")
+
+    # B 已记录结果后，A 的迟到操作仍不能删除或覆盖。
+    assert mlflow_score_runs._release_claim(engine, key, "owner-a") is False
+    assert mlflow_score_runs._record_claim(engine, key, "owner-a", "run-a") is False
+    assert _claim_row(engine, key) == ("owner-b", "run-b")

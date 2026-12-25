@@ -4,7 +4,7 @@ import logging
 from datetime import timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
@@ -15,7 +15,6 @@ from src.kb_core.tracing import SPAN_KINDS
 from .db import SessionLocal
 from .evaluation_service import BundleReference, load_artifact, verify_bundle
 from .evaluation_tracing import trace_secrets, trial_io
-from .evaluation_queue import PUBLICATION_JOBS
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
 
@@ -163,7 +162,7 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
 
 def publish_approved_client_traces(client, published=None, *, session_factory=SessionLocal):
     # Judge plans can reconstruct each question and answer without a client trace file.
-    from .mlflow_score_runs import _rearm, drain_publication_queue, enqueue_publication
+    from .mlflow_score_runs import _rearm, _wake_backlog, drain_publication_queue, enqueue_publication
 
     published = set() if published is None else published
     has_judge = func.json_type(EvaluationPlan.snapshot, "$.judge") == "object"
@@ -191,10 +190,7 @@ def publish_approved_client_traces(client, published=None, *, session_factory=Se
             jobs.append((submission_id, assessment_id, job_id))
         _rearm(db, [job_id for _, _, job_id in jobs])
         # 手动补同步同时唤醒该提交积压的评分与事件作业，仍由同一个消费入口按序处理。
-        db.execute(update(EvaluationJob).where(
-            EvaluationJob.resource_id.in_(sorted({submission_id for submission_id, _, _ in jobs})),
-            EvaluationJob.kind.in_(PUBLICATION_JOBS),
-        ).values(status="queued", lease_until=None))
+        _wake_backlog(db, [submission_id for submission_id, _, _ in jobs])
     drain_publication_queue(client, session_factory=session_factory)
     total = 0
     with session_factory() as db:

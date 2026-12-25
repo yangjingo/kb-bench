@@ -66,6 +66,7 @@ class MlflowRunClaim(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     claimed_at: Mapped[float] = mapped_column(Float)
     run_id: Mapped[str | None] = mapped_column(String(64))
+    owner: Mapped[str | None] = mapped_column(String(64))
 
 
 class Content(Base):

@@ -970,7 +970,10 @@ def test_score_publication_survives_remote_success_and_local_failure(evaluation_
             fault.setattr(publications, "finish", lost_ack)
             assert publications.run_publication_once(tracking, session_factory=sessions)
         with sessions.begin() as db:
-            job = db.query(EvaluationJob).filter_by(kind=kind, status="running").one()
+            job = db.query(EvaluationJob).filter(
+                EvaluationJob.kind == kind, EvaluationJob.status == "queued",
+                EvaluationJob.payload["export_status"].as_string() == "publication_failed",
+            ).one()
             assert job.payload["export_status"] == "publication_failed"
             job.lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
         publications.recover_publication_jobs(session_factory=sessions)

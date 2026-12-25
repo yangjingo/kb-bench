@@ -109,12 +109,13 @@ def defer_publication(db, job, reason, *, now=None):
     """Retain a failed delivery for capped-backoff retry, without losing the score."""
     now = now or datetime.now(timezone.utc)
     delay = min(300, 2 ** min(job.fence, 8))
-    return _update_owned(db, job, now, lease_until=now + timedelta(seconds=delay),
+    return _update_owned(db, job, now, status="queued", lease_until=now + timedelta(seconds=delay),
                          payload={**job.payload, "export_status": "publication_failed", "last_error": reason})
 
 
 def _claimable(now):
-    return or_(EvaluationJob.status == "queued",
+    return or_(and_(EvaluationJob.status == "queued",
+                    or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now)),
                and_(EvaluationJob.status == "running", EvaluationJob.lease_until <= now))
 
 

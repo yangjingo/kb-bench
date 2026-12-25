@@ -94,6 +94,11 @@ def healthz() -> dict:
 def _create_tables() -> None:
     queue_limits()
     Base.metadata.create_all(engine)
+    # 任务 03 已建过 mlflow_run_claims 的旧库需要补 owner 列；create_all 不会改已有表。
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(mlflow_run_claims)")}
+        if columns and "owner" not in columns:
+            connection.exec_driver_sql("ALTER TABLE mlflow_run_claims ADD COLUMN owner VARCHAR(64)")
     with SessionLocal() as db:
         register_demo_dataset(db)
 
