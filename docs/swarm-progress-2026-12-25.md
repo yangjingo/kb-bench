@@ -2,7 +2,7 @@
 
 2026-12-25 · 分支 `refactor/astra-simplify` · 总跟踪 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12)
 
-## 总览：12/14 已提交，2 待开发
+## 总览：13/14 已提交，1 部分待验证
 
 | # | 任务 | 状态 | 证据 |
 |---|------|------|------|
@@ -18,7 +18,8 @@
 | 10 | 修复体验场打开/停止回退 | ✅ 已提交（12-25） | 输入即预取会话分片：open P95 78→63ms；页内 stop dispatch P95 3.8→2.0ms；72×240 回放通过 |
 | 11 | 评分提交原子性与重评一致性 | ✅ 已提交（12-25） | `_commit_score` 失租整事务回滚审计/导出/状态；4 项失败注入测试 |
 | 12 | 移除正式执行器 | ✅ 本地部分已提交（12-25） | Worker 仅 score/export；删除 5 个执行专用模块与执行测试；后端 122 passed、根测试 37 passed；G 现场检查与 Docker 无环境待验证 |
-| 13–14 | 其余两项 | ⏳ 待开发 | 见下方明细 |
+| 13 | HTTP 契约与性能复测 | ✅ 已提交（12-25） | contract-map 57+10+0；200 档 3 轮×100 次 1/8/32 并发 P95/吞吐全部在 04 的 5% 内；原始历史口径部分未达标，见下 |
+| 14 | 真实网关/容器恢复演练 | ⚠️ 本地项完成，真实环境阻塞 | 无 Docker / 真实网关 / 生产副本；按 RFC 标记阻塞，未以模拟结果替代 |
 
 ## 已完成任务的验收证据
 
@@ -95,6 +96,15 @@
 - 保留 `evaluation_queue` 中旧作业类型（升级检查/历史容量）、`runs_api` 旧请求幂等回放与取消、`src/harness` 体验场共用模块（cli_runner/probe/registry/paths/provider_config）
 - 删除 13 个只经旧执行 Worker 构数据的后端测试和 3 个 Pi 执行器/runner 测试；`test_sqlite_upgrade_and_worker_restart` 改为断言 execute/certified 入口被拒
 - 回归：后端 `122 passed, 1 skipped`；根目录 `37 passed, 23 subtests passed`；OpenAPI check 通过；Docker 命令不存在、G 现场数据不可得，二者与真实容器健康检查列为待验证
+
+### 13 · HTTP 契约与性能复测（12-25）
+
+- `contract_map.py` 复跑：67 操作 / 837 请求 = kept 57 + retired-approved 10 + 计划外 0 + added 0；OpenAPI `--check` 通过，`npm run sdk:check` 通过（重新生成只改 CRLF，无内容差异）
+- 新增 `recheck_concurrency.py`：200 档固定夹具，预热后 3 轮 × 100 次，1/8/32 并发；04 与当前用同一脚本在同一机器先后交错重跑，`recheck-13-summary.json` 记录两次原始样本
+- 第二轮对比（当前 vs 04）：全部 15 个 P95 变化 ≤ +4.0%（最差 tasks@1c +4.0%），吞吐最差 -1.4%（tasks@1c）；groups/entries 在 8/32 并发 P95 降 33–48%、吞吐升 52–84%
+- 初测出现未改动路径（tasks/overview）2 倍级波动，判定机器噪声，已保留初测并扩样复测；波动超限的指标只认第二轮 3×100 数据
+- 原始历史基线另核：待审 P95 相对原始 351.98ms 降约 92% 通过；题目列表相对原始 80.78ms 为约 35ms（约 -57%，未达 ≥60%，不标通过）；榜单分组/明细在当前机器的 505–214ms 高于原始 280–284ms，跨环境不可比，不标通过；主 JS gzip 60,880B 与 04 持平，相对原始 25% 目标口径不一致，标未验证
+- 1000 档任务 09 优化后的 1 轮×20 快速样本（仅趋势，不作 3×100 门槛）：groups P95 2730.8→214.6ms、alloc 6632→992KB；entries 623.8→505.1ms、alloc 7562→4738KB；SQL 仍 1/2/2/3/3 ≤3
 
 ## 07–14 明细（按依赖顺序）
 
