@@ -296,7 +296,7 @@ def _load_bundle(db, reference, principal):
         expiry = upload.request_data.get("expires_at")
         if expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
             _fail(409, "UPLOAD_EXPIRED", "上传槽已过期")
-        _owned_plan(db, reference.plan_id, principal, active=True, write=True)
+        require_active_plan(snapshot, check_expiry=True)
     return upload, snapshot
 
 
