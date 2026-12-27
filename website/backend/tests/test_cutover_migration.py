@@ -1,6 +1,11 @@
 """第二阶段任务 02：切换前只读清单、迁移演练与回滚防护。"""
 
+import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -74,7 +79,7 @@ def test_report_classifies_blockers_and_stays_read_only(store):
     assert report == {
         "execution_queue": 1, "certified_queue": 1, "cancelling_runs": 1,
         "v1_pending_reviews": 1, "v2_pending_reviews": 1, "active_local_plans": 1,
-        "unfinished_uploads": 1, "export_backlog": 3,
+        "active_managed_plans": 0, "unfinished_uploads": 1, "uploaded_unsubmitted": 0, "export_backlog": 3,
     }
     assert _fingerprint(engine) == before, "只读清单不得改动数据库"
     with sessions() as db, pytest.raises(RuntimeError, match="执行作业"):
@@ -119,3 +124,50 @@ def test_v1_pending_after_rollback_blocks_recutover(store):
     _backlog(store, v1=True)
     with sessions() as db, pytest.raises(RuntimeError, match="v1 待审直报"):
         check_external_cutover(db)
+
+
+def _old_image(path):
+    # No site packages or application code from the new image.
+    script = Path(__file__).resolve().parents[1] / "app" / "cutover.py"
+    return subprocess.run([sys.executable, "-I", "-S", "-"], input=script.read_text(encoding="utf-8"),
+                          text=True, capture_output=True, env={**os.environ, "KB_DB": str(path)})
+
+
+def test_only_cancellation_blocks_both_checks(store):
+    _backlog(store, cancelling=True)
+    engine, sessions = store
+    before = _fingerprint(engine)
+    with sessions() as db, pytest.raises(RuntimeError, match="取消"):
+        check_external_cutover(db)
+    cli = _old_image(engine.url.database)
+    assert cli.returncode == 2 and json.loads(cli.stdout)["cancelling_runs"] == 1
+    assert _fingerprint(engine) == before
+
+
+def test_old_image_inventory_matches_handover_and_excludes_accepted_uploads(store):
+    _backlog(store, upload=True, local_plan="valid")
+    engine, sessions = store
+    with sessions.begin() as db:
+        for mode in ("external", "managed"):
+            db.add(EvaluationPlan(id=mode, request_digest=mode,
+                                  snapshot={"execution_mode": mode, "expires_at": FUTURE}))
+        for key in ("staged", "submitted", "assessed"):
+            db.add(EvidenceUpload(id=key, capability="private", request_data={}, archive=b"private",
+                                  assessment={"scored": True} if key == "assessed" else None))
+        db.add(EvaluationSubmission(id="sub", plan_id="external", tenant="tenant", actor="actor",
+                                    source="external", trust_level="server_verified", upload_id="submitted"))
+    before = _fingerprint(engine)
+    with sessions() as db:
+        check_external_cutover(db)
+        report = external_cutover_report(db)
+    assert report["active_local_plans"] == report["active_managed_plans"] == 1
+    assert report["unfinished_uploads"] == report["uploaded_unsubmitted"] == 1
+    cli = _old_image(engine.url.database)
+    assert cli.returncode == 0 and json.loads(cli.stdout) == report
+    assert _fingerprint(engine) == before
+
+
+def test_old_image_does_not_initialize_missing_database(tmp_path):
+    missing = tmp_path / "missing.db"
+    assert _old_image(missing).returncode != 0
+    assert not missing.exists()
