@@ -1436,10 +1436,20 @@ def test_task_cursor_uses_public_id_but_overview_keeps_frozen_order(evaluation_s
                     "status": "REJECTED" if name == "b" else "ACCEPTED"}
             db.add(DatasetTask(dataset_id=dataset, task_id=str(i), position=i, public=task, golden={}, rules={}))
     url = f"/api/v2/datasets/{dataset}"
+    queries = []
+    event.listen(sessions.kw["bind"], "before_cursor_execute", lambda *args: queries.append(args[2:4]))
     first = client.get(url + "/tasks?limit=2").json()
+    if threshold == 0:
+        assert len(queries) == 2
+        query, params = queries[-1]
+        with sessions.kw["bind"].connect() as db:
+            plan = db.exec_driver_sql("EXPLAIN QUERY PLAN " + query, params).all()
+        assert "ix_dataset_tasks_public_cursor" in str(plan)
+        assert "TEMP B-TREE" not in str(plan)
     assert [row["id"] for row in first["items"]] == ["a", "c"] and first["next_cursor"] == "c"
     second = client.get(url + "/tasks?limit=2&cursor=c").json()
     assert [row["id"] for row in second["items"]] == ["z"] and second["next_cursor"] is None
+    assert client.get(url + "/tasks?limit=2&cursor=z").json() == {"items": [], "next_cursor": None}
     summary = client.get(url + "/overview").json()
     assert [t["id"] for t in summary["examples"]] == ["z", "a"]
     assert summary["distribution"] == [{"count": 3, "difficulty": "L1", "question_type": "short_answer"}]
