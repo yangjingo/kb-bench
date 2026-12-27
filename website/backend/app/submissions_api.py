@@ -7,6 +7,7 @@ from typing import Literal
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from sqlalchemy import JSON, case, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -252,7 +253,7 @@ def list_submissions(status: str = "pending", cursor: str = "", limit: int = Que
               "artifact_available": can_download and artifact_id is not None
               and snapshot.get("visibility", "public") == "public"}
              for row, snapshot, latest, artifact_id, active, payload in db.execute(statement.limit(limit + 1))]
-    return page(items, cursor, limit, lambda item: item["submission_id"])
+    return JSONResponse(page(items, cursor, limit, lambda item: item["submission_id"]))
 
 
 @router.get("/submissions/{submission_id}")
