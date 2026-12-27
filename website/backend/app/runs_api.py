@@ -16,7 +16,6 @@ from src.kb_core.tracing import redact_spans
 
 from .dataset_service import audit, page
 from .db import get_db
-from .evaluation_admission import QUEUE_LIMIT_RESPONSE
 from .evaluation_service import (
     _identifier, _owned_plan, attempt_observations, comparison_differences, latest_assessment,
     run_submission, summarize_resources,
@@ -234,7 +233,10 @@ def read_run(db, evaluation_id, principal, *, scope="eval:read", write=False):
     fail(404, "EVALUATION_NOT_FOUND", "未找到该评测")
 
 
-@router.post("/evaluations", status_code=202, response_model=EvaluationView, responses=QUEUE_LIMIT_RESPONSE)
+@router.post("/evaluations", status_code=202, response_model=EvaluationView, responses={
+    409: {"description": "Idempotency key already bound to a different plan"},
+    410: {"description": "MANAGED_EXECUTION_RETIRED. Only acknowledged requests can be replayed. Submit external results to /api/v2/submissions."},
+})
 def create_evaluation(body: RunRequest, request: Request, response: Response, db=Depends(get_db),
                       principal=Depends(authenticate), idempotency_key: str | None = Header(None)):
     require(principal, "eval:run")

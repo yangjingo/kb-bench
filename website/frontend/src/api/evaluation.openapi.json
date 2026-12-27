@@ -1014,6 +1014,88 @@
         "title": "DatasetDraft",
         "type": "object"
       },
+      "DatasetListItem": {
+        "properties": {
+          "attribution": {
+            "$ref": "#/components/schemas/DatasetAttribution"
+          },
+          "builtin": {
+            "title": "Builtin",
+            "type": "boolean"
+          },
+          "dataset_digest": {
+            "title": "Dataset Digest",
+            "type": "string"
+          },
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "file_sha256": {
+            "title": "File Sha256",
+            "type": "string"
+          },
+          "knowledge_snapshot": {
+            "title": "Knowledge Snapshot",
+            "type": "string"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetProfile"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "scoring_rules_digest": {
+            "title": "Scoring Rules Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "frozen",
+              "retired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "submission_kind": {
+            "const": "artifact",
+            "title": "Submission Kind",
+            "type": "string"
+          },
+          "task_count": {
+            "title": "Task Count",
+            "type": "integer"
+          },
+          "track": {
+            "title": "Track",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "hidden"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "track",
+          "version",
+          "status",
+          "visibility",
+          "profiles"
+        ],
+        "title": "DatasetListItem",
+        "type": "object"
+      },
       "DatasetOverview": {
         "properties": {
           "dataset": {
@@ -1040,6 +1122,56 @@
           "examples"
         ],
         "title": "DatasetOverview",
+        "type": "object"
+      },
+      "DatasetPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DatasetListItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "DatasetPage",
+        "type": "object"
+      },
+      "DatasetProfile": {
+        "properties": {
+          "modes": {
+            "items": {
+              "const": "external",
+              "type": "string"
+            },
+            "title": "Modes",
+            "type": "array"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "modes"
+        ],
+        "title": "DatasetProfile",
         "type": "object"
       },
       "EvaluationCoverage": {
@@ -1990,6 +2122,34 @@
         "title": "RescoreRequest",
         "type": "object"
       },
+      "ReviewPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewSubmission"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ReviewPage",
+        "type": "object"
+      },
       "ReviewRequest": {
         "properties": {
           "assessment_set_id": {
@@ -2022,6 +2182,234 @@
           "review_revision"
         ],
         "title": "ReviewRequest",
+        "type": "object"
+      },
+      "ReviewSubmission": {
+        "properties": {
+          "artifact_available": {
+            "title": "Artifact Available",
+            "type": "boolean"
+          },
+          "assessment_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assessment Set Id"
+          },
+          "dataset": {
+            "title": "Dataset",
+            "type": "string"
+          },
+          "evaluation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Id"
+          },
+          "harness": {
+            "title": "Harness",
+            "type": "string"
+          },
+          "judge_error": {
+            "title": "Judge Error",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "repeat_index": {
+            "title": "Repeat Index",
+            "type": "integer"
+          },
+          "review_revision": {
+            "title": "Review Revision",
+            "type": "integer"
+          },
+          "review_status": {
+            "enum": [
+              "pending",
+              "verified",
+              "rejected"
+            ],
+            "title": "Review Status",
+            "type": "string"
+          },
+          "reviewed_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Set Id"
+          },
+          "score_source": {
+            "title": "Score Source",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "submission_id": {
+            "title": "Submission Id",
+            "type": "string"
+          },
+          "submission_kind": {
+            "enum": [
+              "answer",
+              "artifact"
+            ],
+            "title": "Submission Kind",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "verifier_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verifier Version"
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "hidden"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submission_id",
+          "plan_id",
+          "evaluation_id",
+          "dataset",
+          "visibility",
+          "model",
+          "harness",
+          "source",
+          "score_source",
+          "status",
+          "submission_kind",
+          "verifier_version",
+          "review_status",
+          "review_revision",
+          "reviewed_set_id",
+          "assessment_set_id",
+          "summary",
+          "artifact_available"
+        ],
+        "title": "ReviewSubmission",
+        "type": "object"
+      },
+      "ReviewSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "citation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceMetric"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overall": {
+            "title": "Overall",
+            "type": "number"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          },
+          "retrieval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceMetric"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "deprecated": true
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "total_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Duration Ms"
+          }
+        },
+        "required": [
+          "passed",
+          "total",
+          "overall",
+          "complete"
+        ],
+        "title": "ReviewSummary",
         "type": "object"
       },
       "RunRequest": {
@@ -2588,7 +2976,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetPage"
+                }
               }
             },
             "description": "Successful Response"
@@ -3165,6 +3555,12 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Idempotency key already bound to a different plan"
+          },
+          "410": {
+            "description": "MANAGED_EXECUTION_RETIRED. Only acknowledged requests can be replayed. Submit external results to /api/v2/submissions."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3174,17 +3570,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "429": {
-            "description": "Tenant quota or evaluation queue capacity reached",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "minimum": 1,
-                  "type": "integer"
-                }
-              }
-            }
           }
         },
         "summary": "Create Evaluation"
@@ -4070,7 +4455,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPage"
+                }
               }
             },
             "description": "Successful Response"

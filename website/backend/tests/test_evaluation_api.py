@@ -1590,6 +1590,8 @@ def test_external_only_plan_admission_has_no_side_effects(evaluation_store, dry_
 
 def test_retired_run_creation_cannot_enqueue_even_with_old_managed_plan(evaluation_store):
     client, auth, sessions = evaluation_store
+    responses = contract()["paths"]["/api/v2/evaluations"]["post"]["responses"]
+    assert {"202", "409", "410"} <= responses.keys() and "429" not in responses
     _publish(client, auth, "retired-run", [_task(1)])
     for plan in (_legacy_plan(sessions, client, auth, "retired-run@fixture"),
                  _plan(client, auth, "retired-run@fixture")):

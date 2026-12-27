@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from sqlalchemy import JSON, case, func, select, update
 from sqlalchemy.exc import IntegrityError
+from typing_extensions import NotRequired, TypedDict
 
 from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
@@ -25,6 +27,7 @@ from .evaluation_auth import authenticate, fail, operation_id, require
 from .evaluation_queue import SCORING_JOBS, active_scoring, enqueue, enqueue_publication, record_event
 from .evaluation_tracing import schedule_review_feedback
 from .evidence_store import EvidenceUnavailable, archived_bundle_duration_ms, complete_duration_ms
+from .runs_api import EvaluationCoverage, EvaluationSummary
 from .models import (
     Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, Submission, SubmissionArtifact,
     SubmissionReview,
@@ -195,7 +198,43 @@ def _view(row, latest, active, payload):
     }
 
 
-@router.get("/submissions")
+class ReviewSummary(EvaluationSummary):
+    # Legacy score sets predate coverage and duration. Preserve all scorer-specific metrics.
+    coverage: EvaluationCoverage | None = None
+    total_duration_ms: int | None = None
+
+
+class ReviewSubmission(TypedDict):
+    submission_id: str
+    plan_id: str
+    evaluation_id: str | None
+    dataset: str
+    visibility: Literal["public", "hidden"]
+    model: str
+    harness: str
+    source: str
+    score_source: str
+    status: str
+    submission_kind: Literal["answer", "artifact"]
+    verifier_version: str | None
+    review_status: Literal["pending", "verified", "rejected"]
+    review_revision: int
+    reviewed_set_id: str | None
+    assessment_set_id: str | None
+    summary: ReviewSummary | None
+    artifact_available: bool
+    judge_error: NotRequired[str]
+    task_id: NotRequired[str]
+    repeat_index: NotRequired[int]
+
+
+class ReviewPage(TypedDict):
+    items: list[ReviewSubmission]
+    next_cursor: str | None
+
+
+# This hot path already returns JSON-ready rows. Validate its published schema in contract tests.
+@router.get("/submissions", responses={200: {"model": ReviewPage}})
 def list_submissions(status: str = "pending", cursor: str = "", limit: int = Query(50, ge=1, le=200),
                      submission_id: str | None = Query(None, min_length=1, max_length=64),
                      db=Depends(get_db), principal=Depends(authenticate)):
