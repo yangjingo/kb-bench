@@ -4,19 +4,19 @@
 
 ## 1. 快速启动
 
-本地已有 `kb-bench:v0.2.3` 时可以直接启动。若镜像以 tar 包交付，先用 `docker load -i <镜像文件>` 导入。
+本分支使用 `kb-bench:astra-external`，镜像与挂载的 `start.sh` 须来自同一版本。首次构建使用仓库原始脚本，配置密码后请勿将服务器上的脚本打包。
 
-当前部署使用增量镜像 `kb-bench:v0.2.3-rc1`（基于 v0.2.3 更新源码与前端，见第 3 节）。指定镜像启动：
-
-```bash
-KB_IMAGE=kb-bench:v0.2.3-rc1 docker compose up -d --wait
-```
+升级前停止旧入口收件，清点未完成上传，在旧版完成或取消执行作业、处理 v1 待审直报，然后停写并按第 5 节备份。新容器启动时检查这两类遗留任务，发现未结记录即退出。请恢复旧镜像和对应脚本继续处理，勿直接删除数据库记录。v2 待审、评分与导出不阻塞切换。
 
 ```bash
+docker build -f Dockerfile -t kb-bench:astra-external ..
 docker compose up -d --wait
 docker compose ps
+docker compose exec -T kb-bench bash /app/start.sh --status
 docker compose logs -f kb-bench
 ```
+
+正常进程为 `api`、`score`、`export`、`mlflow` 和 `mlflow_proxy`。镜像内的 Harness CLI 供体验场使用。
 
 | 服务 | 默认地址 | 说明 |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ KB_MLFLOW_PUBLIC_ORIGIN="${KB_MLFLOW_PUBLIC_ORIGIN:-http://192.0.2.10:8501}"
 直连构建。
 
 ```bash
-docker build -f Dockerfile -t kb-bench:v0.2.3 ..
+docker build -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 Linux 或 WSL 中，若代理监听 Docker 主机的回环地址，使用主机网络。
@@ -80,7 +80,7 @@ PROXY=http://127.0.0.1:7897
 docker build --network=host \
   --build-arg HTTP_PROXY="$PROXY" --build-arg HTTPS_PROXY="$PROXY" \
   --build-arg http_proxy="$PROXY" --build-arg https_proxy="$PROXY" \
-  -f Dockerfile -t kb-bench:v0.2.3 ..
+  -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 Windows Docker Desktop 使用 `host.docker.internal` 访问宿主机代理。
@@ -90,7 +90,7 @@ $proxy = "http://host.docker.internal:7897"
 docker build `
   --build-arg HTTP_PROXY="$proxy" --build-arg HTTPS_PROXY="$proxy" `
   --build-arg http_proxy="$proxy" --build-arg https_proxy="$proxy" `
-  -f Dockerfile -t kb-bench:v0.2.3 ..
+  -f Dockerfile -t kb-bench:astra-external ..
 ```
 
 内部 npm 仓库可通过 `--build-arg NPM_REGISTRY=<仓库地址>` 指定。构建同一标签的新镜像后，执行 `docker compose up -d --force-recreate --wait` 应用更新。镜像标签须与 `docker compose config --images` 的输出一致。
@@ -128,6 +128,30 @@ docker compose exec kb-bench bash /app/start.sh --check
 # 停止服务
 docker compose stop
 ```
+
+### 切换前只读清单与迁移演练
+
+升级前在**旧容器**上执行只读清单，分类输出执行与认证队列、取消中任务、v1/v2 待审、有效旧计划、未完成上传和导出积压。命令不改任何数据，可重复执行并留档：
+
+```bash
+docker compose exec -T kb-bench python -c "
+import json
+from app.db import SessionLocal
+from app.evaluation_queue import external_cutover_report
+with SessionLocal() as db:
+    print(json.dumps(external_cutover_report(db), ensure_ascii=False, indent=2))
+"
+```
+
+切换阻塞仅看三类：`execution_queue`、`certified_queue` 未清零，或 `v1_pending_reviews` 非零。新容器启动时自动复核并在受阻时打印同一份清单。v2 待审、评分、导出积压、有效旧计划（`active_local_plans`，有效期内仍可补交，过期后新建 external 计划）与未完成上传只作移交清单，不阻塞切换。
+
+**迁移演练**在隔离副本上覆盖三种状态，逐项记录脱敏计数：
+
+1. **有积压**：清单含未结执行作业或 v1 待审 → 新容器启动退出，退出日志含清单；恢复旧镜像继续处理。
+2. **已排空**：阻塞计数归零 → 新容器启动通过，v2 与导出积压由新容器继续消化。
+3. **恢复旧版**：旧版运行期间新产生的 v1 直报 → 再次切换必须重新被拦截（`test_v1_pending_after_rollback_blocks_recutover` 覆盖）。
+
+**仓外脚本需替换的命令**：`start.sh worker execute` / `worker certified`（角色已删除，仅保留 `score`、`export`）；CLI 的 `eval --execute` 搭配本机运行器的旧用法（改为外部自跑 Agent + `eval --bundle DIR --execute` 提交）；直接调用已退役的 10 个 v1 HTTP 写操作的脚本（改为 v2 提交或仅读接口）。若存在仓外脚本调用其他入口，在演练记录中列为未核实项，逐条核对后再切换。
 
 ### 排查 MLflow Trace 读取失败
 

@@ -9,10 +9,8 @@
 """
 
 import subprocess
-import os
-import sys
-
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")))
+from tempfile import TemporaryFile
+from threading import Timer
 
 from .cli_parsers import get_parser
 from .registry import PARSER_BY_HARNESS, apply_env_defaults, cli_command, required_env_status, resolve_harness
@@ -53,60 +51,53 @@ def cli_stream(harness: str, question: str, model_label: str = "", timeout: int 
     env.setdefault("PYTHONIOENCODING", "utf-8")
     if harness == "PI" and pi_agent_dir is not None:
         env["PI_CODING_AGENT_DIR"] = pi_agent_dir
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=REPO_ROOT,  # opencode 读取项目根 opencode.json provider 配置
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-        )
-    except OSError as e:
-        yield {"type": "error", "text": f"CLI 启动失败: {e}"}
-        return
-    assert proc.stdout is not None
-    produced = 0
-    saw_usage = False
-    saw_error = False
-    try:
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            if not line.strip():
-                continue
-            for ev in parser(line):
-                if ev.get("type") == "usage":
-                    saw_usage = True
-                    # PI 每次 message_update 携带累计 usage：持续透传，前端覆盖显示
-                if ev.get("type") == "content":
-                    produced += len(ev.get("text", ""))
-                if ev.get("type") == "error":
-                    saw_error = True
-                yield ev
-        code = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        yield {"type": "error", "text": f"{harness} CLI 执行超时（{timeout}s）"}
-        return
-    if saw_error:
-        return
-    if code != 0:
-        err = (proc.stderr.read() if proc.stderr else "").strip()[:300]
-        yield {"type": "error", "text": f"CLI 退出码 {code}" + (f"：{err}" if err else "")}
-        return
-    if produced == 0:
-        yield {"type": "error", "text": f"{harness} CLI 无输出"}
-        return
-    if not saw_usage:
-        yield {
-            "type": "usage",
-            "usage": {
-                "estimated": True,
-                "prompt_tokens": 0,
-                "completion_tokens": max(1, produced // 2),
-                "total_tokens": max(1, produced // 2),
-            },
-        }
-    yield {"type": "done"}
+    # A pipe for unread diagnostics can block the producer before stdout reaches EOF.
+    with TemporaryFile() as errors:
+        try:
+            proc = subprocess.Popen(cmd, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=errors,
+                                    text=True, encoding="utf-8", errors="replace", env=env)
+        except OSError as error:
+            yield {"type": "error", "text": f"CLI 启动失败: {error}"}
+            return
+
+        def expire():
+            nonlocal timed_out
+            if proc.poll() is None:
+                timed_out = True
+                proc.kill()
+
+        timed_out = False
+        produced, seen = 0, set()
+        timer = Timer(timeout, expire)
+        timer.daemon = True
+        with proc:
+            timer.start()
+            try:
+                for line in proc.stdout:
+                    if line.strip():
+                        for event in parser(line.rstrip("\n")):
+                            seen.add(event.get("type"))
+                            if event.get("type") == "content":
+                                produced += len(event.get("text", ""))
+                            yield event
+                code = proc.wait()
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+        if timed_out:
+            yield {"type": "error", "text": f"{harness} CLI 执行超时（{timeout}s）"}
+        elif "error" in seen:
+            return
+        elif code:
+            errors.seek(0)
+            detail = errors.read(4096).decode("utf-8", "replace").strip()[:300]
+            yield {"type": "error", "text": f"CLI 退出码 {code}" + (f"：{detail}" if detail else "")}
+        elif not produced:
+            yield {"type": "error", "text": f"{harness} CLI 无输出"}
+        else:
+            if "usage" not in seen:
+                tokens = max(1, produced // 2)
+                yield {"type": "usage", "usage": {"estimated": True, "prompt_tokens": 0,
+                                                  "completion_tokens": tokens, "total_tokens": tokens}}
+            yield {"type": "done"}

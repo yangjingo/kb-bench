@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from . import dataset_service as datasets
 from .db import get_db
 from .evaluation_auth import authenticate, operation_id
-from .evaluation_knowledge import SHA256_PATTERN
 
 
 router = APIRouter(prefix="/api/v2", generate_unique_id_function=operation_id)
@@ -40,7 +39,10 @@ class DatasetDraft(StrictBody):
     repeat_seeds: list[Annotated[int, Field(ge=0, le=4294967295)]] = Field(default_factory=list, max_length=5)
     trial_timeout_s: int = Field(default=150, ge=1, le=300)
     trial_token_limit: int | None = Field(default=None, ge=1, le=1000000)
-    knowledge_snapshot: str | None = Field(default=None, pattern=SHA256_PATTERN)
+    # Retain the null key in v1 directory and profile digests for existing packages.
+    knowledge_snapshot: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$",
+                                            description="仅兼容旧版空字段，请省略或传 null。",
+                                            json_schema_extra={"deprecated": True})
 
 
 class TaskInput(StrictBody):
@@ -54,7 +56,8 @@ class TaskInput(StrictBody):
     format: Literal["single", "multi", "boolean", "short_answer", "numeric", "structured", "set"] = "short_answer"
     options: dict[str, str] = Field(default_factory=dict, max_length=26)
     output_schema: dict | None = None
-    evidence_policy: Literal["none", "cite_source"] = "none"
+    evidence_policy: Literal["none", "cite_source"] = Field(
+        default="none", description="新题目使用 none。引用 ID 可通过 golden.citations 单独核对。")
     golden: dict
     rules: dict
 

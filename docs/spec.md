@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 设计规格。已实现边界和待验收条件见本文末尾。 |
+| 状态 | 2026-12-23 按 [RFC 0002](rfc/0002-astra-simplify.md) 收敛。新计划仅支持 external，旧托管与认证记录按原权限读取。 |
 | 评审对象 | KB-Bench 开发、评测、平台与运维团队 |
 | 首期交付 | Knowledge track 的发现、执行、证据提交、可信评分、对比与榜单 |
 | 资料边界 | 本文定义目标接口、Schema 和验收条件。内网 CodeHub 源码与现网 API 仍需联调核查。 |
@@ -15,14 +15,14 @@ KB-Bench 记录更换 Model 或 Harness 后的能力变化、作答覆盖和执�
 
 ## 2. CLI 工作流
 
-CLI 从冻结评测集和 AgentConfig 创建计划，再执行评测或提交证据束。服务端独立评分，管理员按提交 ID 和评分修订审核。命令、鉴权和接口检查见 [CLI 使用说明](cli.md)。
+CLI 预览并冻结评测集和 AgentConfig。参评者在自己的环境执行任务，按计划打包答卷或产物。平台独立评分，管理员按提交 ID 和评分修订审核。命令、鉴权和接口检查见 [CLI 使用指南](cli.md)。
 
 ## 3. 评测对象与计划身份
 
-- **组合身份。** `AgentConfig = Model + Harness`。Model 固化 provider、名称、真实 snapshot 或解析策略、解码参数。Harness 固化发行版本与 commit 或镜像 digest、适配器版本、提示词摘要、工具与权限配置、执行策略。Skill 与 Knowledge 是 Harness 内可选组件。Skill 固化包版本与内容 digest。Knowledge 固化语料和索引快照、检索器配置、embedding/reranker 版本和 `top_k`。默认参数在创建计划前填充。
+- **组合身份。** `AgentConfig = Model + Harness`。Model 固化 provider、名称、真实 snapshot 或解析策略、解码参数。Harness 固化发行版本与 commit 或镜像 digest、适配器版本、提示词摘要、工具与权限配置、执行策略。Harness 可以包含 Skill，需固定包版本与内容 digest。默认参数在创建计划前填充。
 - **身份计算。** 对解析后的 `agent_config/v2` 结构按固定规范序列化再 SHA-256，保留有语义的列表顺序，只对定义为集合的字段排序。统一 Unicode 和数值表示规则，采用 canonical JSON（候选 RFC 8785）并在 CI 固定测试向量。身份哈希排除 Token、凭据引用、注释、显示标签、追踪目的地。将环境差异与凭据权限配置的有效策略版本写入计划，审计引用按权限可见。模型只有滚动别名时保存请求/响应标识与时间，标记 `floating`，首期无正式准入。
-- **计划与运行。** `plan_id` 指向已固化的输入与期限。计划快照绑定 `dataset_digest`、有序任务清单、`profile/version`、预算与重试策略、重复轮数与种子、verifier/rules digest、执行环境和 `agent_config_id`。`evaluation_id` 每次实际创建独立分配。同一配置与计划可以重复执行。每个 `(evaluation_id, task_id, repeat_index)` 是一个计划 Trial，`execution_attempt` 是技术重试在同一 Trial 下的序号。重复轮次计入分母，重试轮次保留审计且只贡献一次判定。
-- **控制变量。** Model × Harness 观察使用固定计划，并记录各 Harness 的有效配置。Skill 或 Knowledge 消融从同一配置派生，只改对应 Harness 字段。对比输出共同任务数、每题变化、百分点、成本和数据来源。存在条件差异时显示差异字段，跨计划分数用于浏览，正式排名与 paired delta 只使用匹配的评测条件。差异是归因线索，随机性或模型版本漂移仍需复测。
+- **计划与运行。** `plan_id` 绑定题集摘要、有序任务、Profile、轮次、预算、评分规则和配置。提交按 `submission_id` 查分。题号和重复轮次共同标识一次 Trial，重试不额外增加分母。旧托管记录沿用 `evaluation_id`。
+- **控制变量。** Model × Harness 观察使用固定计划，并记录各 Harness 的有效配置。比较 Skill 的影响时，只改动 Harness 中对应的字段。对比输出共同任务数、每题变化、百分点、成本和数据来源。存在条件差异时显示差异字段，跨计划分数用于浏览，正式排名与 paired delta 只使用匹配的评测条件。差异是归因线索，随机性或模型版本漂移仍需复测。
 
 ## 4. 数据、冻结与 Profile
 
@@ -31,66 +31,47 @@ CLI 从冻结评测集和 AgentConfig 创建计划，再执行评测或提交证
 | DatasetVersion | `track@version` 是稳定引用。`draft → frozen → retired`。草稿可批量导入，冻结前检查 schema、ID 唯一、题型与规则匹配、证据可解析和 accepted 集合。冻结事务唯一绑定 manifest digest，原版本字节保留，修题或更换 Golden 发行新版本。退役影响新计划准入，历史记录继续可查。 |
 | DatasetManifest | `schema_version, track, version, source_revision, visibility, task_count, files[]`。`files[]` 固定相对路径、大小及原始字节 SHA-256。manifest digest 来自 canonical manifest，摘要字段自身排除。`evalset.jsonl` 文件摘要随清单保存。发布含权限拆分的内部 manifest，外发仅含授权文件的下载 manifest。 |
 | Task | 主键 `(dataset_version_id, task_id)`。包含难度 L1–L5、题型、领域、策略标签、题干、输出 Schema、公开的证据引用规则、关联评分规则。难度描述任务复杂度，首期可沿用现有标签。服务端按冻结条目聚合维度。 |
-| Public / hidden | 公开集的下载 JSONL 只提供题干、选项及作答所需的字段。下载 manifest 记录公开文件摘要，并引用原冻结版本摘要。正式隐藏集的题干由受控 Trial 按需注入。Golden、评测规则私有参数和证据映射只交给可信 Verifier。隐藏集禁止复用已公开的同题与近重复题，发布前执行重叠审查。公开 API、题库、榜单、错误、trace 和下载均按可见性过滤。 |
+| Public / hidden | 公开下载只提供作答输入，清单附文件摘要。隐藏集不开放外部计划或作答输入。 |
 
 | Profile | 冻结范围与预算 | 执行与反馈 |
 |---|---|---|
-| `smoke` | 固定小样本，短超时，部署版本配置题量 | 本地或受控执行，快速定位接入故障 |
+| `smoke` | 固定小样本，短超时 | 快速检查外部接入 |
 | `capability` | 按题型、难度或领域过滤后冻结所选任务 | 支持调参实验，显示过滤条件 |
-| `regression` | 预定义回归清单、基线、预算和门禁策略 | 产出配对比较，CI 门禁由显式 flag 启用 |
+| `regression` | 预定义回归清单 | 管理员使用 MLflow 手动比较，无自动门禁 |
 | `full` | 某开发集全部 ACCEPTED 题，固定重复与预算 | 受控实验和产物评测分层展示 |
-| `certified` | 冻结隐藏集、独立运行环境、评分规则、次数、预算 | 仅受控执行，按权限返回汇总，完整覆盖与审核后进入正式榜单 |
+| `certified` | 旧隐藏集 | 仅供历史查询 |
 
-计划在提交前计算任务数、Trial 数、并发/超时和 token 或费用上限，未提供估价时返回未知及原因。`certified` 禁止客户端过滤、跳题、调预算或自选重试规则。业务预算耗尽、Agent 超时或答案格式错误记作该 Trial 失败。平台故障按计划限定次数重试，耗尽后标记 `infra_error`，整次正式成绩不可发布。取消或缺失也阻断正式准入。
+计划预览提供任务数、Trial 数和可用的估价信息。实际执行由用户负责，缺失 Trial 保留在分母中。评分基础设施故障进入重试或人工处理。
 
 ## 5. 架构与部署
 
-Compose 使用一个应用容器，由 FastAPI 同源托管 React 和 CLI wheel。执行、评分、导出和内置 MLflow 保留独立进程，队列、权威评分和证据引用由评测数据库管理。认证执行沿用独立的隔离环境。
+FastAPI 同源托管 React 和 CLI wheel。参评者自行运行 Agent，KB-Bench 容器只启动 API、Score、Export、MLflow 及其认证代理。升级前完成或取消旧执行作业并处理 v1 待审直报。详见[部署与迁移](../docker/README.md)。
 
 ```mermaid
-%%{init: {"theme":"base","look":"classic","themeCSS":".node, .cluster { filter: none !important; } .node rect, .cluster rect { filter: none !important; }","themeVariables":{"background":"#FAFAF7","primaryColor":"#FAFAF7","primaryTextColor":"#4A4338","primaryBorderColor":"#4A4338","lineColor":"#4A4338","clusterBkg":"#FAFAF7","clusterBorder":"#4A4338"}}}%%
-flowchart TB
-    CLI["Python CLI"] --> API["Python API"]
-    WEB["TypeScript Web"] --> API
-    API --> DB["SQLite<br/>Plans · Queue · Scores"]
-    DB --> W["Evaluation Worker"]
-    subgraph AG["Agent under test"]
-        direction LR
-        M["Model"]
-        subgraph H["Harness"]
-            direction TB
-            LOOP["Agent Loop"]
-            SK["Skill"]
-            KB["Knowledge"]
-            LOOP -.-> SK
-            LOOP -.-> KB
-        end
-        LOOP --> M
-    end
-    W <-->|Task and Answer| AG
-    W --> V["Trusted Verifier"]
-    G["Private Golden"] --> V
-    V -->|Assessment| DB
-    W -->|Artifacts| A["Artifact Store"]
-    W -->|Redacted Trace| T["MLflow"]
-    classDef focus fill:#FAFAF7,stroke:#C45A20,color:#4A4338,stroke-width:2px
-    class M,LOOP,V focus
-    style SK fill:#FAFAF7,stroke:#4A4338,stroke-dasharray:5 4
-    style KB fill:#FAFAF7,stroke:#4A4338,stroke-dasharray:5 4
+flowchart LR
+    C["CLI"] -->|冻结计划| A["用户的 Agent"]
+    A -->|答卷或产物| C
+    C <-->|计划、证据与查分| API["FastAPI"]
+    WEB["Web"] <-->|题集、审核与榜单| API
+    API -->|体验场 SSE| P["真实 Harness CLI"]
+    API --> DB["SQLite 与证据存储"]
+    DB -->|评分作业| S["Score"]
+    G["私有参考答案"] --> S
+    S -->|评分版本| DB
+    DB -->|导出作业| E["Export"]
+    E --> M["MLflow"]
 ```
-
-*图 1。控制面固定评测条件，Worker 独立运行 Model + Harness，Verifier 用私有资料核验答案。虚线框表示 Harness 内可选组件。MLflow 接收脱敏追踪，正式成绩保存在 SQLite 业务库。*
 
 | 边界 | 建议落点 |
 |---|---|
 | Core | 纯 Python 协议、配置解析、计划与评分规则。CLI、Server、Worker 共享协议包。Core 无 FastAPI、MLflow、数据库或 Harness 执行依赖。 |
 | Server | Python 3.12、FastAPI、Pydantic v2。持有鉴权、版本注册、计划、证据提交、审核与榜单读模型。SQLAlchemy 2 访问 SQLite，保留 Alembic 迁移脚本。 |
-| CLI | 通过 `uvx` 运行 wheel 内的 `bench_cli.cli`。核心实现使用 argparse 和 urllib。`eval --execute` 调用本地或托管运行器，依赖按部署路径安装。支持独立分发 wheel 和离线 wheelhouse。 |
-| Worker | API 和独立 Worker 共用 SQLite 作业表。执行、评分和导出分别领取对应类型的任务。SQLite 文件由同机进程共享，进程间没有数据库角色隔离。外部 Harness 通过已注册的 subprocess、HTTP 或容器适配器接入，按配置声明输出和资源限额。 |
+| CLI | 通过 `uvx` 运行 wheel 内的 `bench_cli.cli`。依赖 argparse、urllib 和 PyYAML。支持独立分发 wheel 和离线 wheelhouse。 |
+| Worker | 同机进程共享 SQLite 作业表，Score 负责评分和重评，Export 负责追踪、评分与审核导出。 |
 | Web | React + TypeScript + Vite。通过 FastAPI 生成的 OpenAPI 构建 TS SDK，CI 固定 operation ID、检测破坏性变更及生成差异。前端通过 Server 获取报告和授权 trace 引用。 |
 | 存储 | SQLite 业务库保存计划、索引、权威分数与审计。MLflow 使用另一个 SQLite 文件保存跟踪数据。当前封存产物位于共享文件卷，按租户和 SHA-256 寻址。MLflow 用于实验检索和排错。 |
 
-将 Evaluation 和作业写入同一事务。Worker 领取时写入租约、心跳与递增 fencing token，失租后可回收。只有当前 token 能提交终态，过期 Worker 无法覆盖结果。以数据库唯一键去重 Trial 终态与 Assessment，产物先按摘要保存并校验，再事务写引用。重领任务不承诺外部模型调用 exactly once，记录重复调用消耗，按计划判断是否还能发布。取消先记 `cancel_requested`，停止领取后续 Trial，终止或回收运行中的进程。租约、队列时延、失败率和导出积压单独监控。积压或隔离需求超过数据库作业表能力时再评估专用调度。
+将提交和评分作业写入同一事务。Worker 领取时写入租约、心跳与递增 fencing token，失租后可回收。只有当前 token 能提交终态，过期 Worker 无法覆盖结果。以数据库唯一键去重 Trial 终态与 Assessment，产物先按摘要保存并校验，再事务写引用。重领任务不承诺外部模型调用 exactly once，记录重复调用消耗，按计划判断是否还能发布。旧托管任务取消先记 `cancel_requested`，停止领取后续 Trial，终止或回收运行中的进程。租约、队列时延、失败率和导出积压单独监控。积压或隔离需求超过数据库作业表能力时再评估专用调度。
 
 ## 6. 数据模型与状态
 
@@ -99,18 +80,18 @@ flowchart TB
 | `DatasetVersion / Task` | ID 与版本唯一键。冻结行及内容哈希不可变，退役记审计事件。 |
 | `AgentConfig / EvaluationPlan` | 配置以 digest 去重，计划记录所有解析结果，隐藏计划只公开允许的元数据。 |
 | `Evaluation / Trial` | Evaluation 指向计划与发起者。Trial 唯一键为 evaluation + task + repeat。每个 attempt 有独立状态、终态原因、资源计量与 trace 引用。 |
-| `Submission` | 独立 `submission_id`，保存提交者、来源、对应计划、不可变 manifest 与记录时间。受控执行由 Worker 生成关联提交，外部提交可关联预登记计划。 |
+| `Submission` | 独立 `submission_id`，保存提交者、来源、对应计划、不可变 manifest 与记录时间。外部提交必须关联冻结计划。 |
 | `AssessmentSet / Assessment` | AssessmentSet 关联 submission 与 verifier digest/rules digest。逐题判定唯一键为 AssessmentSet + task + repeat。规则重评产生新集合与新审核绑定。 |
 | `ReviewEvent / BoardEntry` | 审核事件包含 actor、时间、依据、决策与 AssessmentSet 引用。BoardEntry 指向选中的评分，按发布策略生成。 |
 | `TraceRef` | 按 Trial、attempt 和来源绑定追踪 ID，保存导出状态、可见性、原始轨迹哈希与必要的映射版本。外部 trace ID 不作身份凭证。 |
 
-- 执行 `queued → running → completed | failed`，活跃态可走 `cancel_requested → cancelled`。`completed` 表示运行收尾，Agent 答错仍可正常完成。
+- 旧托管执行 `queued → running → completed | failed`，活跃态可走 `cancel_requested → cancelled`。`completed` 表示运行收尾，Agent 答错仍可正常完成。
 - 评分 `pending → scoring → scored | failed`。错误可在幂等约束下重试。Self-reported 走 `not_applicable`。
 - 审核 `pending → verified | rejected`。复核、撤回通过新事件纠正。待审核或低等级新提交保留已有正式记录。
 
 ## 7. 产物提交与在线判分
 
-三种入口共享计划与判定逻辑。**Managed Run** 由平台执行并产生 bundle。**Artifact Submission** 由第三方上传答案，服务端独立验证。**Trace Submission** 在外部产物基础上加轨迹，用于诊断。
+外部提交支持逐题答卷和 Terminal-v2 产物。答卷可附客户端轨迹，仅用于诊断。产物计划限制为单题、单产物、`full`、单次提交轮次。以下为普通答卷结构。
 
 ```text
 config.json       resolved config and plan reference, without secrets
@@ -125,7 +106,7 @@ traces/           optional, ATIF or allowlisted native export
 
 上传先做体积、文件数、JSONL、版本、路径与内容摘要检查，再校验计划成员关系和 Trial 唯一性。外部束经鉴权以后先验再固化。unknown/duplicate Trial 拒收，缺失 Trial 按覆盖规则计入，外部自报 `infra_error` 无权重开预算。拒收或重试均不产生半成品榜单。`client_assessment`、外部引用和外部费用可留作诊断并标明来源。`difficulty`、`question_type` 从冻结数据反查。
 
-正式公开评测和体验场共用 [DSPy 在线判分](website.md#公开题集在线判分)。计划冻结裁判模型、网关摘要、提示词摘要和版本。评分进程按计划隔离读取 Golden，并调用 `judge(config, task, answer, golden, rules)`。裁判只判断答案，证据和引用独立核验。空答计为 `EMPTY_ANSWER`。请求异常或结果无法确定时进入重试或人工处理，不生成总分。历史成绩保留原评分摘要。
+公开问答评测使用 [DSPy 在线判分](website.md#公开题集在线判分)。计划冻结裁判模型、网关摘要、提示词摘要和版本。评分进程按计划隔离读取 Golden，并调用 `judge(config, task, answer, golden, rules)`。裁判只判断答案，证据和引用独立核验。空答计为 `EMPTY_ANSWER`。请求异常或结果无法确定时进入重试或人工处理，不生成总分。历史成绩保留原评分摘要。
 
 | 规则 | 判定 |
 |---|---|
@@ -133,11 +114,13 @@ traces/           optional, ATIF or allowlisted native export
 | `set_match` | 多选对规范化后的集合做相等判定。非法选项或重复项按题型规则拒收，部分计分需要单独规则版本。 |
 | `numeric_match` | 用十进制定点或 Decimal，冻结单位换算和绝对/相对容差，拒绝 NaN/无穷，按 `abs(actual-expected) ≤ max(abs_tol, rel_tol × abs(expected))`。 |
 | `schema_match` | Schema 校验仅负责结构，关键字段继续走各自的值匹配。 |
-| `evidence_match` | 对 citation ID 检查冻结语料快照、可解析性及参考证据范围。实测检索命中还需受控检索 span 或日志。外部引用只生成 citation 指标，缺轨迹的 retrieval_hit 为未知。 |
+| `evidence_match` | 核对答卷中的引用 ID 是否在题目的来源范围内，单独记录是否命中参考引用。 |
 
-主分数示例为 `passed_trials / expected_trials`，覆盖率为 `submitted_unique_expected_trials / expected_trials`，均返回分子分母与 Trial 终态分布。100 个 Trial 只交 60 个正确答案时，覆盖率 60%，实验准确率最多 60%，并标记不完整。返回 `verifier_error` 和 `infra_error` 的次数，保留失败原因，可发布资格另判。答案正确率、citation 命中率与检索命中率各自报告。检索命中按有可验证检索观测的 Trial 作分母，同时暴露可观测覆盖率。
+主分数示例为 `passed_trials / expected_trials`，覆盖率为 `submitted_unique_expected_trials / expected_trials`，均返回分子分母与 Trial 终态分布。100 个 Trial 只交 60 个正确答案时，覆盖率 60%，实验准确率最多 60%，并标记不完整。返回 `verifier_error` 和 `infra_error` 的次数，保留失败原因，可发布资格另判。答案通过率与引用命中率分开报告。引用命中率按可核验的 Trial 计算，同时显示覆盖数。
 
 ## 8. 可信等级、榜单与访问控制
+
+新提交由服务端核验答卷或产物。下表同时列出旧记录的可信等级。
 
 | 等级 | 可证明内容 | 展示 |
 |---|---|---|
@@ -154,22 +137,21 @@ Scoped 权限建议为 `dataset:read/publish`、`eval:run/read`、`submission:wr
 
 - MLflow 按评测条件分组。每份在线公开提交对应一个 Run，每个 task ID 和 repeat index 对应一条作答 Trace。根 Span 展示公开题目、选项与提交的原始回答，执行失败时仅写状态。托管执行保留之前的尝试摘要。客户端作答须审核通过才可导入，未采集步骤时不计入轨迹覆盖率。重评使用独立评分集、指标 step 和逐题 Assessment。归档、Judge 尝试与审核历史写入 Run 的 `events/` 制品，禁止导出标准答案、裁判理由或审核自由文本。 [管理员查找和对比](website.md#mlflow-评分与追踪)
 - Artifact Store 留存按权限筛选的答卷、日志和轨迹原件。原生轨迹或 Harbor ATIF 映射步骤、事件和工具调用，缺字段保持缺失。写库后通过 outbox 异步导出 Run/Trace/Assessment，稳定导出键去重并用绑定记录管理重试。MLflow 故障时使用 `trace_pending/trace_failed`，评分继续。正式发布要求的可信执行证据来自权威记录，MLflow 导出单独恢复。
-- 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、检索原文与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
+- 日志上传前按字段白名单截断与脱敏，隐藏题的题干、答案、原始材料与 Golden 只经授权访问。公开兜底只提供汇总。实施前验证目标 MLflow 版本的 Run/Trace 关联、Assessment 写入、幂等行为、存储和访问权限。
 - `rescore` 用已封存的输出和新的获准 Verifier 评分，产生新 AssessmentSet。仅对规则所需的原始证据齐全的记录开放。保留原评分与审核关系，新评分须单独履行发布条件。
-- `compare` 输出样本数、覆盖率、paired delta、答对变答错/答错变答对、p50/p95 延迟、token 与费用。费用包含可归于该 Evaluation 的重试，保留币种、计费表版本、估计/实测来源和观测覆盖率。`cost_per_success = total_cost / passed_trials`，分母为零或费用不可用时返回 `null` 与原因。只在相同计量范围和币种或明确汇率口径下做成本比较。
+- 新提交通过 MLflow Compare 手动比较同口径结果。确认任务范围、规则、重复轮次和指标覆盖率。历史托管比较接口保留原授权。
 
 ## 10. CLI
 
 | 命令 | 行为 |
 |---|---|
-| `doctor` / `init-agent` | 检查服务、令牌、本机 Pi 和网关状态，根据实际版本生成 AgentConfig。 |
+| `doctor` | 检查服务、令牌和计划预览。 |
 | `list` / `list --detail DATASET` / `download -d DATASET` | 查看冻结数据集、可执行的 Profile 组合和摘要。下载时校验 SHA-256。 |
-| `eval -d DATASET --profile PROFILE` | 默认只预览。加 `--execute` 执行、提交并等待评分。默认本地执行，托管加 `--remote`。 |
+| `eval -c CONFIG -d DATASET --profile PROFILE` | 只预览外部计划。 |
 | `eval --plan-file PLAN_FILE` / `bundle RESULTS --plan PLAN_FILE --out-dir DIR` | 冻结外部作答计划，打包外部逐题证据。 |
 | `eval --bundle DIR [--execute]` | 默认本地校验。执行时上传并查分，默认由计划 ID 和清单摘要生成幂等键。 |
 | `submission ID --section SECTION` | 用提交或托管执行 ID 查询状态、评分、授权轨迹或审核。默认返回汇总，支持 `--format md`。 |
 | `leaderboard --dataset DATASET --profile PROFILE --top N` | 按固定评测条件查询榜单。 |
-| `--experimental compare` / `--experimental admin` / `--experimental request` | 实验性入口。常规比较走管理员的 MLflow 原生 Compare。 |
 
 ```yaml
 schema_version: agent_config/v2
@@ -181,18 +163,13 @@ model:
 harness:
   name: example-harness
   revision: harness-release-001
-  adapter: subprocess
+  adapter: external
   settings: {max_steps: 3}
   skills:
     - {name: ascend-c, version: "2", digest: "<skill-sha256>"}
-  knowledge:
-    - name: cann-docs
-      snapshot: corpus-003
-      index_snapshot: index-006
-      retrieval: {backend: weknora, top_k: 3}
 ```
 
-CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。答错通过结果字段表达。默认 `eval` 请求无持久化的计划预览，`--execute` 才执行并提交。`submission ID --wait --timeout` 控制客户端等待，超时返回可继续查询的 ID。Agent 按错误码、`retryable` 和资源 ID 续接。配置和退出码见 [CLI 使用指南](cli.md)。
+CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。答错通过结果字段表达。默认 `eval` 请求无持久化的计划预览，`--plan-file` 才冻结计划，`--bundle DIR --execute` 才提交。`submission ID --wait --timeout` 控制客户端等待，超时返回可继续查询的 ID。Agent 按错误码、`retryable` 和资源 ID 续接。配置和退出码见 [CLI 使用指南](cli.md)。
 
 ## 11. HTTP API
 
@@ -202,8 +179,8 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 |---|---|
 | `GET /datasets`、`GET /datasets/{id}`、`GET /datasets/{id}/manifest`、`GET /datasets/{id}/tasks` | 目录、冻结元数据、授权 manifest/下载引用、允许查看的题目。 |
 | `POST /datasets`、`POST /datasets/{id}/tasks/bulk`、`POST /datasets/{id}/publish` | 创建草稿 `201`，原子批量写 `200`，校验并冻结 `200`。写冻结版本返回 `409 DATASET_FROZEN`。 |
-| `POST /evaluations/plan` | 接收 dataset、profile、execution_mode、agent_config、允许的 filters。持久化冻结计划 `201`，带 `dry_run=true` 时无副作用且返回 `200`。 |
-| `POST /evaluations`、`GET /evaluations/{id}`、`POST /evaluations/{id}/cancel` | 创建输入 `{"plan_id":"plan_001"}`，返回 `202`、`Location`、`evaluation_id`、`agent_config_id`、状态和 expected counts。查询状态，取消返回 `202` 或已经终态的 `200`。 |
+| `POST /evaluations/plan` | 只接受公开题集的 `execution_mode=external`。冻结返回 `201`，预览 `dry_run=true` 返回 `200`。已停用模式返回 `422 EXTERNAL_ONLY`。 |
+| `POST /evaluations`、`GET /evaluations/{id}`、`POST /evaluations/{id}/cancel` | 已授权的新建托管请求返回 `410 MANAGED_EXECUTION_RETIRED`。旧请求按原幂等键重放，保留历史查询及在途取消。 |
 | `GET /evaluations/{id}/results`、`GET /evaluations/{id}/trials`、`GET /evaluations/compare?base=…&candidate=…` | 返回评分、覆盖率、分组指标、失败原因与可比性差异。双方无权访问时不暴露结果。 |
 | `POST /submission-uploads`、`POST /submissions/validate`、`POST /submissions` | 请求限时、限租户上传槽 `201`，按 `upload_id/manifest_digest/plan_id` 校验 `200`；创建提交并排评分 `202`。上传引用校验长度、摘要及所有者后转不可变存储。临时上传过期回收。 |
 | `GET /submissions/{id}`、`GET /submissions/{id}/assessments`、`POST /submissions/{id}/review`、`POST /submissions/{id}/rescore` | 读取来源/状态与评分。审核请求 `decision/reason/assessment_set_id/review_revision`，并发修订冲突返回 `409`。重新评分提交 verifier version，返回 `202`。 |
@@ -213,14 +190,10 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 {"error":{"code":"DATASET_DIGEST_MISMATCH","message":"The bundle targets a different dataset snapshot.","retryable":false,"details":{"field":"dataset_digest"}},"request_id":"req_001"}
 ```
 
-一次受控回归的请求示例。客户端以 `POST /evaluations/plan` 固定数据和配置，凭返回的 `plan_id` 创建 Evaluation，随后查询 `Location` 指向的状态资源。外部运行先注册 `execution_mode=external` 计划，绑定同一计划上传证据束。
+示例请求发往 `POST /evaluations/plan`。用户依据返回的计划作答，再关联该计划上传证据，以 `submission_id` 查分。
 
 ```json
-{"dataset":"knowledge@v0.1.1","profile":"regression","execution_mode":"managed","agent_config":{"schema_version":"agent_config/v2","model":{"name":"example-model","provider":"internal","snapshot":"model-snapshot-001"},"harness":{"name":"example-harness","revision":"harness-release-001","adapter":"subprocess","skills":[],"knowledge":[]}}}
-```
-
-```json
-{"evaluation_id":"eval_001","agent_config_id":"cfg_001","plan_id":"plan_001","status":"queued","expected_tasks":100,"expected_trials":100}
+{"dataset":"demo950@demo950","profile":"full","execution_mode":"external","agent_config":{"schema_version":"agent_config/v2","model":{"name":"example-model","provider":"internal","snapshot":"model-snapshot-001"},"harness":{"name":"example-harness","revision":"harness-release-001","adapter":"external"}}}
 ```
 
 认证失败 `401`、权限不足 `403`、资源不可见按策略 `404`，过大 `413`，格式或字段校验 `422`，资源冲突/摘要与冻结不匹配 `409`，配额和背压 `429`（含 `Retry-After`），临时故障 `503`。创建评测、提交、评分、发布等写请求使用 `Idempotency-Key`，作用域为租户、调用者、方法与资源。服务器在事务内关联请求摘要和持久化结果，同 key 同载荷返回原结果，载荷差异返回 `409 IDEMPOTENCY_CONFLICT`。保留时长必须覆盖客户端已公布的重试窗口。超出窗口可按已返回的 ID 查状态。相同 bundle 在不同真实实验中允许形成独立记录。
@@ -232,12 +205,12 @@ CLI 默认在 stdout 写一个 JSON 对象，进度和诊断日志写 stderr。�
 | M0 核查 | 确认题库、冻结快照、鉴权、已有数据结构和调用方需求。 |
 | M1 数据迁移 | 安装计划与评测存储、注册冻结数据集、归档现有结果及来源，并核对迁移前后的记录总数与摘要。 |
 | M2 可信产物 | 部署 Dataset Registry、Evidence Bundle、Verifier 和独立 Worker，验证提交、评分、审核和榜单链路。 |
-| M3 受控实验 | 联调 CLI、OpenAPI SDK、MLflow 脱敏导出和对比界面。先使用公开集，再验收隐藏集隔离、覆盖、预算和审计。 |
+| M3 外部提交 | 联调 CLI、OpenAPI SDK、MLflow 脱敏导出与手动比较，核对历史查询权限与隐藏集隔离。 |
 | M4 发布 | 完成容量验收、备份回放及服务恢复演练后发布。 |
 
 **验收用例。**
 
-1. 同一解析后配置哈希稳定。更换 Skill 或 Knowledge 生成新 ID，旧结果仍可查。固定计划重复运行生成独立 Evaluation。
+1. 同一解析后配置哈希稳定。更换 Skill 生成新 ID，旧结果仍可查。同一证据幂等重试沿用原提交。
 2. 冻结发布后导入与覆盖请求无法修改已冻结字节。下载篡改可被摘要发现。体验题库覆盖不影响冻结集。
 3. 100 个预期 Trial、60 个正确提交显示 60% 覆盖和 60% 实验准确率，无正式 entry。重复和未知任务被拒收。伪造 `pass/difficulty` 不影响独立评分。
 4. 对客观题覆盖别名、单位、容差边界、重复多选、格式非法，以及答对但无证据、证据命中但答错。旧 bundle 重评保留旧结果。

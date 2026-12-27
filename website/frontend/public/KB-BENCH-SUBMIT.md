@@ -33,14 +33,12 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli doctor
 uvx --from "WHEEL_URL" python -m bench_cli.cli list
 ```
 
-确认 CLI 版本至少为 `0.2.3`，`doctor` 的 `evaluation_api` 和 `token_valid` 均为 `true`。检查失败时先协助用户修正网址或令牌，暂停提交。
-从 `list` 的 `data.combinations` 选择 `DATASET_ID` 和 `PROFILE`。当前 Harness 自行作答选 `external`，由 CLI 启动本机 Pi 选 `local`，服务端运行已登记的配置选 `managed`。公开数据集无需单独申请授权。若服务未发布目录，按 `profile_hint` 用预览确认。
-
-`doctor` 的 `harness.version` 当前只探测本机 Pi。使用其他 Harness 时，忽略 Pi 是否安装以及它的版本，沿用上一步实际查到的结果。CLI 的 `--version` 只表示提交工具版本。
+确认 `doctor` 的 `evaluation_api` 和 `token_valid` 均为 `true`。检查失败时先协助用户修正网址或令牌，暂停提交。`--version` 只表示提交工具版本。
+正式评测仅支持外部提交（`external`）。从 `list` 的 `data.combinations` 选择 `DATASET_ID` 和 `PROFILE`。公开数据集无需单独申请授权。
 
 把以下内容填好后一次发给用户，附上版本和模型的核实来源。缺失的数据集或 Profile 可从 `list` 中推荐，并说明题量。**等用户明确确认后再创建计划和运行评测。** 用户更换模型或 Harness 时，重新核对变更项。
 
-> 我查到当前使用的是「Harness 名称及实际版本」，模型是「供应商 / 精确模型 ID」（依据「当前会话状态或版本命令」）。拟用「当前 Harness 作答 / 本地 Pi / 托管」评测「数据集 ID、Profile、轮次」，提交到「根网址」。待确认项为「缺失字段或无」。请确认是否按此配置执行。
+> 我查到当前使用的是「Harness 名称及实际版本」，模型是「供应商 / 精确模型 ID」（依据「当前会话状态或版本命令」）。拟由当前 Harness 作答，评测「数据集 ID、Profile、轮次」，提交到「根网址」。待确认项为「缺失字段或无」。请确认是否按此配置执行。
 
 公开题集可按以下命令下载。将命令中的大写占位符换成实际值，保存回执中的 `dataset_digest` 并与计划核对。只使用冻结计划允许的作答输入，评分后再核对错题。
 
@@ -48,13 +46,11 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli list
 uvx --from "WHEEL_URL" python -m bench_cli.cli download -d "DATASET_ID" --dir ./dataset
 ```
 
-## 4. 按确认的方式执行，只选一条路径
+## 4. 在当前 Harness 中作答并提交
 
-### A. 用当前 Harness 或其他外部运行器作答
+由当前 Harness 按冻结计划逐题作答。CLI 负责请求计划、校验和提交证据，平台独立评分。模型和 Harness 信息由参评者声明。
 
-适用于 Claude Code、Codex、OpenCode、DSH 等能按计划逐题作答的运行器。此流程由 Harness 生成答卷，CLI 负责冻结计划、校验和提交。无需安装 Pi。
-
-将确认的实际配置写入 `agent.yaml`，例如：
+将确认的实际配置写入 `agent.yaml`。Terminal-v2 产物任务请选择 `full` Profile。
 
 ```yaml
 schema_version: agent_config/v2
@@ -65,7 +61,7 @@ model:
 harness:
   name: HARNESS_NAME
   revision: HARNESS_VERSION
-  adapter: subprocess
+  adapter: external
 ```
 
 ```sh
@@ -74,49 +70,32 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID
 
 核对 `plan.json`、`expected_trials` 和已确认的配置，一致后按冻结计划作答。
 
-若计划声明 `submission_kind: artifact`，使用 `full` Profile，解压下载的 `task.zip` 并阅读 `public/instruction.md`。生成 `output/reconciliation.json` 后，将该文件直接传给下面命令中的 `bundle`，用它替换 `results.jsonl`。CLI 会生成 Trial 记录和产物摘要。
+按计划选择一种打包方式。每次打包都要指定一个新目录。
 
-对于答卷式计划，每个 Trial 在 UTF-8 编码的 `results.jsonl` 中占一行，含 `task_id`、
+**产物任务**（`submission_kind: artifact`）解压下载的 `task.zip`，阅读 `public/instruction.md`，生成 `output/reconciliation.json`。CLI 会生成 Trial 记录和产物摘要。产物提交不附带轨迹。
+
+```sh
+uvx --from "WHEEL_URL" python -m bench_cli.cli bundle output/reconciliation.json --plan plan.json --out-dir ./bundle
+```
+
+**答卷任务**使用 UTF-8 编码的 `results.jsonl`，每个 Trial 占一行，含 `task_id`、
 `repeat_index`、`execution_attempt`、`status` 和可用的 `output`。保留失败 Trial。
 
 ```json
 {"task_id":"TASK_ID","repeat_index":1,"execution_attempt":1,"status":"completed","output":{"answer":"B","citations":[]}}
 ```
 
-仅在有实测步骤时运行 `uvx --from "WHEEL_URL" python -m bench_cli.cli bundle --trace-template trace.jsonl`，填入实际起止时间、状态、输入和输出，再在打包命令中加入 `--traces trace.jsonl`。没有步骤时直接打包答卷。
+仅答卷式计划支持附加轨迹。有实测步骤时运行 `uvx --from "WHEEL_URL" python -m bench_cli.cli bundle --trace-template trace.jsonl`，填入实际起止时间、状态、输入和输出，再在打包命令中加入 `--traces trace.jsonl`。没有步骤时直接打包答卷。
 
 ```sh
 uvx --from "WHEEL_URL" python -m bench_cli.cli bundle results.jsonl --plan plan.json --out-dir ./bundle
-uvx --from "WHEEL_URL" python -m bench_cli.cli eval --bundle ./bundle
+```
+
+**校验和提交**适用于两种任务。先在本地校验，确认通过后再加 `--execute` 上传并等待评分。
+
+```sh
+uvx --from "WHEEL_URL" python -m bench_cli.cli eval --bundle ./bundle &&
 uvx --from "WHEEL_URL" python -m bench_cli.cli eval --bundle ./bundle --execute
-```
-
-### B. 使用本机 Pi 自动执行
-
-本地 Pi 需要用户确认 OpenAI 兼容的 API 根地址 `GATEWAY_URL`，并通过运行环境提供
-`VERIFY_LM_BASE_URL`（同一地址）和 `VERIFY_LM_API_KEY`。使用已授权的凭据来源。
-`init-agent` 探测本机 Pi 版本、生成 `agent.yaml`，并用 `--gateway-url` 固定已确认的地址。
-可用 `--model-name` 设置用户确认的显示名。
-
-```sh
-uvx --from "WHEEL_URL" python -m bench_cli.cli init-agent --model "MODEL_ID" --provider "PROVIDER" --gateway-url "GATEWAY_URL"
-uvx --from "WHEEL_URL" python -m bench_cli.cli doctor -c agent.yaml -d "DATASET_ID" --profile "PROFILE"
-uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID" --profile "PROFILE"
-uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID" --profile "PROFILE" --execute --out-dir ./bundle
-```
-
-用预览的 `evaluation_target` 和运行配置核对已确认的模型、供应商、运行方式与 Harness 版本，再核对 dataset、Profile 和 `expected_trials`。有差异时暂停，重新确认后预览。
-`doctor` 的 `gateway.verification` 为 `configuration_only`，用于检查配置。绑定网关后，
-确认 `endpoint_matches_config` 为 `true`。同题重复由用户指定，在预览和执行里使用相同的 `--repeat N`。
-本地运行会保存答卷和实际观测到的 Trace，校验并提交，然后等待评分。
-
-### C. 托管运行
-
-仅在用户选择托管时，使用管理员登记的 AgentConfig 核对远端 Harness 名称、版本、模型 ID 和供应商，向用户说明与当前会话的差异。使用登记配置作为 `agent.yaml`，预览和执行都加 `--remote`，省略 `--out-dir`。
-
-```sh
-uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID" --profile "PROFILE" --remote
-uvx --from "WHEEL_URL" python -m bench_cli.cli eval -c agent.yaml -d "DATASET_ID" --profile "PROFILE" --remote --execute
 ```
 
 ## 5. 续接和汇报
@@ -127,7 +106,7 @@ uvx --from "WHEEL_URL" python -m bench_cli.cli submission "SUBMISSION_ID" --sect
 ```
 
 - 上传失败且手上有证据目录时，用 `eval --bundle DIR --execute` 补交。CLI 会按计划和清单复用默认幂等键。
-- 等待超时时，用 `error.details` 里的 Submission ID 或 Evaluation ID 继续查分。权限错误按 `error.code` 和 `hint` 处理。
+- 等待超时时，用 `error.details` 里的 Submission ID 继续查分。权限错误按 `error.code` 和 `hint` 处理。
 - 遇到 `SUBMISSION_TOKEN_LIMIT_REACHED` 时，请用户为同一评测身份申请新令牌，继续使用已有证据。
 - 评分完成且持有 `answers:read` 时，可用 `submission ID --section score --show-answers` 核对公开错题。
 - 汇报服务地址、冻结集和 digest、实际 Model × Harness、Profile、`plan_id`、`submission_id`、分数、覆盖率、失败 Trial、实测耗时与审核状态。区分执行失败和答案错误。

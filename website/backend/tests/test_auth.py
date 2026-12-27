@@ -389,6 +389,7 @@ def test_sync_on_disk_packages_uses_existing_registry_without_overwriting_versio
         "license_url": "https://creativecommons.org/licenses/by/4.0/", "changes": "Choices relabeled.",
     }
     package("a-invalid", "invalid", regression_tasks=["missing"])
+    package("old-snapshot", "dependent", knowledge_snapshot="b" * 64)
     package("knowledge", "fixture-sync", attribution=attribution)
     package("terminal2.0", "terminal-fixture", submission_kind="artifact")
 
@@ -400,10 +401,13 @@ def test_sync_on_disk_packages_uses_existing_registry_without_overwriting_versio
 
     result = sync()
     assert result["a-invalid"]["status"] == "error"
+    assert result["old-snapshot"]["status"] == "error"
+    assert "knowledge_snapshot" in result["old-snapshot"]["message"]
     assert result["knowledge"]["status"] == "imported"
     assert result["terminal2.0"]["status"] == "error"
     with auth_store() as db:
         assert db.get(DatasetVersion, "invalid@v1") is None
+        assert db.get(DatasetVersion, "dependent@v1") is None
         assert db.get(DatasetTask, ("invalid@v1", "q1")) is None
         assert db.get(DatasetVersion, "terminal-fixture@v1") is None
 
@@ -415,6 +419,7 @@ def test_sync_on_disk_packages_uses_existing_registry_without_overwriting_versio
     raw = public.get(version + "/files/evalset.jsonl").content
     assert b"fixture-private-answer" not in raw and b"golden" not in raw
     digest = public.get(version).json()["dataset_digest"]
+    package("knowledge", "fixture-sync", attribution=attribution, knowledge_snapshot=None)
     assert sync()["knowledge"]["status"] == "unchanged"
 
     package("knowledge", "fixture-sync", answer="new-fixture-answer")

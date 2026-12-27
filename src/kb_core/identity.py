@@ -60,7 +60,7 @@ def _identity_fields(value):
 
 
 def agent_identity(config: dict) -> str:
-    """Preserve Skill/Knowledge order and canonicalize the declared tool set."""
+    """Preserve list order except for the declared tool set."""
     resolved = _identity_fields(config)
     tools = resolved["harness"].get("tools")
     if isinstance(tools, list):

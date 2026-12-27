@@ -1,0 +1,20 @@
+{
+  "source": "D:\\code\\Bench\\kb-bench\\website\\backend\\kb.db",
+  "integrity_check": "ok",
+  "counts_match": true,
+  "digest_match": true,
+  "counts": {
+    "dataset_versions": 1,
+    "evaluation_plans": 0,
+    "evaluation_submissions": 0,
+    "assessment_sets": 0,
+    "evaluation_jobs": 0,
+    "submission_artifacts": 0
+  },
+  "healthz": 200,
+  "leaderboard": 200,
+  "session": 200,
+  "docker": "unavailable",
+  "real_gateway": "not_configured",
+  "production_copy": "not_available"
+}

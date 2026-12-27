@@ -2,7 +2,7 @@ name: kb-bench
 
 services:
   kb-bench:
-    image: ${KB_IMAGE:-kb-bench:v0.2.3}
+    image: ${KB_IMAGE:-kb-bench:astra-external}
     container_name: ${KB_CONTAINER_NAME:-kb-bench}
     init: true
     restart: unless-stopped

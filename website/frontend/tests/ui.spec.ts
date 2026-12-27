@@ -85,7 +85,16 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     const items = ["demo950@demo950", "fixture@one", "fixture@two", "private@v1"].map((dataset_id) => ({
       dataset_id, status: "frozen", visibility: dataset_id.startsWith("private") ? "hidden" : "public",
     }));
-    await page.route(/\/api\/v2\/datasets\?/, (route) => route.fulfill({ json: { items, next_cursor: null } }));
+    await page.route(/\/api\/v2\/datasets\?/, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("status")).toBe("frozen");
+      expect(query.get("limit")).toBe("100");
+      const cursor = query.get("cursor");
+      const next = "catalog+/=";
+      expect(["", next]).toContain(cursor);
+      return route.fulfill({ json: cursor ? { items: items.slice(2), next_cursor: null }
+        : { items: items.slice(0, 2), next_cursor: next } });
+    });
     await page.route(/\/api\/v2\/leaderboards\?/, (route) => {
       const dataset = new URL(route.request().url()).searchParams.get("dataset");
       return route.fulfill({ json: { items: dataset === "fixture@one" ? [
@@ -101,10 +110,14 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     await page.goto("/leaderboard?type=baseline&q=foo&metric=L1");
     const datasets = page.getByRole("group", { name: "数据集" });
     await expect(datasets.getByRole("button")).toHaveCount(3);
+    await expect(datasets.getByText("private@v1")).toHaveCount(0);
     await datasets.getByText("fixture@one").click();
     await expect(page).toHaveURL(/\/leaderboard\?dataset=fixture%40one$/);
     await expect(page.getByTestId("lb-detail")).toContainText("First × Demo");
+    const declaration = page.getByText(/模型和 Harness 由参评者声明/);
+    await expect(declaration).toHaveCount(0);
     await page.getByRole("button", { name: /external/ }).click();
+    await expect(declaration).toBeVisible();
     await expect(page.getByTestId("lb-detail")).toContainText("Second × Demo");
     await page.reload();
     await expect(datasets.getByText("fixture@one")).toHaveAttribute("aria-pressed", "true");
@@ -126,15 +139,27 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
       return route.fulfill({ json: { items: [{ board_id: "board_terminal", partition: "server_verified" }] } });
     });
     await page.route(/\/api\/v2\/leaderboards\/board_terminal\/entries\?/, (route) => {
-      expect(new URL(route.request().url()).searchParams.get("verified_only")).toBe("true");
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("verified_only")).toBe("true");
+      const cursor = query.get("cursor");
+      expect(["", "entries+/="]).toContain(cursor);
+      if (cursor) return route.fulfill({ json: { items: [{ submission_id: "sub_next", rank: 26,
+        model: "Next Model", harness: "Next Harness", summary: { overall: 80 } }], next_cursor: null } });
       return route.fulfill({ json: { items: [{ submission_id: "sub_terminal", rank: 1, model: "Fixture Model",
-        harness: "Fixture Harness", summary: { overall: 100 } }], next_cursor: null } });
+        harness: "Fixture Harness", summary: { overall: 100 } }], next_cursor: "entries+/=" } });
     });
     await page.setViewportSize({ width: 390, height: 820 });
     await page.goto("/leaderboard?dataset=terminal-v2%40pilot-1");
     const board = page.getByRole("table", { name: "已审核成绩" });
     await expect(board).toContainText("Fixture Model × Fixture Harness");
     await expect(board).toContainText("100%");
+    const next = page.getByRole("button", { name: "下一页" });
+    await next.click();
+    await expect(board).toContainText("Next Model × Next Harness");
+    await expect(board.getByRole("cell", { name: "26", exact: true })).toBeVisible();
+    await expect(next).toBeDisabled();
+    await page.getByRole("button", { name: "上一页" }).click();
+    await expect(board).toContainText("Fixture Model × Fixture Harness");
     await expect(page.getByRole("link", { name: "查看题型与示例" }))
       .toHaveAttribute("href", "/evalsets?dataset=terminal-v2%40pilot-1");
   });
@@ -184,6 +209,8 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     await expect(report.getByText("评分中", { exact: true })).toBeVisible();
     await expect(report.getByText("1 / 2 个 Trial")).toBeVisible();
     await expect(report.getByText(/答案不匹配/)).toBeVisible();
+    await expect(report.getByText("引用命中")).toBeVisible();
+    await expect(report.getByText("检索命中")).toHaveCount(0);
     await report.getByRole("button", { name: "查看追踪 t-2 第 1 轮" }).click();
     await expect(report.getByText("第 1 次执行")).toBeVisible();
     await expect(report.getByText("模型请求 · 35 ms")).toBeVisible();
@@ -344,7 +371,13 @@ test.describe("其它页面交互", () => {
     for (const cli of ["claude", "codex", "opencode", "dsh", "pi"]) {
       expect(guideText).toContain(`${cli} --version`);
     }
-    expect(guideText).toContain("只探测本机 Pi");
+    for (const text of [guideText, await main.textContent()]) {
+      expect(text).toContain("adapter: external");
+      expect(text).toContain("--plan-file plan.json");
+      expect(text).toContain("eval --bundle ./bundle --execute");
+      expect(text).toContain("bundle output/reconciliation.json --plan plan.json");
+      expect(text).not.toMatch(/--remote|init-agent|--baseline|--execute --out-dir|本机 Pi 自动|托管运行/);
+    }
     expect(guideText).not.toContain("SERVICE_URL");
     expect(guideText).not.toContain("uv tool install");
     expect(guideText).toContain("bundle --trace-template trace.jsonl");
@@ -365,8 +398,11 @@ test.describe("其它页面交互", () => {
     const missingWheel = await request.get("/downloads/kb_bench-0.0.0-py3-none-any.whl");
     expect(missingWheel.status()).toBe(404);
     const submission = main.locator("#submission-bundle .codeblock").filter({ hasText: "校验和提交" });
+    await main.getByText("提交 Terminal-v2 产物", { exact: true }).click();
+    await expect(main.locator(".codeblock").filter({ hasText: "打包产物" }).locator("pre"))
+      .toContainText(`${portableCli} bundle output/reconciliation.json --plan plan.json --out-dir ./bundle`);
     await main.getByText("附上执行轨迹", { exact: true }).click();
-    await expect(main.locator(".codeblock").filter({ hasText: "Trace 模板与打包" }).locator("pre"))
+    await expect(main.locator(".codeblock").filter({ hasText: "生成 Trace 模板" }).locator("pre"))
       .toContainText(`${portableCli} bundle --trace-template trace.jsonl`);
     await submission.getByRole("button", { name: "复制" }).click();
     await expect(submission.getByRole("button", { name: "已复制" })).toBeVisible();
@@ -459,6 +495,8 @@ test.describe("其它页面交互", () => {
     await page.getByRole("button", { name: "通过审核" }).click();
     await expect(page.getByText("已通过审核", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "评测令牌", exact: true }).click();
+    await expect(page.getByLabel("创建评测计划")).toBeChecked();
+    await expect(page.locator('input[value="certified:run"]')).toHaveCount(0);
     await page.getByLabel("令牌用途").fill("CI runner");
     await page.getByLabel("评测身份").fill("runner");
     await page.getByRole("button", { name: "签发令牌", exact: true }).click();
@@ -474,6 +512,47 @@ test.describe("其它页面交互", () => {
     await page.getByRole("button", { name: "退出登录" }).click();
     await expect(page.getByRole("heading", { name: "管理员登录" })).toBeVisible();
     await expect(page.getByRole("link", { name: "MLflow" })).toHaveCount(0);
+  });
+
+  test("审核修订冲突后刷新列表并按最新评分版本重试", async ({ page }) => {
+    const user = { username: "fixture-admin", tenant: "team" };
+    let revision = 0;
+    let attempts = 0;
+    const pending = () => ({
+      submission_id: "sub_conflict", dataset: "fixture@one", model: "冲突模型", harness: "Pi",
+      visibility: "public", status: "scored", review_status: "pending", review_revision: revision,
+      assessment_set_id: `asmt_rev${revision}`, reviewed_set_id: null,
+      summary: { overall: 100, coverage: { submitted: 1, expected: 1 }, complete: true },
+    });
+    await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user } }));
+    await page.route("**/api/v2/submissions?**", (route) =>
+      route.fulfill({ json: { items: [pending()], next_cursor: null } }));
+    await page.route("**/api/v2/submissions/sub_conflict/review", async (route) => {
+      const body = route.request().postDataJSON();
+      attempts++;
+      if (attempts === 1) {
+        expect(body).toMatchObject({ assessment_set_id: "asmt_rev0", review_revision: 0 });
+        revision = 1; // 另一名管理员已绑定新评分版本
+        return route.fulfill({ status: 409, json: { error: {
+          code: "REVIEW_REVISION_CONFLICT", message: "审核修订已更新",
+        } } });
+      }
+      expect(body).toEqual({ decision: "verify", reason: "核对最新版本",
+        assessment_set_id: "asmt_rev1", review_revision: 1 });
+      return route.fulfill({ json: { review_status: "verified" } });
+    });
+    await page.goto("/admin");
+    await page.getByText("填写审核结论", { exact: true }).click();
+    await page.getByLabel("审核理由").fill("核对最新版本");
+    const refreshed = page.waitForResponse((response) =>
+      response.url().includes("/api/v2/submissions?") && response.request().method() === "GET");
+    await page.getByRole("button", { name: "通过审核" }).click();
+    await expect(page.getByRole("alert")).toContainText("审核修订已更新");
+    await refreshed;
+    await expect(page.getByText("填写审核结论", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "通过审核" }).click();
+    await expect(page.getByText("已通过审核", { exact: true })).toBeVisible();
+    expect(attempts).toBe(2);
   });
 
   test("在线判分失败时提示错误并提供原始资产包", async ({ page }) => {
@@ -518,12 +597,23 @@ test.describe("其它页面交互", () => {
       const query = new URL(route.request().url()).searchParams;
       const id = query.get("submission_id");
       expect(query.get("status")).toBe(id ? "all" : "pending");
-      expect(query.get("cursor")).toBe("");
+      expect(query.get("limit")).toBe("25");
+      const cursor = query.get("cursor");
+      expect(id ? [""] : ["", "more"]).toContain(cursor);
+      if (cursor) return route.fulfill({ json: { items: [{ ...pending, submission_id: "sub_next_pending" }], next_cursor: null } });
       const items = !id ? [pending] : id === verified.submission_id ? [verified] : [];
       return route.fulfill({ json: { items, next_cursor: id ? null : "more" } });
     });
     await page.goto("/admin");
     await expect(page.getByText(pending.submission_id)).toBeVisible();
+    const next = page.getByRole("button", { name: "下一页" });
+    await next.click();
+    await expect(page.getByText("sub_next_pending")).toBeVisible();
+    await expect(next).toBeDisabled();
+    await page.getByRole("button", { name: "回到第一页" }).click();
+    await expect(page.getByText(pending.submission_id)).toBeVisible();
+    await next.click();
+    await expect(page.getByText("sub_next_pending")).toBeVisible();
     const search = page.getByRole("searchbox", { name: "Submission ID" });
     await search.fill(`  ${verified.submission_id}  `);
     await search.press("Enter");
@@ -642,6 +732,7 @@ test.describe("其它页面交互", () => {
     await expect(page.getByRole("button", { name: "同步目录" })).toHaveCount(0);
     await expect(page.getByText("当前租户没有自建评测集")).toBeVisible();
     await page.getByRole("button", { name: "新建评测集" }).click();
+    await expect(page.locator('input[name="knowledge"]')).toHaveCount(0);
     await page.getByLabel("评测集标识").fill(dataset.track);
     await page.getByLabel("版本", { exact: true }).fill(dataset.version);
     await page.getByLabel("来源修订").fill("fixture");
@@ -671,7 +762,6 @@ test.describe("其它页面交互", () => {
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
     await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
-    await page.route("**/api/v1/admin/submissions?**", (route) => route.fulfill({ json: { items: [] } }));
     const demo = { dataset_id: "demo950@demo950", track: "demo950", version: "demo950", builtin: true,
       visibility: "public", status: "frozen", task_count: 30 };
     await page.route(/\/api\/v2\/datasets\?owned=true&/, (route) =>
@@ -700,7 +790,6 @@ test.describe("其它页面交互", () => {
     await page.route("**/api/auth/session", (route) =>
       route.fulfill({ json: { user: { username: "fixture-admin", tenant: "local" } } }));
     await page.route(/\/api\/v2\/submissions\?/, (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
-    await page.route("**/api/v1/admin/submissions", (route) => route.fulfill({ json: { items: [] } }));
     const dataset = { dataset_id: "directory-fixture@v1", track: "directory-fixture", version: "v1",
       visibility: "public", status: "frozen", task_count: 1 };
     let imported = false;
@@ -757,6 +846,8 @@ test.describe("其它页面交互", () => {
     const source = await (await page.request.get("/api/v1/leaderboard")).json();
     const scores = source.entries.map((entry: { overall: number }) => entry.overall);
     await page.goto("/");
+    await expect(page.locator("h1")).toContainText("Model × Harness");
+    await expect(page.locator("body")).not.toContainText(/知识库|检索框架|× KB/);
     await expect(page.getByRole("heading", { name: "评测题是怎么构造出来的" })).toBeVisible();
     await expect(page.getByRole("heading", { name: /数据同步与服务架构/ })).toHaveCount(0);
     const stats = page.locator(".home-hero .stats");
@@ -787,4 +878,50 @@ test.describe("其它页面交互", () => {
       await expect(page.locator(".nav-links")).toBeVisible();
     }
   });
+});
+
+
+test("Verify LM 按需加载，窄屏可用键盘选择模型、试跑并保存", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const user = { username: "admin", tenant: "local" };
+  const auth = { revision: 3, base_url: "https://fixture.invalid/v1", auth_scheme: "Bearer" };
+  const settings = { ...auth, model: "old", has_api_key: true };
+  const selected = "judge-" + "very-long-name-".repeat(10);
+  const calls: string[] = [];
+  await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user } }));
+  await page.route("**/api/**/submissions?**", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route("**/api/auth/verify-lm**", async (route) => {
+    const request = route.request();
+    const action = request.url().split("/").at(-1);
+    calls.push(request.method() + " " + action);
+    if (request.method() === "GET") return route.fulfill({ json: settings });
+    if (action === "models") {
+      expect(request.postDataJSON()).toEqual(auth);
+      return route.fulfill({ json: { items: ["old", selected] } });
+    }
+    expect(request.postDataJSON()).toEqual({ ...auth, model: selected });
+    if (action === "check") return route.fulfill({ json: { ok: true } });
+    return route.fulfill({ json: { ...settings, model: selected, revision: 4 } });
+  });
+  await page.goto("/admin");
+  const open = page.getByRole("button", { name: "Verify LM" });
+  await expect(open).toBeVisible();
+  expect(calls).toEqual([]);
+  await open.click();
+  const picker = page.getByRole("combobox", { name: /裁判模型/ });
+  await expect(picker).toBeEnabled();
+  await picker.press("Enter");
+  await expect(page.getByRole("option", { name: selected })).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(picker).toHaveAttribute("title", selected);
+  await page.getByRole("button", { name: "试跑两份样例" }).click();
+  await expect(page.getByText(/试跑通过，/)).toBeVisible();
+  await page.getByRole("button", { name: "保存配置" }).click();
+  await expect(page.getByText(/已保存，新请求/)).toBeVisible();
+  expect(calls).toEqual(["GET verify-lm", "POST models", "POST check", "PUT verify-lm"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByLabel("网关基础地址").fill("https://other.invalid/v1");
+  await expect(picker).toBeDisabled();
+  await expect(page.getByRole("button", { name: "保存配置" })).toBeDisabled();
 });

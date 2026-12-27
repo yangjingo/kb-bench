@@ -836,7 +836,11 @@ export interface components {
         };
         /** DatasetDraft */
         DatasetDraft: {
-            /** Knowledge Snapshot */
+            /**
+             * Knowledge Snapshot
+             * @deprecated
+             * @description 仅兼容旧版空字段，请省略或传 null。
+             */
             knowledge_snapshot?: string | null;
             /**
              * Regression Max Drop Bps
@@ -961,6 +965,7 @@ export interface components {
             overall: number;
             /** Passed */
             passed: number;
+            /** @deprecated */
             retrieval?: components["schemas"]["EvidenceMetric"] | null;
             /** Total */
             total: number;
@@ -1220,6 +1225,7 @@ export interface components {
             domain: string;
             /**
              * Evidence Policy
+             * @description 新题目使用 none。引用 ID 可通过 golden.citations 单独核对。
              * @default none
              * @enum {string}
              */

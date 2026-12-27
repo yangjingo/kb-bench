@@ -35,7 +35,6 @@ function ReportStats({ report }: { report: Report }) {
         <div><dt>通过率</dt><dd>{summary ? <>{summary.overall.toFixed(1)}%<small>{summary.passed} / {summary.total} 个 Trial</small></> : "—"}</dd></div>
         <div><dt>答卷覆盖</dt><dd>{summary ? `${summary.coverage.submitted} / ${summary.coverage.expected}` : `计划 ${report.expected_trials} 个 Trial`}</dd></div>
         <div><dt>引用命中</dt><dd><EvidenceCount metric={summary?.citation} /></dd></div>
-        <div><dt>检索命中</dt><dd><EvidenceCount metric={summary?.retrieval} /></dd></div>
         <div><dt>p95 延迟</dt><dd>{p95 == null ? "—" : `${p95} ms`}</dd></div>
       </dl>
     </>

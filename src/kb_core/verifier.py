@@ -109,7 +109,6 @@ def _citations(output, golden):
     return ("matched" if hit else "out_of_scope"), hit
 
 
-def evidence_metrics(output, golden, observed_retrieval):
+def evidence_metrics(output, golden):
     evidence, citation_hit = _citations(output, golden)
-    return {"evidence_status": evidence, "citation_hit": citation_hit,
-            "retrieval_hit": observed_retrieval if isinstance(observed_retrieval, bool) else None}
+    return {"evidence_status": evidence, "citation_hit": citation_hit}

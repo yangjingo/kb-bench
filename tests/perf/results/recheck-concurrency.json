@@ -1,0 +1,409 @@
+{
+  "scale": 200,
+  "rounds": 3,
+  "samples": 100,
+  "paths": {
+    "1": {
+      "review": {
+        "p50_ms": 10.461,
+        "p95_ms": 12.905,
+        "mean_ms": 10.802,
+        "throughput_rps": 92.6,
+        "rounds": [
+          {
+            "p50_ms": 9.695,
+            "p95_ms": 11.731,
+            "mean_ms": 10.076,
+            "throughput_rps": 99.2
+          },
+          {
+            "p50_ms": 10.461,
+            "p95_ms": 12.905,
+            "mean_ms": 10.802,
+            "throughput_rps": 92.6
+          },
+          {
+            "p50_ms": 12.204,
+            "p95_ms": 13.494,
+            "mean_ms": 12.072,
+            "throughput_rps": 82.8
+          }
+        ]
+      },
+      "groups": {
+        "p50_ms": 18.839,
+        "p95_ms": 22.31,
+        "mean_ms": 19.334,
+        "throughput_rps": 51.7,
+        "rounds": [
+          {
+            "p50_ms": 18.839,
+            "p95_ms": 22.3,
+            "mean_ms": 19.023,
+            "throughput_rps": 52.6
+          },
+          {
+            "p50_ms": 19.664,
+            "p95_ms": 22.813,
+            "mean_ms": 19.969,
+            "throughput_rps": 50.1
+          },
+          {
+            "p50_ms": 18.748,
+            "p95_ms": 22.31,
+            "mean_ms": 19.334,
+            "throughput_rps": 51.7
+          }
+        ]
+      },
+      "entries": {
+        "p50_ms": 16.395,
+        "p95_ms": 19.501,
+        "mean_ms": 17.12,
+        "throughput_rps": 58.4,
+        "rounds": [
+          {
+            "p50_ms": 16.395,
+            "p95_ms": 19.126,
+            "mean_ms": 17.021,
+            "throughput_rps": 58.7
+          },
+          {
+            "p50_ms": 16.211,
+            "p95_ms": 19.501,
+            "mean_ms": 17.12,
+            "throughput_rps": 58.4
+          },
+          {
+            "p50_ms": 17.289,
+            "p95_ms": 22.041,
+            "mean_ms": 17.779,
+            "throughput_rps": 56.2
+          }
+        ]
+      },
+      "tasks": {
+        "p50_ms": 12.585,
+        "p95_ms": 14.991,
+        "mean_ms": 12.777,
+        "throughput_rps": 78.3,
+        "rounds": [
+          {
+            "p50_ms": 13.884,
+            "p95_ms": 15.989,
+            "mean_ms": 14.465,
+            "throughput_rps": 69.1
+          },
+          {
+            "p50_ms": 12.585,
+            "p95_ms": 14.991,
+            "mean_ms": 12.777,
+            "throughput_rps": 78.3
+          },
+          {
+            "p50_ms": 12.181,
+            "p95_ms": 14.735,
+            "mean_ms": 12.242,
+            "throughput_rps": 81.7
+          }
+        ]
+      },
+      "overview": {
+        "p50_ms": 14.107,
+        "p95_ms": 16.97,
+        "mean_ms": 14.46,
+        "throughput_rps": 69.1,
+        "rounds": [
+          {
+            "p50_ms": 15.272,
+            "p95_ms": 18.627,
+            "mean_ms": 15.851,
+            "throughput_rps": 63.1
+          },
+          {
+            "p50_ms": 14.089,
+            "p95_ms": 16.97,
+            "mean_ms": 14.46,
+            "throughput_rps": 69.1
+          },
+          {
+            "p50_ms": 14.107,
+            "p95_ms": 16.84,
+            "mean_ms": 14.285,
+            "throughput_rps": 70.0
+          }
+        ]
+      }
+    },
+    "8": {
+      "review": {
+        "p50_ms": 96.245,
+        "p95_ms": 133.573,
+        "mean_ms": 98.128,
+        "throughput_rps": 80.3,
+        "rounds": [
+          {
+            "p50_ms": 96.245,
+            "p95_ms": 124.238,
+            "mean_ms": 98.128,
+            "throughput_rps": 80.3
+          },
+          {
+            "p50_ms": 95.705,
+            "p95_ms": 133.573,
+            "mean_ms": 97.527,
+            "throughput_rps": 80.6
+          },
+          {
+            "p50_ms": 105.955,
+            "p95_ms": 144.493,
+            "mean_ms": 107.182,
+            "throughput_rps": 73.6
+          }
+        ]
+      },
+      "groups": {
+        "p50_ms": 187.014,
+        "p95_ms": 222.869,
+        "mean_ms": 186.816,
+        "throughput_rps": 42.0,
+        "rounds": [
+          {
+            "p50_ms": 192.723,
+            "p95_ms": 227.49,
+            "mean_ms": 192.718,
+            "throughput_rps": 40.8
+          },
+          {
+            "p50_ms": 187.014,
+            "p95_ms": 222.869,
+            "mean_ms": 186.816,
+            "throughput_rps": 42.0
+          },
+          {
+            "p50_ms": 179.735,
+            "p95_ms": 198.245,
+            "mean_ms": 177.848,
+            "throughput_rps": 44.2
+          }
+        ]
+      },
+      "entries": {
+        "p50_ms": 190.162,
+        "p95_ms": 220.356,
+        "mean_ms": 189.885,
+        "throughput_rps": 41.4,
+        "rounds": [
+          {
+            "p50_ms": 190.162,
+            "p95_ms": 225.938,
+            "mean_ms": 189.885,
+            "throughput_rps": 41.4
+          },
+          {
+            "p50_ms": 190.946,
+            "p95_ms": 220.356,
+            "mean_ms": 190.878,
+            "throughput_rps": 41.1
+          },
+          {
+            "p50_ms": 187.191,
+            "p95_ms": 218.483,
+            "mean_ms": 186.96,
+            "throughput_rps": 42.0
+          }
+        ]
+      },
+      "tasks": {
+        "p50_ms": 73.497,
+        "p95_ms": 88.847,
+        "mean_ms": 72.907,
+        "throughput_rps": 108.2,
+        "rounds": [
+          {
+            "p50_ms": 73.497,
+            "p95_ms": 88.847,
+            "mean_ms": 72.907,
+            "throughput_rps": 108.2
+          },
+          {
+            "p50_ms": 69.978,
+            "p95_ms": 85.823,
+            "mean_ms": 71.189,
+            "throughput_rps": 110.6
+          },
+          {
+            "p50_ms": 74.453,
+            "p95_ms": 98.145,
+            "mean_ms": 75.161,
+            "throughput_rps": 104.7
+          }
+        ]
+      },
+      "overview": {
+        "p50_ms": 82.405,
+        "p95_ms": 116.391,
+        "mean_ms": 84.561,
+        "throughput_rps": 92.9,
+        "rounds": [
+          {
+            "p50_ms": 82.405,
+            "p95_ms": 116.391,
+            "mean_ms": 84.561,
+            "throughput_rps": 92.9
+          },
+          {
+            "p50_ms": 83.521,
+            "p95_ms": 123.058,
+            "mean_ms": 85.729,
+            "throughput_rps": 91.8
+          },
+          {
+            "p50_ms": 82.062,
+            "p95_ms": 110.155,
+            "mean_ms": 84.3,
+            "throughput_rps": 93.7
+          }
+        ]
+      }
+    },
+    "32": {
+      "review": {
+        "p50_ms": 381.815,
+        "p95_ms": 474.112,
+        "mean_ms": 365.427,
+        "throughput_rps": 78.1,
+        "rounds": [
+          {
+            "p50_ms": 383.837,
+            "p95_ms": 474.112,
+            "mean_ms": 371.049,
+            "throughput_rps": 77.7
+          },
+          {
+            "p50_ms": 366.154,
+            "p95_ms": 474.917,
+            "mean_ms": 349.391,
+            "throughput_rps": 82.4
+          },
+          {
+            "p50_ms": 381.815,
+            "p95_ms": 462.553,
+            "mean_ms": 365.427,
+            "throughput_rps": 78.1
+          }
+        ]
+      },
+      "groups": {
+        "p50_ms": 705.41,
+        "p95_ms": 880.624,
+        "mean_ms": 684.302,
+        "throughput_rps": 41.5,
+        "rounds": [
+          {
+            "p50_ms": 716.119,
+            "p95_ms": 880.624,
+            "mean_ms": 688.65,
+            "throughput_rps": 41.3
+          },
+          {
+            "p50_ms": 700.616,
+            "p95_ms": 912.713,
+            "mean_ms": 673.968,
+            "throughput_rps": 42.0
+          },
+          {
+            "p50_ms": 705.41,
+            "p95_ms": 855.98,
+            "mean_ms": 684.302,
+            "throughput_rps": 41.5
+          }
+        ]
+      },
+      "entries": {
+        "p50_ms": 772.66,
+        "p95_ms": 904.772,
+        "mean_ms": 731.664,
+        "throughput_rps": 39.0,
+        "rounds": [
+          {
+            "p50_ms": 753.903,
+            "p95_ms": 898.169,
+            "mean_ms": 713.287,
+            "throughput_rps": 39.8
+          },
+          {
+            "p50_ms": 853.716,
+            "p95_ms": 1036.442,
+            "mean_ms": 809.491,
+            "throughput_rps": 35.4
+          },
+          {
+            "p50_ms": 772.66,
+            "p95_ms": 904.772,
+            "mean_ms": 731.664,
+            "throughput_rps": 39.0
+          }
+        ]
+      },
+      "tasks": {
+        "p50_ms": 306.668,
+        "p95_ms": 382.833,
+        "mean_ms": 300.364,
+        "throughput_rps": 96.8,
+        "rounds": [
+          {
+            "p50_ms": 289.265,
+            "p95_ms": 382.833,
+            "mean_ms": 286.499,
+            "throughput_rps": 100.2
+          },
+          {
+            "p50_ms": 316.725,
+            "p95_ms": 376.727,
+            "mean_ms": 303.831,
+            "throughput_rps": 94.0
+          },
+          {
+            "p50_ms": 306.668,
+            "p95_ms": 417.785,
+            "mean_ms": 300.364,
+            "throughput_rps": 96.8
+          }
+        ]
+      },
+      "overview": {
+        "p50_ms": 352.254,
+        "p95_ms": 428.741,
+        "mean_ms": 348.729,
+        "throughput_rps": 83.9,
+        "rounds": [
+          {
+            "p50_ms": 336.915,
+            "p95_ms": 412.997,
+            "mean_ms": 335.504,
+            "throughput_rps": 86.6
+          },
+          {
+            "p50_ms": 352.254,
+            "p95_ms": 444.117,
+            "mean_ms": 350.814,
+            "throughput_rps": 83.9
+          },
+          {
+            "p50_ms": 354.694,
+            "p95_ms": 428.741,
+            "mean_ms": 348.729,
+            "throughput_rps": 80.4
+          }
+        ]
+      }
+    }
+  },
+  "fixture": {
+    "pending": 200,
+    "tasks": 2000,
+    "tenants": 1
+  },
+  "seed_seconds": 0.3
+}

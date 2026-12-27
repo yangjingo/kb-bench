@@ -11,7 +11,7 @@ model:
 harness:
   name: HARNESS_NAME
   revision: HARNESS_VERSION
-  adapter: subprocess`;
+  adapter: external`;
 const result = '{"task_id":"TASK_ID","repeat_index":1,"execution_attempt":1,"status":"completed","output":{"answer":"OPTION_ID","citations":[]}}';
 const agentGuide = "/KB-BENCH-SUBMIT.md";
 const wheelDownload = __KB_CLI_WHEEL__ ? `/downloads/${__KB_CLI_WHEEL__}` : undefined;
@@ -40,7 +40,7 @@ export default function Submit() {
       `指南 ${site}${agentGuide}`,
       wheelDownload ? `工具 ${site}${wheelDownload}` : "当前站点未提供 CLI wheel。请我向管理员获取对应的 wheel 文件后再继续。",
     ].join("\n"),
-    "3. 先查当前会话实际使用的 Harness 名称和版本、模型 ID 和供应商。不要默认使用 Pi，也不要猜测。按指南运行 doctor 和 list，把探测结果、待补信息、运行方式、评测集和 Profile 一起列给我确认。",
+    "3. 先查当前会话实际使用的 Harness 名称和版本、模型 ID 和供应商。无法核实的字段标为待确认。按指南运行 doctor 和 list，把探测结果、待补信息、评测集和 Profile 一起列给我确认。",
     "4. 等我确认后再创建计划。核对一致后逐题执行、提交并查分，有差异先暂停。保留证据和失败记录，汇报 plan_id、submission_id、分数、覆盖率和审核状态。",
   ].join("\n\n");
 
@@ -49,7 +49,7 @@ export default function Submit() {
       <header className="hero">
         <div className="wrap">
           <h1>提交<span className="grad">评测</span></h1>
-          <p className="sub">把指令粘贴到当前 Harness。Agent 会先核对版本和模型，等你确认后再评测、提交和查分。</p>
+          <p className="sub">正式评测仅支持外部提交（external）。将指令粘贴到当前 Harness，确认配置后由你的 Agent 作答，CLI 负责校验、提交和查分。</p>
           <div className="hero-ctas">
             <CopyButton className="btn btn-primary" text={agentPrompt} label="复制给 Agent" />
             <Link className="btn btn-ghost" to="/evalsets">浏览评测集</Link>
@@ -76,34 +76,34 @@ export default function Submit() {
           <section id="submission-data" aria-labelledby="submission-data-title" tabIndex={-1}>
             <h2 id="submission-data-title">下载冻结数据并创建计划</h2>
             <p>在运行环境中设置 <code>KB_SITE_API</code> 和 <code>KB_API_TOKEN</code>，将 <code>WHEEL_URL</code> 替换为 wheel 地址或路径。从 <code>list</code> 返回的 <code>combinations</code> 中选择 <code>DATASET_ID</code> 和 <code>PROFILE</code>。公开数据集无需单独申请授权，下载文件只含作答输入。</p>
-            <CodeBlock title="发现并下载数据" code={`${CLI} list
+            <CodeBlock title="发现并下载数据" code={`${CLI} doctor
+${CLI} list
 ${CLI} download -d DATASET_ID --dir ./dataset`} />
             <h3>使用当前 Harness 作答</h3>
             <p>先从当前会话核对 Harness 名称、实际版本、供应商和模型 ID，向用户确认后填写 <code>agent.yaml</code>。用 <code>--plan-file</code> 保存冻结计划，按 <code>expected_trials</code> 核对题目和轮次。</p>
             <CodeBlock title="agent.yaml" code={config} />
             <CodeBlock title="创建外部答卷计划" code={`${CLI} eval -c agent.yaml -d DATASET_ID --profile PROFILE --plan-file plan.json`} />
-            <details>
-              <summary>使用本机 Pi 自动运行并提交</summary>
-              <p>仅选择 Pi 时，确认精确模型 ID、供应商、OpenAI 兼容网关和实际 Pi 版本。通过环境配置 <code>VERIFY_LM_BASE_URL</code> 和 <code>VERIFY_LM_API_KEY</code>。核对 <code>evaluation_target</code> 和运行配置与确认结果一致后，再加 <code>--execute</code> 执行。</p>
-              <CodeBlock title="本地执行和查分" code={`${CLI} init-agent --model "MODEL_ID" --provider "PROVIDER" --gateway-url "GATEWAY_URL"
-${CLI} eval -d DATASET_ID --profile PROFILE
-${CLI} eval -d DATASET_ID --profile PROFILE --execute --out-dir ./bundle`} />
-            </details>
           </section>
 
           <section id="submission-bundle" aria-labelledby="submission-bundle-title" tabIndex={-1}>
             <h2 id="submission-bundle-title">组织逐题结果并提交</h2>
-            <p>按冻结的题目 ID 和轮次填写 UTF-8 的 <code>results.jsonl</code>，每个 Trial 一行。将示例中的 ID 和答案替换为真实记录，保留失败 Trial。用生成的 <code>trials</code> 核对计划的 <code>expected_trials</code>。</p>
+            <p>若计划标明 <code>submission_kind: artifact</code>，请直接使用下方的产物命令。其余任务按冻结的题目 ID 和轮次填写 UTF-8 的 <code>results.jsonl</code>，每个 Trial 一行。将示例中的 ID 和答案替换为真实记录，保留失败 Trial。用生成的 <code>trials</code> 核对计划的 <code>expected_trials</code>。</p>
             <CodeBlock title="results.jsonl · 选择题单行示例" code={result} />
-            <p><code>bundle</code> 把外部答卷整理成证据目录。<code>eval --bundle</code> 读取目录中的计划 ID 并校验，执行提交时自动打包为 ZIP。对同一份证据可直接重试原提交。</p>
-            <CodeBlock title="生成证据目录" code={`${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle`} />
+            <p>每次打包都要指定一个新目录。需要附上轨迹时，直接使用下方带 <code>--traces</code> 的命令打包答卷。</p>
+            <CodeBlock title="打包答卷" code={`${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle`} />
+            <details>
+              <summary>提交 Terminal-v2 产物</summary>
+              <p>对于 <code>artifact</code> 计划，选择 <code>full</code> Profile，解压 <code>task.zip</code>，按 <code>public/instruction.md</code> 生成产物。直接打包产物，无需答卷或轨迹。</p>
+              <CodeBlock title="打包产物" code={`${CLI} bundle output/reconciliation.json --plan plan.json --out-dir ./bundle`} />
+            </details>
             <details>
               <summary>附上执行轨迹</summary>
-              <p>本地 Pi 自动记录实际输入和可见回复。外部运行器用 CLI 生成模板，填入实测时间、步骤和输入输出后随答卷打包。</p>
-              <CodeBlock title="Trace 模板与打包" code={`${CLI} bundle --trace-template trace.jsonl
-${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle --traces trace.jsonl`} />
+              <p>仅答卷支持轨迹。用 CLI 生成模板，填入实测时间、步骤和输入输出后随答卷打包。</p>
+              <CodeBlock title="生成 Trace 模板" code={`${CLI} bundle --trace-template trace.jsonl`} />
+              <CodeBlock title="填好实测轨迹后打包" code={`${CLI} bundle results.jsonl --plan plan.json --out-dir ./bundle --traces trace.jsonl`} />
             </details>
-            <CodeBlock title="校验和提交" code={`${CLI} eval --bundle ./bundle
+            <p><code>eval --bundle</code> 在本地校验证据。通过后加 <code>--execute</code> 上传并等待评分。同一份证据可直接重试提交。</p>
+            <CodeBlock title="校验和提交" code={`${CLI} eval --bundle ./bundle &&
 ${CLI} eval --bundle ./bundle --execute`} />
           </section>
 
@@ -117,7 +117,7 @@ ${CLI} submission SUBMISSION_ID --format md`} />
               <div className="card"><dt>已评分</dt><dd><code>status: scored</code> 且有 <code>assessment_set_id</code>。用 <code>summary.coverage</code> 核对覆盖率。</dd></div>
               <div className="card"><dt>审核通过</dt><dd><code>review_status</code> 为 <code>verified</code>，且 <code>reviewed_set_id</code> 与 <code>assessment_set_id</code> 一致。</dd></div>
             </dl>
-            <p>托管任务也可以用 Evaluation ID 调用 <code>submission</code>。用 <code>--section</code> 聚焦状态、评分或审核。</p>
+            <p>用 <code>--section</code> 查看状态、评分或审核详情。管理员可在 MLflow 中手动对比相同数据集版本和评测条件下的结果。</p>
             <Link className="btn btn-ghost" to="/leaderboard">查看排行榜</Link>
           </section>
 

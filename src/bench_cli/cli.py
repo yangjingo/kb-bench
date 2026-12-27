@@ -5,19 +5,16 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from harness.paths import load_env_file
-
-from .commands import EXPERIMENTAL, MIGRATIONS, common, register, register_experimental, register_migrations
+from .commands import common, register
 from .transport import CliError, Parser, emit
 
 
-def _first_command(options):
-    values = iter(options)
-    for option in values:
-        if option in {"--api", "--token"}:
-            next(values, None)
-        elif not option.startswith("-"):
-            return option
+def _load_env(path):
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() and not key.lstrip().startswith("#"):
+                os.environ.setdefault(key.strip(), value.strip())
 
 
 def _startup_error():
@@ -37,24 +34,15 @@ def main(argv: list[str] | None = None) -> int:
             for stream in (sys.stdout, sys.stderr):
                 if hasattr(stream, "reconfigure"):
                     stream.reconfigure(encoding="utf-8")
-        load_env_file(str(Path.cwd() / ".env"))
-        parser = Parser(prog="kb-bench", description="发现冻结评测集、运行评测、提交证据并查看评分")
+        _load_env(Path.cwd() / ".env")
+        parser = Parser(prog="kb-bench", description="发现冻结评测集、冻结外部作答计划、提交证据并查看评分")
         common(parser, visible=True)
         parser.add_argument("--version", action="version", version=f"%(prog)s {version('kb-bench')}",
                             help="显示已安装的 CLI 版本")
         commands = parser.add_subparsers(dest="command", required=True, title="命令")
-        selected = _first_command(options)
-        experimental = "--experimental" in options
-        if selected in EXPERIMENTAL or experimental and selected is None:
-            register_experimental(commands)
-        else:
-            register(commands)
-            if selected in MIGRATIONS:
-                register_migrations(commands, selected)
+        register(commands)
         args = parser.parse_args(argv)
         args.json = not (getattr(args, "format", None) == "md" and not explicit_json)
-        if args.command in MIGRATIONS and (not experimental or args.command not in EXPERIMENTAL):
-            print(f"kb-bench {args.command} 已并入 {MIGRATIONS[args.command]}。旧入口仅保留一个发布周期。", file=sys.stderr)
         args.api = getattr(args, "api", os.environ.get("KB_SITE_API", ""))
         source = "flag" if hasattr(args, "token") else "env"
         args.token = getattr(args, "token", os.environ.get("KB_API_TOKEN", ""))
@@ -69,12 +57,8 @@ def main(argv: list[str] | None = None) -> int:
                    if args else _startup_error())
     except (ValueError, TypeError, UnicodeError):
         failure = CliError(2, "INVALID_FORMAT", "输入文件或参数的格式无效") if args else _startup_error()
-    except OSError as error:
-        failure = _startup_error()
-        if args:
-            failure = (CliError(5, "WINDOWS_EXECUTION_BLOCKED", "Windows 策略拦截了子进程")
-                       if getattr(error, "winerror", None) == 4551 else
-                       CliError(7, "IO_ERROR", "本地文件或网络传输无法完成", retryable=True))
+    except OSError:
+        failure = CliError(7, "IO_ERROR", "本地文件或网络传输无法完成", retryable=True) if args else _startup_error()
     except Exception as error:
         failure = CliError(7, "INTERNAL_ERROR", "CLI 遇到未预期错误",
                            details={"error_type": type(error).__name__})

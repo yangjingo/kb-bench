@@ -36,6 +36,8 @@ for endpoint in /health /api/2.0/mlflow/experiments/search /api/2.0/mlflow-artif
     test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18501$endpoint")" = 401
 done
 "${compose[@]}" exec -T kb-bench bash /app/start.sh --check
+roles="$("${compose[@]}" exec -T kb-bench bash /app/start.sh --status | awk '{print $1}' | paste -sd ' ')"
+test "$roles" = "api score export mlflow mlflow_proxy"
 container="$("${compose[@]}" ps -q kb-bench)"
 before="$(docker inspect -f '{{.RestartCount}}' "$container")"
 pid="$("${compose[@]}" exec -T kb-bench awk '$1 == "mlflow" {print $2}' /run/kb-bench/processes | tr -d '\r')"

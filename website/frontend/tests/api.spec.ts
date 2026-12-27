@@ -34,6 +34,7 @@ test.describe("后端 API 契约", () => {
 
     const faq = await (await request.get("/api/v1/faq")).json();
     expect(faq.faqs).toHaveLength(8);
+    expect(JSON.stringify(faq.faqs)).not.toMatch(/检索框架|retrieval_hit/);
 
     const cl = await (await request.get("/api/v1/changelog")).json();
     expect(cl.entries.length).toBeGreaterThanOrEqual(3);
@@ -49,37 +50,20 @@ test.describe("后端 API 契约", () => {
     expect(data.items[0]).toHaveProperty("level");
   });
 
-  test("投票：POST 后 tally 累计", async ({ request }) => {
-    const qid = `pw-${Date.now()}`;
-    const body = { question_id: qid, combo_a: "pw-a", combo_b: "pw-b" };
-    await request.post("/api/v1/playground/votes", { data: { ...body, vote: "a" } });
-    await request.post("/api/v1/playground/votes", { data: { ...body, vote: "b" } });
-    const r = await request.get(
-      `/api/v1/playground/votes?question_id=${qid}&combo_a=pw-a&combo_b=pw-b`,
-    );
-    expect(await r.json()).toEqual({ a: 1, b: 1, tie: 0, bad: 0 });
-  });
-
-  test("提交需要有效令牌", async ({ request }) => {
-    const payload = {
-      model: "PW-Model",
-      harness: "PW-Harness",
-      evalset_version: "v0.1",
-      date: "2026-12-07",
-      note: "playwright 冒烟",
-      results: [
-        { id: "pw-001", pass: true, retrieval_hit: true, difficulty: "L1", question_type: "fact" },
-        { id: "pw-002", pass: false, retrieval_hit: false, difficulty: "L3", question_type: "calculation" },
-      ],
-    };
-    const no = await request.post("/api/v1/submissions", { data: payload });
-    expect(no.status()).toBe(401);
+  test("停用的体验场和历史提交接口拒绝写入", async ({ request }) => {
+    for (const endpoint of [
+      "playground/votes", "playground/sample", "playground/arena", "playground/answer",
+      "questions/bulk", "submissions", "admin/submissions/not-exist/verify", "admin/submissions/not-exist/reject",
+    ]) {
+      const response = await request.post(`/api/v1/${endpoint}`, { data: {} });
+      expect([404, 405, 410], endpoint).toContain(response.status());
+    }
+    expect([404, 405, 410]).toContain((await request.delete("/api/v1/submissions/not-exist")).status());
   });
 
   test("匿名访问管理、审核和 MLflow 接口时返回 401", async ({ request }) => {
     for (const path of ["/api/auth/tokens", "/api/auth/mlflow", "/api/v2/submissions", "/api/v1/admin/submissions"]) {
       expect((await request.get(path, { maxRedirects: 0 })).status()).toBe(401);
     }
-    expect((await request.delete("/api/v1/submissions/not-exist")).status()).toBe(401);
   });
 });

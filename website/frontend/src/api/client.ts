@@ -2,7 +2,6 @@
 
 import type {
   Changelog,
-  Evalsets,
   FaqData,
   Leaderboard,
   Bank,
@@ -42,7 +41,6 @@ async function get<T>(path: string, maxAge = 0): Promise<T> {
 
 export const api = {
   leaderboard: () => get<Leaderboard>("/leaderboard", 5000),
-  evalsets: () => get<Evalsets>("/evalsets", 60_000),
   bank: () => get<Bank>("/playground/bank", 60_000),
   async playgroundOptions(force = false): Promise<PlaygroundOptions> {
     // 服务端已经选定裁判模型并返回已安装的 CLI。

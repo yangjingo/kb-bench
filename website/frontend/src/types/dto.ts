@@ -11,7 +11,6 @@ export interface LeaderboardEntry {
   evalset: string;
   config: string;
   overall: number;
-  retrieval_hit: number;
   by_difficulty: Record<string, number>;
   by_type: Record<string, number>;
   injection_rate: number;
@@ -34,62 +33,6 @@ export interface Leaderboard {
   source: string;
   planned_roster: { note: string; entries: RosterEntry[] };
   entries: LeaderboardEntry[];
-}
-
-export interface SubDomain {
-  name: string;
-  cn: string;
-  count: number;
-}
-
-export interface Difficulty {
-  level: string;
-  name: string;
-  def: string;
-  count: number;
-}
-
-export interface QuestionType {
-  code: string;
-  name: string;
-  count: number;
-  level: string;
-  desc: string;
-}
-
-export interface SchemaField {
-  field: string;
-  desc: string;
-}
-
-export interface KnowledgeDomain {
-  id: string;
-  name: string;
-  status: string;
-  version: string;
-  questions: number;
-  atoms: number;
-  sha256: string;
-  note: string;
-}
-
-export interface ExampleItem {
-  id: string;
-  level: string;
-  type: string;
-  domain: string;
-  q: string;
-  a: string;
-  evidence: string;
-}
-
-export interface Evalsets {
-  knowledge_domains: KnowledgeDomain[];
-  sub_domains: SubDomain[];
-  difficulty: Difficulty[];
-  types: QuestionType[];
-  schema_fields: SchemaField[];
-  examples: ExampleItem[];
 }
 
 export interface BankItem {
