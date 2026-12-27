@@ -6,6 +6,7 @@ import json
 import os
 
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 
 from src.kb_core.bundle import task_prompt
 from src.kb_core.identity import digest
@@ -186,6 +187,11 @@ def deliver_feedback(data):
         if prior.name != key or metadata.get("submission_id") != data["submission_id"]:
             continue
         previous = int(metadata.get("review_revision", 0))
+        if data["decision"] == "cleanup":
+            # A late approval must never retract a replacement, even on the same Trace.
+            if previous == revision and metadata.get("assessment_set_id") == data["assessment_set_id"]:
+                mlflow.delete_assessment(trace_id, prior.assessment_id)
+            continue
         if previous < revision:
             mlflow.delete_assessment(trace_id, prior.assessment_id)
         elif previous == revision:
@@ -208,6 +214,16 @@ def _review_matches(submission, payload):
             and submission.reviewed_set_id == payload["assessment_set"])
 
 
+def _queue_cleanup(db, job, trace_id):
+    # A takeover may already have finished this job before the old HTTP request returned.
+    # Deduplicate callbacks for the same attempt, but reconcile each late attempt separately.
+    key = _identifier("cleanup", digest([job.id, job.fence]))
+    db.execute(insert(EvaluationJob).values(
+        id=key, resource_id=job.resource_id, kind="feedback",
+        payload={**job.payload, "decision": "cleanup", "trace_id": trace_id},
+    ).on_conflict_do_nothing(index_elements=["id"]))
+
+
 def export_feedback(session_factory, job, exporter=deliver_feedback):
     with session_factory() as db:
         if not fenced(db, job):
@@ -215,12 +231,16 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
         payload = job.payload
         submission = db.get(EvaluationSubmission, payload["submission"])
         revision = payload["review_revision"]
-        if not _review_matches(submission, payload):
+        current = _review_matches(submission, payload)
+        cleanup = payload["decision"] == "cleanup"
+        if not current and payload["decision"] == "verify" and job.fence > 1:
+            cleanup = True  # A previous attempt may have died after the remote write.
+        if (cleanup and current) or (not cleanup and not current):
             finish(db, job)
             db.commit()
             return
-        ref = db.get(TraceRef, job.resource_id)
-        if not ref.target_trace:
+        trace_id = payload.get("trace_id") or db.get(TraceRef, job.resource_id).target_trace
+        if not trace_id:
             db.commit()
             return
         assessment_set, item = db.execute(
@@ -230,8 +250,8 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
             )
         ).one()
         data = {
-            "trace_id": ref.target_trace, "submission_id": submission.id, "review_revision": revision,
-            "decision": payload["decision"], "assessment_set_id": assessment_set.id,
+            "trace_id": trace_id, "submission_id": payload["submission"], "review_revision": revision,
+            "decision": "cleanup" if cleanup else payload["decision"], "assessment_set_id": assessment_set.id,
             "verifier_digest": assessment_set.verifier_digest,
             "value": {field: item.outcome[field] for field in ("pass", "score", "reason_code")},
         }
@@ -242,11 +262,20 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
     except Exception:
         result = None  # Retry via deliver_feedback's remote review revision lookup.
     else:
-        result = {**payload, "mlflow_assessment_id": target, "export_status": "exported"}
+        result = {**payload, "mlflow_assessment_id": target, "export_status": "reconciled" if cleanup else "exported"}
 
     # A fresh session avoids a stale identity map even with expire_on_commit=False.
     with session_factory() as db:
-        if not fenced(db, job) or not _review_matches(db.get(EvaluationSubmission, payload["submission"]), payload):
+        owned = fenced(db, job)
+        current = _review_matches(db.get(EvaluationSubmission, payload["submission"]), payload)
+        if (cleanup and current) or (not cleanup and not current):
+            if not cleanup and payload["decision"] == "verify":
+                _queue_cleanup(db, job, trace_id)
+            if owned:
+                finish(db, job)
+            db.commit()
+            return
+        if not owned:
             return
         if result is None:
             db.get(EvaluationJob, job.id).payload = {**payload, "export_status": "feedback_failed"}
