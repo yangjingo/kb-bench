@@ -1,6 +1,6 @@
 import type { operations } from "./evaluation.generated";
 
-type Result<K extends keyof operations> = operations[K]["responses"] extends {
+export type Result<K extends keyof operations> = operations[K]["responses"] extends {
   200: { content: { "application/json": infer T } };
 } ? T : never;
 export type EvaluationReport = Result<"evaluation_results">;

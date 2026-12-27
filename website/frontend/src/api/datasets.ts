@@ -1,15 +1,7 @@
-import type { operations } from "./evaluation.generated";
+import type { Result } from "./evaluation";
 
-export type DatasetOverview = operations["get_dataset_overview"]["responses"][200]["content"]["application/json"];
-
-export interface DatasetVersionSummary {
-  dataset_id: string;
-  status: "draft" | "frozen" | "retired";
-  visibility: "public" | "hidden";
-  task_count: number;
-  attribution?: DatasetOverview["dataset"]["attribution"];
-  submission_kind?: "artifact";
-}
+export type DatasetOverview = Result<"get_dataset_overview">;
+export type DatasetVersionSummary = Result<"list_datasets">["items"][number];
 
 async function get<T>(path: string): Promise<T> {
   const response = await fetch(`/api/v2/datasets${path}`, { credentials: "omit" });
@@ -21,7 +13,7 @@ export async function getDatasetCatalog() {
   const datasets: DatasetVersionSummary[] = [];
   let cursor = "";
   do {
-    const { items, next_cursor } = await get<{ items: DatasetVersionSummary[]; next_cursor: string | null }>(
+    const { items, next_cursor } = await get<Result<"list_datasets">>(
       `?status=frozen&limit=100&cursor=${encodeURIComponent(cursor)}`,
     );
     datasets.push(...items.filter((item) => item.visibility === "public"));
