@@ -881,6 +881,45 @@ export interface components {
              */
             visibility: "public" | "hidden";
         };
+        /** DatasetListItem */
+        DatasetListItem: {
+            attribution?: components["schemas"]["DatasetAttribution"];
+            /** Builtin */
+            builtin?: boolean;
+            /** Dataset Digest */
+            dataset_digest?: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** File Sha256 */
+            file_sha256?: string;
+            /** Knowledge Snapshot */
+            knowledge_snapshot?: string;
+            /** Profiles */
+            profiles: components["schemas"]["DatasetProfile"][];
+            /** Scoring Rules Digest */
+            scoring_rules_digest?: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "frozen" | "retired";
+            /**
+             * Submission Kind
+             * @constant
+             */
+            submission_kind?: "artifact";
+            /** Task Count */
+            task_count?: number;
+            /** Track */
+            track: string;
+            /** Version */
+            version: string;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "public" | "hidden";
+        };
         /** DatasetOverview */
         DatasetOverview: {
             dataset: components["schemas"]["OverviewDataset"];
@@ -888,6 +927,20 @@ export interface components {
             distribution: components["schemas"]["OverviewCount"][];
             /** Examples */
             examples: components["schemas"]["OverviewExample"][];
+        };
+        /** DatasetPage */
+        DatasetPage: {
+            /** Items */
+            items: components["schemas"]["DatasetListItem"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** DatasetProfile */
+        DatasetProfile: {
+            /** Modes */
+            modes: "external"[];
+            /** Profile */
+            profile: string;
         };
         /** EvaluationCoverage */
         EvaluationCoverage: {
@@ -1195,6 +1248,13 @@ export interface components {
             /** Verifier Version */
             verifier_version: string;
         };
+        /** ReviewPage */
+        ReviewPage: {
+            /** Items */
+            items: components["schemas"]["ReviewSubmission"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
         /** ReviewRequest */
         ReviewRequest: {
             /** Assessment Set Id */
@@ -1205,6 +1265,78 @@ export interface components {
             reason: string;
             /** Review Revision */
             review_revision: number;
+        };
+        /** ReviewSubmission */
+        ReviewSubmission: {
+            /** Artifact Available */
+            artifact_available: boolean;
+            /** Assessment Set Id */
+            assessment_set_id: string | null;
+            /** Dataset */
+            dataset: string;
+            /** Evaluation Id */
+            evaluation_id: string | null;
+            /** Harness */
+            harness: string;
+            /** Judge Error */
+            judge_error?: string;
+            /** Model */
+            model: string;
+            /** Plan Id */
+            plan_id: string;
+            /** Repeat Index */
+            repeat_index?: number;
+            /** Review Revision */
+            review_revision: number;
+            /**
+             * Review Status
+             * @enum {string}
+             */
+            review_status: "pending" | "verified" | "rejected";
+            /** Reviewed Set Id */
+            reviewed_set_id: string | null;
+            /** Score Source */
+            score_source: string;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Submission Id */
+            submission_id: string;
+            /**
+             * Submission Kind
+             * @enum {string}
+             */
+            submission_kind: "answer" | "artifact";
+            summary: components["schemas"]["ReviewSummary"] | null;
+            /** Task Id */
+            task_id?: string;
+            /** Verifier Version */
+            verifier_version: string | null;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "public" | "hidden";
+        };
+        /** ReviewSummary */
+        ReviewSummary: {
+            citation?: components["schemas"]["EvidenceMetric"] | null;
+            /** Complete */
+            complete: boolean;
+            coverage?: components["schemas"]["EvaluationCoverage"] | null;
+            /** Overall */
+            overall: number;
+            /** Passed */
+            passed: number;
+            /** @deprecated */
+            retrieval?: components["schemas"]["EvidenceMetric"] | null;
+            /** Total */
+            total: number;
+            /** Total Duration Ms */
+            total_duration_ms?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** RunRequest */
         RunRequest: {
@@ -1424,7 +1556,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DatasetPage"];
                 };
             };
             /** @description Validation Error */
@@ -2232,7 +2364,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReviewPage"];
                 };
             };
             /** @description Validation Error */

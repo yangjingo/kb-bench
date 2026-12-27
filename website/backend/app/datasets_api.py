@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from typing_extensions import NotRequired, TypedDict
 
 from . import dataset_service as datasets
 from .db import get_db
@@ -102,7 +103,35 @@ class DatasetOverview(BaseModel):
     examples: list[OverviewExample]
 
 
-@router.get("/datasets")
+class DatasetProfile(TypedDict):
+    profile: str
+    modes: list[Literal["external"]]
+
+
+class DatasetListItem(TypedDict):
+    dataset_id: str
+    track: str
+    version: str
+    status: Literal["draft", "frozen", "retired"]
+    visibility: Literal["public", "hidden"]
+    profiles: list[DatasetProfile]
+    task_count: NotRequired[int]
+    dataset_digest: NotRequired[str]
+    builtin: NotRequired[bool]
+    file_sha256: NotRequired[str]
+    scoring_rules_digest: NotRequired[str]
+    knowledge_snapshot: NotRequired[str]
+    attribution: NotRequired[DatasetAttribution]
+    submission_kind: NotRequired[Literal["artifact"]]
+
+
+class DatasetPage(TypedDict):
+    items: list[DatasetListItem]
+    next_cursor: str | None
+
+
+# Document the existing projection without injecting defaults into partial records.
+@router.get("/datasets", responses={200: {"model": DatasetPage}})
 def list_datasets(response: Response, track: str = "", status: str = "", cursor: str = "",
                   limit: int = Query(50, ge=1, le=200), owned: bool = False,
                   db=Depends(get_db), principal=Depends(authenticate)):
