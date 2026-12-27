@@ -41,7 +41,8 @@ def _token_usage(metrics):
     return None
 
 
-def _write_trace(client, run, submission_id, artifact_digest, trial, row, window, usage, steps, task_input):
+def _write_trace(client, run, submission_id, artifact_digest, trial, row, window, usage, steps, task_input,
+                 *, lease_guard=None):
     from mlflow import flush_trace_async_logging
     from mlflow.tracing.constant import SpanAttributeKey
 
@@ -63,6 +64,9 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
     else:  # Preserve historical, observation-only exports.
         question = steps[0]["inputs"] if steps else None
         answer = steps[-1]["outputs"] if steps else None
+    # 查重可能跨过租期。接管者已发布时，旧消费者不能再使用先前的空结果。
+    if lease_guard is not None:
+        lease_guard()
     root = client.start_trace("KB-Bench client trial", span_type="CHAIN", attributes=attributes,
                               inputs=question,
                               start_time_ns=window[0] if window else None, experiment_id=run.experiment_id, run_id=run.run_id,
@@ -146,7 +150,7 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
                 observed += 1
             if window or tasks:
                 exported += _write_trace(client, run, submission_id, artifact.sha256, trial, row, window, usage,
-                                         steps, tasks.get(trial[0]))
+                                         steps, tasks.get(trial[0]), lease_guard=lease_guard)
         if tasks:
             if lease_guard is not None:
                 lease_guard()

@@ -589,3 +589,47 @@ def test_partial_trace_export_retry_only_sends_missing_trace(evaluation_store, t
     traces = tracking.search_traces(locations=experiments)
     assert len(traces) == 2
     assert len({trace.info.trace_id for trace in traces}) == 2
+
+
+def test_takeover_during_trace_lookup_cannot_publish_stale_result(evaluation_store, tmp_path, monkeypatch):
+    """A 查重返回前失租，B 接管并发布，A 不得用过期的空结果再次写入。"""
+    from mlflow import MlflowClient
+
+    from app import mlflow_score_runs as publications
+
+    client, auth, sessions = evaluation_store
+    _, _, submission_id, _ = _approved_submission(client, auth, sessions, tasks=(0,))
+    tracking = MlflowClient(tracking_uri=f"sqlite:///{(tmp_path / 'takeover.db').as_posix()}")
+    with sessions.begin() as db:
+        job = db.query(EvaluationJob).filter_by(resource_id=submission_id, kind="client_trace").one()
+        job_id = job.id
+        job.lease_until = datetime.now(timezone.utc) + timedelta(hours=1)
+    publications.drain_publication_queue(tracking, session_factory=sessions)
+    with sessions.begin() as db:
+        db.get(EvaluationJob, job_id).lease_until = None
+
+    lookup = publications.existing_trace
+    takeover = {}
+
+    def delayed_lookup(client, run, export_id):
+        result = lookup(client, run, export_id)
+        if not takeover:
+            assert result is None
+            takeover["export_id"] = export_id
+            with sessions.begin() as db:
+                db.get(EvaluationJob, job_id).lease_until = datetime.now(timezone.utc) - timedelta(seconds=1)
+            assert publications.run_publication_once(tracking, session_factory=sessions)
+            takeover["state"] = _job_state(sessions, job_id)
+            takeover["trace_id"] = lookup(client, run, export_id)
+        return result
+
+    monkeypatch.setattr(publications, "existing_trace", delayed_lookup)
+    assert publications.run_publication_once(tracking, session_factory=sessions)
+    final = _job_state(sessions, job_id)
+    assert final == takeover["state"]
+    assert final["status"] == "completed" and final["fence"] == 2
+    locations = [entry.experiment_id for entry in tracking.search_experiments()]
+    traces = tracking.search_traces(locations=locations)
+    assert len(traces) == 1
+    assert traces[0].info.trace_id == takeover["trace_id"]
+    assert traces[0].info.tags["kb_export_id"] == takeover["export_id"]
