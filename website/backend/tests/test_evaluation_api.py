@@ -1386,6 +1386,60 @@ def test_review_pages_filter_before_limit_and_read_jobs_in_one_query(evaluation_
     assert client.get(f"{endpoint}/3", headers={"Authorization": "Bearer reader-test"}).status_code == 404
 
 
+def test_board_groups_deduplicate_before_decoding_and_keep_hidden_access(evaluation_store, monkeypatch):
+    from app.evaluation_auth import ANONYMOUS, authenticate
+    from app.submissions_api import _board_groups
+
+    client, _, sessions = evaluation_store
+    with sessions.begin() as db:
+        for i in range(1000):
+            key = str(i)
+            snapshot = {"dataset": "fixture", "visibility": "public", "profile": "full", "repeat_count": 1,
+                        "dataset_digest": "d", "task_list_digest": "t", "profile_version": "v",
+                        "agent_config_id": key, "agent_config": {"model": {"name": key}, "harness": {"name": "h"}},
+                        "pricing": {"version": key}}
+            db.add(EvaluationPlan(id=key, snapshot=snapshot, request_digest="d" * 64))
+            db.add(EvaluationSubmission(id=key, plan_id=key, tenant="a", actor="u", source="external",
+                                        trust_level="server_verified", scoring_status="scored",
+                                        review_status="verified", reviewed_set_id=key))
+            db.add(AssessmentSet(id=key, submission_id=key, rules_digest="r", verifier_digest="v",
+                                 summary={"total": 1, "passed": 1, "complete": True, "overall": 100}))
+
+    with sessions() as db:
+        def count_candidates(statement):
+            rows = execute(statement).all()
+            assert len(rows) == 1
+            return rows
+
+        execute = db.execute
+        db.execute = count_candidates
+        group, = _board_groups(db, "fixture", "full", ANONYMOUS)
+    entries = client.get(f"/api/v2/leaderboards/{group['board_id']}/entries?limit=2").json()
+    assert [row["model"] for row in entries["items"]] == ["0", "1"]
+    assert entries["next_cursor"]
+
+    # The two rows share a board projection. Only one tenant owns each hidden result.
+    with sessions.begin() as db:
+        for i, tenant in (("0", "a"), ("1", "b")):
+            plan = db.get(EvaluationPlan, i)
+            plan.snapshot = {**plan.snapshot, "visibility": "hidden", "profile": "certified",
+                             "scoring_rules_digest": "r", "verifier_digest": "v", "repeat_seeds": [13]}
+            row = db.get(EvaluationSubmission, i)
+            row.trust_level, row.tenant = "certified", tenant
+    groups = "/api/v2/leaderboards?profile=certified"
+    assert not client.get(groups).json()["items"]
+    monkeypatch.setitem(app.dependency_overrides, authenticate, lambda: Principal("a", "admin", frozenset({"*"}), "session"))
+    hidden, = client.get(groups).json()["items"]
+    assert hidden["repeat_seeds"] == [13]
+    visible = client.get(f"/api/v2/leaderboards/{hidden['board_id']}/entries").json()["items"]
+    assert [row["submission_id"] for row in visible] == ["0"]
+    with sessions.begin() as db:
+        plan = db.get(EvaluationPlan, "0")
+        plan.snapshot = {k: v for k, v in plan.snapshot.items() if k != "repeat_seeds"}
+    legacy, = client.get(groups).json()["items"]
+    assert legacy["repeat_seeds"] == [] and legacy["board_id"] != hidden["board_id"]
+
+
 def test_board_pinned_and_legacy_scores_are_not_interchangeable(evaluation_store, monkeypatch):
     from app.evaluation_auth import authenticate
 

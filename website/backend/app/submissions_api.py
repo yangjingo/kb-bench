@@ -18,7 +18,7 @@ from .dataset_service import audit, dataset_record, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (
-    MAX_MANAGED_BUNDLE, BundleReference, verify_bundle, _frozen_bank, _identifier, comparison_conditions,
+    COMPARABLE, MAX_MANAGED_BUNDLE, BundleReference, verify_bundle, _frozen_bank, _identifier, comparison_conditions,
     attempt_observations, latest_assessment_id, load_artifact, require_active_plan, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, require
@@ -114,17 +114,9 @@ class BoardEntries(BaseModel):
 
 # Avoid decoding the entire question bank for every list row. Scoring still loads the full plan.
 PLAN_METADATA = func.json_remove(EvaluationPlan.snapshot, "$.tasks", "$.task_coverage", type_=JSON)
-# 榜单只需要下列身份字段；一次性取出数组，避免为每个候选加载整份计划（含 agent_config 之外的字段）。
-PLAN_FIELDS = (
-    "dataset", "dataset_digest", "task_list_digest", "profile", "profile_version", "repeat_count",
-    "repeat_seeds", "budget", "environment_protocol", "verifier_digest", "visibility",
-    "scoring_rules_digest", "agent_config_id", "agent_config", "pricing",
-)
-PLAN_PATHS = tuple("$." + name for name in PLAN_FIELDS)
-
-
-def _plan_view(value):
-    return dict(zip(PLAN_FIELDS, json.loads(value)))
+# Only comparison and permission fields belong in the group projection.
+BOARD_FIELDS = ("dataset", *COMPARABLE, "repeat_seeds", "visibility", "scoring_rules_digest")
+BOARD_PLAN = func.json_extract(EvaluationPlan.snapshot, *("$." + field for field in BOARD_FIELDS))
 
 
 def _board_visible(principal):
@@ -156,7 +148,7 @@ def _board_conditions(snapshot, trust_level, rules_digest):
     conditions = {"dataset": snapshot["dataset"], **comparison_conditions(snapshot),
                   "partition": trust_level, "rules_digest": rules_digest}
     if snapshot.get("visibility", "public") == "hidden" or snapshot.get("repeat_seeds"):
-        conditions["repeat_seeds"] = snapshot.get("repeat_seeds", [])
+        conditions["repeat_seeds"] = snapshot.get("repeat_seeds") or []
     return conditions
 
 
@@ -399,29 +391,45 @@ def rescore(submission_id: str, body: RescoreRequest, db=Depends(get_db),
     return {"submission_id": row.id, "job_id": job.id, "status": job.status}
 
 
-def _board_groups(db, dataset, profile, principal):
-    """榜单分组只做 SQL DISTINCT，不把每个候选的完整计划加载到内存。"""
+def _board_candidates(db, principal, *, dataset="", profile="", entries=False):
+    # The pinned ID selects the assessment, but only its presence matters for visibility.
+    sub = EvaluationSubmission
+    extra = (
+        sub.id, sub.evaluation_id, sub.created_at, AssessmentSet.id.label("assessment_id"),
+        AssessmentSet.summary, func.json_extract(EvaluationPlan.snapshot, "$.agent_config_id").label("config_id"),
+        func.json_extract(EvaluationPlan.snapshot, "$.agent_config", "$.pricing").label("settings"),
+    ) if entries else (func.json_extract(AssessmentSet.summary, "$.complete").label("complete"),)
     query = (select(
-        func.json_extract(EvaluationPlan.snapshot, *PLAN_PATHS).label("plan"),
-        EvaluationSubmission.trust_level, EvaluationSubmission.review_status,
-        EvaluationSubmission.reviewed_set_id, EvaluationSubmission.tenant,
-        AssessmentSet.rules_digest, AssessmentSet.verifier_digest,
-        func.json_extract(AssessmentSet.summary, "$.complete").label("complete"),
-    ).join_from(EvaluationSubmission, EvaluationPlan)
+        BOARD_PLAN.label("plan"), sub.trust_level, sub.review_status, sub.tenant,
+        func.nullif(sub.reviewed_set_id, "").is_not(None).label("pinned"),
+        AssessmentSet.rules_digest, AssessmentSet.verifier_digest, *extra,
+    ).join_from(sub, EvaluationPlan)
      .join(AssessmentSet, AssessmentSet.id == _board_selected())
-     .where(EvaluationSubmission.scoring_status == "scored", _board_visible(principal)).distinct())
+     .where(sub.scoring_status == "scored", _board_visible(principal)))
     for key, value in (("dataset", dataset), ("profile", profile)):
         if value:
             query = query.where(EvaluationPlan.snapshot[key].as_string() == value)
-    boards = {}
-    for plan, trust, review, reviewed, tenant, rules, verifier, complete in db.execute(query):
-        snapshot = _plan_view(plan)
-        if not _board_allowed(principal, snapshot, trust, review, reviewed, tenant, rules, verifier, bool(complete)):
+    # Reuse decoded projections within this request only. Authorize every row independently.
+    plans, boards = {}, {}
+    for row in db.execute(query if entries else query.distinct()):
+        if row.plan not in plans:
+            plans[row.plan] = dict(zip(BOARD_FIELDS, json.loads(row.plan)))
+        snapshot = plans[row.plan]
+        complete = row.summary.get("complete") if entries else row.complete
+        if not _board_allowed(principal, snapshot, row.trust_level, row.review_status, row.pinned,
+                              row.tenant, row.rules_digest, row.verifier_digest, bool(complete)):
             continue
-        conditions = _board_conditions(snapshot, trust, rules)
-        board = {"board_id": "board_" + digest(conditions)[:32], **conditions,
-                 "visibility": snapshot["visibility"]}
-        boards[board["board_id"]] = board
+        key = (row.plan, row.trust_level, row.rules_digest)
+        if key not in boards:
+            conditions = _board_conditions(snapshot, row.trust_level, row.rules_digest)
+            boards[key] = {"board_id": "board_" + digest(conditions)[:32], **conditions,
+                           "visibility": snapshot["visibility"]}
+        yield boards[key], row
+
+
+def _board_groups(db, dataset, profile, principal):
+    boards = {board["board_id"]: board for board, _ in _board_candidates(
+        db, principal, dataset=dataset, profile=profile)}
     return [boards[key] for key in sorted(boards)]
 
 
@@ -445,48 +453,20 @@ def board_entries(board_id: str, response: Response, cursor: str = "", limit: in
     response.headers["Cache-Control"] = "private, no-store"
     if max_total_cost is not None and cost_currency is None:
         fail(422, "CURRENCY_REQUIRED", "费用上限需要指定计价币种")
-    latest, priority, board_ids = {}, {}, {}
-    query = (select(
-        func.json_extract(EvaluationPlan.snapshot, *PLAN_PATHS).label("plan"),
-        EvaluationSubmission.id, EvaluationSubmission.evaluation_id, EvaluationSubmission.trust_level,
-        EvaluationSubmission.review_status, EvaluationSubmission.reviewed_set_id, EvaluationSubmission.created_at,
-        EvaluationSubmission.tenant, AssessmentSet.id.label("assessment_id"), AssessmentSet.rules_digest,
-        AssessmentSet.verifier_digest, AssessmentSet.summary,
-    ).join_from(EvaluationSubmission, EvaluationPlan)
-     .join(AssessmentSet, AssessmentSet.id == _board_selected())
-     .where(EvaluationSubmission.scoring_status == "scored", _board_visible(principal)))
-    signature_fields = ("dataset", "dataset_digest", "task_list_digest", "profile", "profile_version",
-                        "repeat_count", "repeat_seeds", "budget", "environment_protocol", "verifier_digest",
-                        "visibility")
-    for row in db.execute(query):
-        snapshot = _plan_view(row.plan)
-        if not _board_allowed(principal, snapshot, row.trust_level, row.review_status, row.reviewed_set_id,
-                              row.tenant, row.rules_digest, row.verifier_digest, bool(row.summary.get("complete"))):
+    latest, priority = {}, {}
+    for board, row in _board_candidates(db, principal, entries=True):
+        if board["board_id"] != board_id:
             continue
-        # 相同榜单条件只计算一次 board_id；1000 个提交通常只对应少量分组。
-        (dataset, dataset_digest, task_list_digest, profile, profile_version, repeat_count, repeat_seeds,
-         budget, environment_protocol, verifier_digest, visibility) = (
-            snapshot.get(field) for field in signature_fields)
-        signature = (dataset, dataset_digest, task_list_digest, profile, profile_version, repeat_count,
-                     tuple(repeat_seeds or ()), json.dumps(budget, sort_keys=True) if budget else None,
-                     environment_protocol, verifier_digest, visibility, row.trust_level, row.rules_digest)
-        matched = board_ids.get(signature)
-        if matched is None:
-            conditions = _board_conditions(snapshot, row.trust_level, row.rules_digest)
-            matched = "board_" + digest(conditions)[:32] == board_id
-            board_ids[signature] = matched
-        if not matched:
-            continue
-        config = snapshot["agent_config_id"]
+        config = row.config_id
         key = (row.review_status == "verified", row.summary["complete"], row.created_at, row.id)
         if config not in latest or key > priority[config]:
-            latest[config] = (row, snapshot)
+            latest[config] = row
             priority[config] = key
     if not latest:
         fail(404, "BOARD_NOT_FOUND", "未找到该榜单组")
-    ranked = sorted(latest.items(), key=lambda item: (-item[1][0].summary["passed"], item[1][0].id))
-    observations = attempt_observations(db, [row.evaluation_id for row, _ in latest.values() if row.evaluation_id])
-    legacy_ids = [row.id for row, _ in latest.values()
+    ranked = sorted(latest.items(), key=lambda item: (-item[1].summary["passed"], item[1].id))
+    observations = attempt_observations(db, [row.evaluation_id for row in latest.values() if row.evaluation_id])
+    legacy_ids = [row.id for row in latest.values()
                   if row.evaluation_id is None and "total_duration_ms" not in row.summary]
     archives = {}
     if legacy_ids:
@@ -497,16 +477,17 @@ def board_entries(board_id: str, response: Response, cursor: str = "", limit: in
         )}
     currencies = set()
     items, last_passed, rank = [], None, 0
-    for index, (config_id, (row, snapshot)) in enumerate(ranked, 1):
+    for index, (config_id, row) in enumerate(ranked, 1):
         if row.summary["passed"] != last_passed:
             rank = index
             last_passed = row.summary["passed"]
+        config, pricing = json.loads(row.settings)
         latency = cost = None
         duration = row.summary.get("total_duration_ms")
         if row.evaluation_id in observations:
             attempts = observations[row.evaluation_id]
             duration = complete_duration_ms((attempt.get("latency_ms") for attempt in attempts), row.summary["total"])
-            resource = summarize_resources(attempts, snapshot, row.summary["passed"])
+            resource = summarize_resources(attempts, {"pricing": pricing}, row.summary["passed"])
             latency = {**resource["latency_ms"], "expected": resource["attempts"]}
             cost = resource["cost"]
             if cost["total_cost"] is not None:
@@ -528,7 +509,6 @@ def board_entries(board_id: str, response: Response, cursor: str = "", limit: in
         if cost_currency is not None and (cost is None or cost["total_cost"] is None or cost["currency"] != cost_currency
                                           or max_total_cost is not None and cost["total_cost"] > max_total_cost):
             continue
-        config = snapshot["agent_config"]
         items.append({
             "rank": rank, "submission_id": row.id, "agent_config_id": config_id, "assessment_set_id": row.assessment_id,
             "evaluation_id": row.evaluation_id, "model": config["model"]["name"], "harness": config["harness"]["name"],
