@@ -555,6 +555,97 @@ test.describe("其它页面交互", () => {
     expect(attempts).toBe(2);
   });
 
+  test("审核冲突后刷新失败须等手动刷新成功，不能用旧版本审核或重评", async ({ page }) => {
+    const item = {
+      submission_id: "sub_review", dataset: "demo950@demo950", model: "待审模型", harness: "Pi",
+      visibility: "public", status: "scored", review_status: "pending", reviewed_set_id: null,
+    };
+    const writes: { assessment_set_id: string; review_revision: number }[] = [];
+    let fail = false;
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: { username: "admin", tenant: "team" } } }));
+    await page.route("**/api/v2/submissions?**", (route) => {
+      if (fail) return route.fulfill({ status: 503 });
+      const version = writes.length;
+      return route.fulfill({ json: { items: [
+        { ...item, review_revision: version, assessment_set_id: `set_${version}` },
+        { ...item, submission_id: "sub_retry", status: "manual_review", assessment_set_id: null },
+      ], next_cursor: null } });
+    });
+    await page.route("**/api/v2/submissions/*/*", (route) => {
+      writes.push(route.request().postDataJSON());
+      fail = writes.length === 1;
+      return route.fulfill(fail ? { status: 409 } : { json: {} });
+    });
+    await page.goto("/admin");
+    await page.getByText("填写审核结论").click();
+    await page.getByLabel("审核理由").fill("复核评分");
+    const verify = page.getByRole("button", { name: "通过审核" });
+    await verify.click();
+    await expect(page.getByText("提交加载失败", { exact: false })).toBeVisible();
+    for (const name of ["通过审核", "驳回", "整份重新评分"]) {
+      const action = page.getByRole("button", { name });
+      await expect(action).toBeDisabled();
+      await action.click({ force: true });
+    }
+    await page.getByLabel("审核理由").press("Control+Enter");
+    await page.locator(".admin-review form").evaluate((form: HTMLFormElement) => form.requestSubmit());
+    fail = false;
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(verify).toBeEnabled();
+    await expect(page.getByLabel("审核理由")).toHaveValue("复核评分");
+    expect(writes).toHaveLength(1);
+    await verify.click();
+    await expect(page.getByText("已通过审核", { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({ assessment_set_id: "set_1", review_revision: 1 });
+  });
+
+  test("待审搜索清除后忽略迟到结果，换账号和 401 都会清除旧行", async ({ page }) => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    await page.clock.install();
+    let username = "current";
+    let expired = false;
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: { username, tenant: "team" } } }));
+    await page.route("**/api/v2/submissions?**", async (route) => {
+      if (expired) return route.fulfill({ status: 401 });
+      const id = new URL(route.request().url()).searchParams.get("submission_id");
+      if (id) await blocked;
+      return route.fulfill({ json: { items: [{
+        submission_id: id || `sub_${username}`, dataset: "demo950@demo950", model: "审核模型", harness: "Pi",
+        review_status: "pending", review_revision: 1, assessment_set_id: "set_1",
+      }], next_cursor: null } });
+    });
+    await page.goto("/admin");
+    const row = page.getByText("sub_current", { exact: true });
+    await expect(row).toBeVisible();
+    const search = page.getByRole("searchbox", { name: "Submission ID" });
+    const slow = page.waitForRequest(/submission_id=sub_slow/);
+    await search.fill("sub_slow");
+    await search.press("Enter");
+    await slow;
+    await expect(row).toHaveCount(0);
+    await page.getByRole("button", { name: "清除搜索" }).click();
+    await expect(row).toBeVisible();
+    const late = page.waitForResponse(/submission_id=sub_slow/);
+    release();
+    await (await late).finished();
+    await expect(row).toBeVisible();
+    await expect(page.getByText("sub_slow", { exact: true })).toHaveCount(0);
+    username = "other";
+    await page.clock.fastForward(2000);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const other = page.getByText("sub_other", { exact: true });
+    await expect(other).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expired = true;
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "管理员登录" })).toBeVisible();
+    await expect(other).toHaveCount(0);
+  });
+
   test("在线判分失败时提示错误并提供原始资产包", async ({ page }) => {
     const submission = {
       submission_id: "sub_judge_failed", dataset: "demo950@demo950", model: "待人工核对",
