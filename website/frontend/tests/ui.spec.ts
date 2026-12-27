@@ -164,6 +164,106 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
       .toHaveAttribute("href", "/evalsets?dataset=terminal-v2%40pilot-1");
   });
 
+  test("报告随租户和登出失效，同身份聚焦保留当前会话报告", async ({ page }) => {
+    await page.clock.install();
+    let tenant = "team-a";
+    await page.route("**/api/auth/session", (route) =>
+      route.fulfill({ json: { user: tenant ? { username: "reviewer", tenant } : null } }));
+    await page.route("**/api/v2/evaluations/*/results?**", (route) => {
+      expect(route.request().headers().authorization).toBeUndefined();
+      return route.fulfill({ json: {
+        status: "completed", scoring_status: "scored", visibility: "public", expected_trials: 2,
+        failed_trials: [{ task_id: tenant, repeat_index: 1, reason_code: "WRONG_ANSWER" }],
+      } });
+    });
+    await page.goto("/leaderboard?evaluation=eval-session#evaluation-report");
+    const report = page.getByRole("region", { name: "受控评测报告" });
+    const submit = report.getByRole("button", { name: "查看报告" });
+    await expect(report.getByLabel("报告令牌（可选）")).toBeVisible();
+    await expect(report).toBeFocused();
+    await submit.click();
+    await expect(report.getByText("team-a")).toBeVisible();
+    async function focusAs(next: string) {
+      tenant = next;
+      await page.clock.fastForward(2000);
+      const session = page.waitForResponse("**/api/auth/session");
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await (await session).finished();
+    }
+    await focusAs("team-a");
+    await expect(report.getByText("team-a")).toBeVisible();
+    await focusAs("team-b");
+    await expect(report.getByText("team-a")).toHaveCount(0);
+    await submit.click();
+    await expect(report.getByText("team-b")).toBeVisible();
+    await focusAs("");
+    await expect(report.getByLabel("报告令牌")).toHaveAttribute("required", "");
+    await expect(report.getByText("team-b")).toHaveCount(0);
+    await expect(report.getByLabel("Evaluation ID")).toHaveValue("eval-session");
+  });
+
+  test("同一评测换令牌会丢弃迟到追踪，轮询遇到 401 清空报告并允许重试", async ({ page, context }) => {
+    await page.clock.install();
+    const calls: string[] = [];
+    let release!: () => void;
+    const late = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user: null } }));
+    await page.route("**/api/v2/evaluations/*/results?**", async (route) => {
+      const headers = await route.request().allHeaders();
+      expect(headers.cookie).toBeUndefined();
+      const auth = headers.authorization;
+      if (auth === "Bearer fixture-expiring" && calls.includes(auth)) {
+        calls.push(auth);
+        return route.fulfill({ status: 401, json: { error: { message: "授权已失效" } } });
+      }
+      calls.push(auth);
+      const hidden = auth === "Bearer fixture-hidden";
+      const running = auth === "Bearer fixture-expiring" || auth === "Bearer fixture-running";
+      return route.fulfill({ json: {
+        status: running ? "running" : "completed", scoring_status: running ? "pending" : "scored",
+        visibility: hidden ? "hidden" : "public", expected_trials: 1,
+        failed_trials: [{ task_id: "t-first", repeat_index: 1, reason_code: "WRONG_ANSWER" }],
+      } });
+    });
+    await page.route("**/api/v2/evaluations/*/trials?**", (route) =>
+      route.fulfill({ json: { items: [{ trial_id: "trial-slow" }] } }));
+    await page.route("**/api/v2/trials/trial-slow/trace", async (route) => {
+      expect(route.request().headers().authorization).toBe("Bearer fixture-first");
+      await late;
+      await route.fulfill({ json: { task_id: "old-trace", repeat_index: 1, attempts: [] } });
+    });
+    await page.goto("/leaderboard?evaluation=eval-same#evaluation-report");
+    await context.addCookies([{ name: "session-marker", value: "fixture", url: page.url() }]);
+    const report = page.getByRole("region", { name: "受控评测报告" });
+    async function submit(token: string) {
+      await report.getByLabel("报告令牌").fill(token);
+      await report.getByRole("button", { name: "查看报告" }).click();
+    }
+    await submit("fixture-first");
+    const trace = page.waitForRequest("**/api/v2/trials/trial-slow/trace");
+    await report.getByRole("button", { name: /查看追踪/ }).click();
+    await trace;
+    await submit("fixture-expiring");
+    await expect(report.getByText("评测 执行中")).toBeVisible();
+    release();
+    await page.clock.fastForward(2100);
+    await expect(report.getByRole("alert")).toHaveText("授权已失效");
+    await expect(report.getByText("t-first")).toHaveCount(0);
+    await submit("fixture-hidden");
+    await expect(report.getByText("已评分", { exact: true })).toBeVisible();
+    await page.clock.fastForward(5000);
+    await expect(report.getByText(/old-trace|t-first/)).toHaveCount(0);
+    await expect(report.getByRole("button", { name: /查看追踪/ })).toHaveCount(0);
+    await submit("fixture-running");
+    await expect(report.getByText("评测 执行中")).toBeVisible();
+    await page.getByRole("navigation", { name: "主导航" }).getByText("常见问题").click();
+    await expect(report).toHaveCount(0);
+    await page.clock.fastForward(5000);
+    expect(calls).toEqual(["Bearer fixture-first", "Bearer fixture-expiring", "Bearer fixture-expiring",
+      "Bearer fixture-hidden", "Bearer fixture-running"]);
+    expect(await page.evaluate(() => JSON.stringify([location.href, localStorage, sessionStorage]))).not.toContain("fixture-");
+  });
+
   test("报告链接直接打开受控评测报告并授权读取失败 Trial 追踪", async ({ page }) => {
     let reportRequests = 0;
     await page.route("**/api/v2/evaluations/**", async (route) => {
