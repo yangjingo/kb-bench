@@ -5,6 +5,9 @@ import { adminApi, type DatasetSyncItem, type ManagedDataset } from "../api/auth
 import CursorPager, { usePages } from "./CursorPager";
 import { formAction, useAction } from "../hooks/use-action";
 
+type Editor = { mode: "create"; track: string; visibility: ManagedDataset["visibility"] }
+  | { mode: "edit"; draft: ManagedDataset };
+
 const statuses = {
   draft: { label: "草稿", tone: "pending" },
   frozen: { label: "已冻结", tone: "ok" },
@@ -47,9 +50,13 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
   const { data, failed, loading, refresh } = pages;
   const catalog = failed ? undefined : data;
   const [syncIssues, setSyncIssues] = useState<DatasetSyncItem[]>([]);
-  const [creating, setCreating] = useState<{ track: string; visibility: ManagedDataset["visibility"] }>();
-  const [draft, setDraft] = useState<ManagedDataset>();
+  const panel = useRef<HTMLElement>(null);
+  const [selection, setSelection] = useState<Editor>();
+  const creating = selection?.mode === "create" ? selection : undefined;
+  const draft = selection?.mode === "edit" ? selection.draft : undefined;
   const { busy, act, notice, setNotice } = useAction((error) => {
+    // Admin remounts this panel for each account. An old 401 cannot invalidate the new session.
+    if (!panel.current) return;
     if (error === null) setSyncIssues([]);
     onError(error);
   }, refresh);
@@ -59,6 +66,16 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
   useEffect(() => {
     if (editorId) editor.current?.focus();
   }, [editorId]);
+
+  function selectEditor(next?: Editor) {
+    setSelection(next);
+    setNotice("");
+    onError(null);
+  }
+
+  function finishEdit(item?: ManagedDataset) {
+    setSelection((current) => current !== selection ? current : item && { mode: "edit", draft: item });
+  }
 
   function syncDirectory() {
     void act(async () => {
@@ -80,8 +97,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
       source_revision: String(values.get("source")).trim(),
       visibility: values.get("visibility") === "public" ? "public" : "hidden",
     });
-    setCreating(undefined);
-    setDraft({ ...item, task_count: 0 });
+    finishEdit({ ...item, task_count: 0 });
     return `已创建草稿 ${item.dataset_id}，可以导入题目。`;
   }));
 
@@ -89,8 +105,10 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
     const file = values.get("tasks");
     if (!draft || !(file instanceof File) || !file.size) return onError(new Error("请选择要导入的 JSONL 文件。"));
     void act(async () => {
-      const result = await adminApi.importDataset(draft.dataset_id, await readTasks(file));
-      setDraft({ ...draft, task_count: result.task_count });
+      const tasks = await readTasks(file);
+      if (!panel.current) return;
+      const result = await adminApi.importDataset(draft.dataset_id, tasks);
+      finishEdit({ ...draft, task_count: result.task_count });
       form.reset();
       return `已导入 ${result.imported} 道题。草稿当前有 ${result.task_count} 道题。`;
     });
@@ -103,21 +121,20 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
     if (!window.confirm(`${publish ? "冻结并发布" : "退役"}「${item.dataset_id}」？${consequence}`)) return;
     void act(async () => {
       await (publish ? adminApi.publishDataset : adminApi.retireDataset)(item.dataset_id);
-      if (publish) setDraft(undefined);
+      if (publish) finishEdit();
       return `已${publish ? "发布" : "退役"} ${item.dataset_id}。`;
     });
   }
 
   return (
-    <section className="admin-panel" aria-labelledby="admin-datasets-title">
+    <section className="admin-panel" aria-labelledby="admin-datasets-title" ref={panel}>
       <div className="admin-panel-head">
         <div>
           <h2 id="admin-datasets-title">评测集</h2>
           <p>在草稿中导入或修订题目。更新已冻结的数据集时，使用同一标识发布新版本。</p>
         </div>
-        <button className="btn btn-primary" type="button" disabled={busy} onClick={() => {
-          setDraft(undefined); setCreating({ track: "", visibility: "hidden" }); setNotice(""); onError(null);
-        }}><Plus size={16} aria-hidden="true" />新建评测集</button>
+        <button className="btn btn-primary" type="button" disabled={busy}
+          onClick={() => selectEditor({ mode: "create", track: "", visibility: "hidden" })}><Plus size={16} aria-hidden="true" />新建评测集</button>
       </div>
       {notice && <p className="admin-notice" role="status">{notice}</p>}
       {syncIssues.length > 0 && (
@@ -144,7 +161,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
             </div>
             <div className="admin-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "正在创建" : "创建草稿"}</button>
-              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setCreating(undefined)}>取消</button>
+              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => selectEditor()}>取消</button>
             </div>
           </form>
         </section>
@@ -168,7 +185,7 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
           <div className="admin-dataset-footer">
             <span className="admin-muted">已导入 {draft.task_count ?? 0} 道题</span>
             <div className="admin-actions">
-              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => setDraft(undefined)}>关闭草稿</button>
+              <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => selectEditor()}>关闭草稿</button>
               <button className="btn btn-primary" type="button" disabled={busy || !draft.task_count}
                 onClick={() => changeStatus(draft, true)}>冻结并发布</button>
             </div>
@@ -206,9 +223,8 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
               </div>
               <div className="admin-actions">
                 {item.status === "draft" ? (
-                  <button className="btn btn-ghost" type="button" disabled={busy || loading} onClick={() => {
-                    setCreating(undefined); setDraft(item); setNotice(""); onError(null);
-                  }}>编辑草稿</button>
+                  <button className="btn btn-ghost" type="button" disabled={busy || loading}
+                    onClick={() => selectEditor({ mode: "edit", draft: item })}>编辑草稿</button>
                 ) : (
                   <>
                     {item.visibility === "public" && (
@@ -224,9 +240,8 @@ export default function AdminDatasets({ canSync, onError }: { canSync: boolean; 
                         </a>
                       </>
                     )}
-                    <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => {
-                      setDraft(undefined); setCreating({ track: item.track, visibility: item.visibility }); setNotice(""); onError(null);
-                    }}>新建版本</button>
+                    <button className="btn btn-ghost" type="button" disabled={busy}
+                      onClick={() => selectEditor({ mode: "create", track: item.track, visibility: item.visibility })}>新建版本</button>
                     {item.status === "frozen" && <button className="btn btn-ghost" type="button" disabled={busy || loading}
                       onClick={() => changeStatus(item, false)}>退役</button>}
                   </>
