@@ -22,7 +22,7 @@ from src.kb_core.identity import canonical_json, digest
 from src.kb_core.verifier import RULE_NAMES, validate_reference
 
 from .evaluation_auth import ANONYMOUS, fail, require
-from .models import DatasetTask, DatasetVersion, EvaluationAuditEvent
+from .models import PUBLIC_TASK_ID, PUBLIC_TASK_STATUS, DatasetTask, DatasetVersion, EvaluationAuditEvent
 
 
 DEMO = "demo950@demo950"
@@ -178,7 +178,7 @@ def public_tasks(db, dataset_id):
 
 
 def _accepted_tasks(dataset_id):
-    return (DatasetTask.dataset_id == dataset_id, DatasetTask.public["status"].as_string() == "ACCEPTED")
+    return (DatasetTask.dataset_id == dataset_id, PUBLIC_TASK_STATUS == "ACCEPTED")
 
 
 def accepted_task(db, dataset_id, task_id):
@@ -267,12 +267,8 @@ def dataset_tasks(db, principal, dataset_id, *, cursor, limit):
     if row is None or info.get("task_count", 0) <= SMALL_BANK:
         tasks = sorted(public_tasks(db, dataset_id), key=lambda task: task["id"])
     else:
-        # Use the composite key unless a legacy import has different public ids.
-        key, public_id = DatasetTask.task_id, DatasetTask.public["id"].as_string()
-        mismatch = select(key).where(DatasetTask.dataset_id == dataset_id, key != public_id).limit(1)
-        if db.scalar(mismatch) is not None:
-            key = public_id
-        query = select(DatasetTask.public).where(*_accepted_tasks(dataset_id), key > cursor).order_by(key)
+        query = (select(DatasetTask.public).where(*_accepted_tasks(dataset_id), PUBLIC_TASK_ID > cursor)
+                 .order_by(PUBLIC_TASK_ID))
         tasks = [public_demo_task(t) if dataset_id == DEMO else t for t in db.scalars(query.limit(limit + 1))]
     return page(tasks, cursor, limit, lambda task: task["id"])
 
