@@ -467,7 +467,7 @@ def test_lost_publication_lease_stops_stale_trace_consumer_after_takeover(
         evaluation_store, tmp_path, monkeypatch):
     from mlflow import MlflowClient
 
-    from app import mlflow_score_runs, submission_tracing
+    from app import submission_tracing
     from app.mlflow_score_runs import drain_publication_queue, run_publication_once
 
     client, auth, sessions = evaluation_store
@@ -478,8 +478,6 @@ def test_lost_publication_lease_stops_stale_trace_consumer_after_takeover(
             EvaluationJob.resource_id == submission_id, EvaluationJob.kind == "client_trace").all()
         job_id = job.id
 
-    lease_seconds = 0.5
-    monkeypatch.setattr(mlflow_score_runs, "PUBLICATION_LEASE_S", lease_seconds)
     entered, release = threading.Event(), threading.Event()
     original = submission_tracing._write_trace
     calls = []
@@ -511,10 +509,9 @@ def test_lost_publication_lease_stops_stale_trace_consumer_after_takeover(
         experiments = [entry.experiment_id for entry in tracking.search_experiments()]
         assert len(tracking.search_traces(locations=experiments)) == 1
 
-        # 模拟消费者停滞后租期已过：心跳在下一个 tick 发现 UPDATE 落空。
+        # 仅让被阻塞的 A 过期。B 使用正常租期，避免慢机器上意外发生第三次接管。
         with sessions.begin() as db:
             db.get(EvaluationJob, job_id).lease_until = datetime.now(timezone.utc) - timedelta(seconds=5)
-        time.sleep(lease_seconds * 1.6)
         expired = _job_state(sessions, job_id)
         assert expired["status"] == "running"
         assert _as_utc(expired["lease_until"]) < datetime.now(timezone.utc)
