@@ -242,7 +242,7 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
   function retryJudge(item: ReviewSubmission) {
     if (readOnly) return;
     void act(async () => {
-      await adminApi.retryJudge(item.submission_id, item.verifier_version);
+      await adminApi.retryJudge(item.submission_id, item.verifier_version ?? undefined);
       return "已提交重新评分";
     });
   }
@@ -286,7 +286,7 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
           const verified = item.review_status === "verified";
           const judgeFailed = item.status === "manual_review" || item.status === "failed";
           const judgeRetrying = item.status === "retrying";
-          const canDownload = item.artifact_available ?? Boolean(item.assessment_set_id && item.visibility === "public");
+          const canDownload = item.visibility === "public" && item.artifact_available === true;
           const status = verified
             ? item.reviewed_set_id === item.assessment_set_id ? "已通过审核" : "旧评分已审核"
             : item.review_status === "rejected" ? "已驳回"
@@ -310,7 +310,8 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
             </p>}
             {item.summary && <dl className="admin-metrics">
               <div><dt>通过率</dt><dd>{item.summary.overall}%</dd></div>
-              <div><dt>Trial 覆盖</dt><dd>{item.summary.coverage.submitted} <small>/ {item.summary.coverage.expected}</small></dd></div>
+              {item.summary.coverage && <div><dt>Trial 覆盖</dt>
+                <dd>{item.summary.coverage.submitted} <small>/ {item.summary.coverage.expected}</small></dd></div>}
             </dl>}
             <div className="admin-actions">
               {item.status === "manual_review" && <button className="btn btn-ghost" type="button"

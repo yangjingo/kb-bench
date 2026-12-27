@@ -1,3 +1,5 @@
+import type { Result } from "./evaluation";
+
 export interface AdminUser {
   username: string;
   tenant: string;
@@ -17,38 +19,8 @@ export interface EvaluationToken {
   submissions_remaining: number;
 }
 
-export interface ReviewSubmission {
-  submission_id: string;
-  dataset: string;
-  visibility: "public" | "hidden";
-  model: string;
-  harness: string;
-  evaluation_id: string | null;
-  status: string;
-  judge_error?: string;
-  submission_kind?: "answer" | "artifact";
-  verifier_version?: string;
-  task_id?: string;
-  repeat_index?: number;
-  review_status: "pending" | "verified" | "rejected";
-  review_revision: number;
-  reviewed_set_id: string | null;
-  assessment_set_id: string | null;
-  artifact_available?: boolean;
-  summary: { overall: number; coverage: { submitted: number; expected: number }; complete: boolean } | null;
-}
-
-export interface ManagedDataset {
-  dataset_id: string;
-  track: string;
-  version: string;
-  status: "draft" | "frozen" | "retired";
-  builtin?: boolean;
-  visibility: "public" | "hidden";
-  submission_kind?: "artifact";
-  task_count?: number;
-  dataset_digest?: string;
-}
+export type ReviewSubmission = Result<"list_submissions">["items"][number];
+export type ManagedDataset = Result<"list_datasets">["items"][number];
 
 interface DatasetDraft {
   track: string;
@@ -119,7 +91,7 @@ export const adminApi = {
   submissions: (cursor: string, submissionId: string) => {
     const query = new URLSearchParams({ status: submissionId ? "all" : "pending", limit: "25", cursor });
     if (submissionId) query.set("submission_id", submissionId);
-    return request<{ items: ReviewSubmission[]; next_cursor: string | null }>(`/api/v2/submissions?${query}`);
+    return request<Result<"list_submissions">>(`/api/v2/submissions?${query}`);
   },
   retryJudge: (submissionId: string, verifierVersion = "dspy-judge/1") =>
     request(`/api/v2/submissions/${encodeURIComponent(submissionId)}/rescore`, "POST", {
@@ -129,7 +101,7 @@ export const adminApi = {
     request(`/api/v2/submissions/${encodeURIComponent(item.submission_id)}/review`, "POST", {
       decision, reason, assessment_set_id: item.assessment_set_id, review_revision: item.review_revision,
     }),
-  datasets: (cursor: string) => request<{ items: ManagedDataset[]; next_cursor: string | null }>(
+  datasets: (cursor: string) => request<Result<"list_datasets">>(
     `/api/v2/datasets?owned=true&limit=25&cursor=${encodeURIComponent(cursor)}`,
   ),
   syncDatasets: () => request<{ items: DatasetSyncItem[] }>("/api/auth/datasets/sync", "POST"),
