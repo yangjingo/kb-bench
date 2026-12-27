@@ -3555,6 +3555,12 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Idempotency key already bound to a different plan"
+          },
+          "410": {
+            "description": "MANAGED_EXECUTION_RETIRED. Only acknowledged requests can be replayed. Submit external results to /api/v2/submissions."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3564,17 +3570,6 @@
               }
             },
             "description": "Validation Error"
-          },
-          "429": {
-            "description": "Tenant quota or evaluation queue capacity reached",
-            "headers": {
-              "Retry-After": {
-                "schema": {
-                  "minimum": 1,
-                  "type": "integer"
-                }
-              }
-            }
           }
         },
         "summary": "Create Evaluation"
