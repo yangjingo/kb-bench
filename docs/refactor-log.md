@@ -1,6 +1,6 @@
 # KB-Bench 重构日志
 
-2026-12-27 更新 · `master` · [RFC 0002](rfc/0002-astra-simplify.md) · [第三阶段计划](#phase3) · [第三阶段 #15](https://github.com/yangjingo/kb-bench/issues/15) · [第二阶段复核](#acceptance-20261227) · [第二阶段逐项记录](#第二阶段验收-2026-12-25) · [第二阶段 #12](https://github.com/yangjingo/kb-bench/issues/12)
+2026-12-27 更新 · `master` · [RFC 0002](rfc/0002-astra-simplify.md) · [第三阶段实测](#phase3-results) · [第三阶段计划](#phase3) · [第三阶段 #15](https://github.com/yangjingo/kb-bench/issues/15) · [第二阶段复核](#acceptance-20261227) · [第二阶段逐项记录](#第二阶段验收-2026-12-25) · [第二阶段 #12](https://github.com/yangjingo/kb-bench/issues/12)
 
 <a name="phase3"></a>
 
@@ -29,6 +29,70 @@
 - B4 与 B5 分别扩展已有榜单和分页用例。F1 与 F2 可并行开发，若共改请求逻辑则先合 F1。
 
 [第二阶段 #12](https://github.com/yangjingo/kb-bench/issues/12) 的任务 12/G 与首轮并行，单独修正只读清单，覆盖仅余取消中作业时阻断、local 与 managed 分类、已上传未提交单列和旧镜像预检。B3 对 12/G 的依赖仅限队列代码，无需等现场排空。现场排空、真实网关与 Harness、非空副本、MLflow 追补和回滚继续记录在 [#14](https://github.com/yangjingo/kb-bench/issues/14)。任务 13、14 按同一发布候选 SHA 取证，不计入第三阶段 12 项。
+
+<a name="phase3-results"></a>
+
+### 第三阶段实现与集成复核
+
+**12 项代码已合入，集成验收保持开放。** 从 [6568480](https://github.com/yangjingo/kb-bench/commit/65684800f123b32c58cafb7c623b315199da45be) 开始，按依赖逐个合入至 [bbcf8b8](https://github.com/yangjingo/kb-bench/commit/bbcf8b8d7a62461cb61ea578feec1449029a2ce6)。另有第二阶段只读预检 #19 与 F2 复审修正 #26。每个 PR 的最终提交与合入后的 master 均通过 7 项 GitHub Actions 检查。[最后一轮的测试记录](https://github.com/yangjingo/kb-bench/pull/29/checks)与本地集成测试使用相同文件树。
+
+#### 各项改动与证据
+
+行数按[规模脚本](../tests/perf/source_size.py)计算。每格为有效行 / 物理行的净变化。X1 另有 OpenAPI JSON +387 物理行，单列到生成文件说明，不计入脚本统计。所有 PR 的依赖声明和锁文件均未变化。
+
+| 任务 | PR · 合入提交 | 生产 | 测试 | 生成代码 | 实测与回归 |
+|---|---|---:|---:|---:|---|
+| 00 | [#18](https://github.com/yangjingo/kb-bench/pull/18) · [b84506b](https://github.com/yangjingo/kb-bench/commit/b84506b0fedf19139a96082795c7ce95715ffc7d) | 0 / 0 | +253 / +304 | 0 / 0 | 复算 12,566 → 12,323 行，3 项脚本测试和双树 14 份响应摘要通过。耗时和分配分开采样。 |
+| B1 | [#16](https://github.com/yangjingo/kb-bench/pull/16) · [2a08cc9](https://github.com/yangjingo/kb-bench/commit/2a08cc904464cc3e36303f1f440d885dcb7ab24f) | +33 / +43 | +146 / +174 | 0 / 0 | WAL 双连接及历史反馈 13 项。阻塞 MLflow 时另一连接能提交。失租、撤销、丢响应、迟到写入均有回归。异步补偿依赖队列继续消费。 |
+| F1 | [#17](https://github.com/yangjingo/kb-bench/pull/17) · [3f93fa2](https://github.com/yangjingo/kb-bench/commit/3f93fa2002fe7e7f820104fce4520b598766498d) | +6 / +8 | +56 / +91 | 0 / 0 | 复现 409 后刷新 503 仍可提交。修复后鼠标、键盘都被拦截，刷新成功再确认。两轮定向测试 8/8、3/3。 |
+| B2 | [#22](https://github.com/yangjingo/kb-bench/pull/22) · [afd0518](https://github.com/yangjingo/kb-bench/commit/afd0518ae169bda91dc04126000edc6ec8f202bd) | +5 / +5 | +41 / +50 | 0 / 0 | 已完成作业 2,000 条，启动补齐后每轮 INSERT 尝试 2,000 → 0，SELECT 1 次。定向测试 2 项。 |
+| B4 | [#21](https://github.com/yangjingo/kb-bench/pull/21) · [05d19fc](https://github.com/yangjingo/kb-bench/commit/05d19fc9254883eca8e2bf2829203f9b0e3fa0ba) | -20 / -20 | +47 / +54 | 0 / 0 | 公开同组 1,000 条，候选行 1,000 → 1。分组、明细各 2 条 SQL，摘要不变。定向回归 4 项。 |
+| B5 | [#23](https://github.com/yangjingo/kb-bench/pull/23) · [4643aec](https://github.com/yangjingo/kb-bench/commit/4643aeca0d3ed00f1a5fde894909da50d13fbb7b) | +13 / +22 | +32 / +38 | 0 / 0 | 万题每页 20 条，服务层 3 → 2 条查询，P95 51.63 → 3.54 ms。迁移、旧 ID、分页 3 项通过。HTTP 结果单列。 |
+| F2 | [#20](https://github.com/yangjingo/kb-bench/pull/20) · [83d2eea](https://github.com/yangjingo/kb-bench/commit/83d2eea6082cd69578183802c41657abdfe3d454) | +5 / +11 | +65 / +100 | 0 / 0 | 修复换租户残留报告和 Bearer 携带 Cookie。3 项定向回归通过，后续切页发现见 #26。 |
+| F2a | [#26](https://github.com/yangjingo/kb-bench/pull/26) · [06ae881](https://github.com/yangjingo/kb-bench/commit/06ae881e275a9c717156a533a3cf00ad544e2e17) | 0 / +1 | +8 / +10 | 0 / 0 | 挂起懒加载分片时，旧版第 6 次轮询稳定复现。隐藏时同步清理后只发 5 次。体验场回放等待末片渲染再测滚动。 |
+| B3 | [#25](https://github.com/yangjingo/kb-bench/pull/25) · [3a0e0a7](https://github.com/yangjingo/kb-bench/commit/3a0e0a7995b1a787d11e8690561be38cba75d226) | -26 / -23 | +38 / +43 | 0 / 0 | 共用发布资格，查重后复验租约。03、08、审核反馈与评分事务等联合回归 46 项通过。 |
+| X1 | [#24](https://github.com/yangjingo/kb-bench/pull/24) · [548ee8f](https://github.com/yangjingo/kb-bench/commit/548ee8f5f3f0890cf321508ddd0e2af762c4363f) | +55 / +70 | +98 / +112 | +68 / +138 | 两处列表移除 `unknown`，补齐受控执行 409/410 并保留 202。5 项契约用例及 2 项退役与操作 ID 回归通过。待审初测 P95 77.44 → 57.72 ms，峰值 457,387 → 457,348 B。 |
+| B6 | [#28](https://github.com/yangjingo/kb-bench/pull/28) · [fbb2b51](https://github.com/yangjingo/kb-bench/commit/fbb2b511cd27faf522169dc4473e18dd40b1c39b) | -3 / 0 | +132 / +157 | 0 / 0 | 新会话读取未受理上传 3 → 2 次 SELECT，单次验证只解包一次。含 2/32 MiB 边界、跨租户及兼容回退的 18 项测试通过。 |
+| X2 | [#27](https://github.com/yangjingo/kb-bench/pull/27) · [2267008](https://github.com/yangjingo/kb-bench/commit/2267008079ae05c3fc5da8450606d789e2cee9d3) | -34 / -35 | +62 / +64 | 0 / 0 | 移除 3 份手写类型，只有明确授权时显示下载。SDK、构建以及 API、UI、SSE、列表用例 55/55 通过。 |
+| F3 | [#29](https://github.com/yangjingo/kb-bench/pull/29) · [bbcf8b8](https://github.com/yangjingo/kb-bench/commit/bbcf8b8d7a62461cb61ea578feec1449029a2ce6) | +11 / +15 | +101 / +105 | 0 / 0 | 复现旧账号迟到 401 使新账号退出。改为单一编辑状态，手机、键盘、重试、切换草稿与账号等 8 项通过。 |
+| 12/G | [#19](https://github.com/yangjingo/kb-bench/pull/19) · [54dcfdd](https://github.com/yangjingo/kb-bench/commit/54dcfdd3313070b77c5e9a0e882c3f6ebb696e8f) | +19 / +23 | +43 / +52 | 0 / 0 | 第二阶段预检，14 项测试通过。只剩取消中作业时阻断，分列 local、managed 和已上传未提交数量。无现场操作。 |
+
+**生产有效行 12,323 → 12,387（+64）。** 后端 5,551 → 5,627，前端 4,387 → 4,375。B3、B4、B6、X2 共减 83 行。X1 的类型声明和状态码说明增加 55 行，B1、F1、F2、F3 的并发与授权保护合计增加 55 行，B2、B5 和旧数据预检合计增加 37 行。生产物理行 14,444 → 14,564。测试有效行 6,799 → 7,921，生成代码有效行 2,505 → 2,573。8,000 行仍为长期目标。
+
+#### 契约、CLI 与权限
+
+同一文件树执行 71 项隔离测试，记录 765 次可映射的响应。[脱敏记录](../tests/perf/results/phase3-acceptance.json)按操作列出状态、检查类型和 SQL 取回行数。历史的 837 次请求仅有状态计数，无法逐条核对原始响应体。
+
+- 57/57 个保留操作验证了成功内容或空响应，含 15 个 OpenAPI Schema 校验。49 个验证了业务错误，另 8 个健康、静态与会话读取仅验证错误方法返回 405 和 Allow。后者的 GET 失败响应仍待确认适用性。
+- 10/10 个退役操作均返回 404 并校验 detail。历史保留操作的状态组合复现 137/138。唯一差异为受控执行新建，队列已满时仍按 External Only 返回 410，已受理重放返回 202，幂等键冲突返回 409。X1 已修正旧的 429 声明。
+- Ubuntu、Windows 均通过 CLI 和独立 wheel 端到端用例，覆盖普通答卷及 Terminal-v2 的幂等受理、评分、审核、上榜与重评。旧审核版本保持固定。浏览器检查覆盖 8 个页面。真实 Judge 网关依旧单独验收。
+
+#### 读路径与性能
+
+同机以 1,000 个待审、1,000 个已审核、10,000 道题取样，另测双租户混合夹具。与第三阶段起点相比，固定和混合共 14 个响应摘要全部相同。待审、分组、明细、题目、概览分别为 **1 / 2 / 2 / 2 / 3 条 SQL**。分组查询的候选由 1,000 行降到 1 行，明细仍读取 1,000 行后按配置选优。大题集取 20 条时读取 21 行判断有无下一页。
+
+**历史 HTTP 对照。** 在同一台共享 Linux 主机上交错运行历史 `a9f1d6e` 与含 B4、B5、X1 的开发树。预热 5 次，每轮 100 个 TestClient 请求，取各轮 P95 的中位数。四条响应摘要与最终文件树一致。[逐轮数据](../tests/perf/results/phase3-read-pairs.json)记录版本和环境。开发树在 B3、B6 等调整前冻结，机器负载波动大，结果用于定位差异，最终版本的达标结论单列。
+
+| 路径 | 轮次与样本 | 历史 P95（ms） | 开发树 P95（ms） | 降幅 | 目标 |
+|---|---:|---:|---:|---:|---:|
+| 待审列表 | 3 × 100 | 6064.46 | 234.18 | 96.1% | 60% |
+| 榜单分组 | 3 × 100 | 6215.52 | 166.20 | 97.3% | 40% |
+| 榜单明细 | 3 × 100 | 6146.18 | 759.35 | 87.7% | 40% |
+| 公开题目 | 3 × 100 | 2416.28 | 185.29 | 92.3% | 60% |
+
+**分页索引的代价。** `ix_dataset_tasks_public_cursor` 命中范围扫描，无临时排序。服务函数 5 个游标交错测量，P95 51.63 → 3.54 ms。已有库增加约 368 KiB，新库约 400 KiB。9 轮 SQLite 直接写入万行含提交、不含解析，中位数 182 → 374 ms。迁移升级、降级中位数 114、29 ms。
+
+**第三阶段防回退仍在复测。** 对 6568480 的 200 档夹具按 1、8、32 并发交错运行 3 轮 × 100 次。数据收齐前不判通过，历史对照不能替代这项检查。
+
+#### 体验场回放
+
+体验场首轮 72 次会话 × 240 个片段，12 次停止后的旧片段均被丢弃。首屏 8 个请求。体验场分片 gzip 37,243 → 5,703 B（−84.7%），最大的 index 包 60,883 B，单独监控。当前共享主机与历史机器负载不同，交互延迟按同机重跑结果判定。
+
+#### 回滚与未完成项
+
+按依赖逆序回退。F3 → X2 → X1，B6 先于 B3、B4 和 X1。回退发布逻辑前核对在途请求、队列和 MLflow 远端结果，B1 清理作业需消费者继续处理。B5 可先退应用，再按需把 Alembic 降到 `20261214_07` 移除索引。未对现场库执行迁移或回退。
+
+[#15](https://github.com/yangjingo/kb-bench/issues/15) 保留未完成的同版本性能及兼容性验收。旧环境排空、非空副本、真实网关和 Harness、MLflow 追补与回滚继续由 [#12](https://github.com/yangjingo/kb-bench/issues/12) 和 [#14](https://github.com/yangjingo/kb-bench/issues/14) 跟踪。
 
 ### 逐项验收标准
 

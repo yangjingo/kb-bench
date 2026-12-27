@@ -1,0 +1,2699 @@
+{
+  "candidate": "bbcf8b8d7a62461cb61ea578feec1449029a2ce6",
+  "tree": "6a92c58df3bd62aa0f3125a08e7f0a8975ec42e0",
+  "baseline": "65684800f123b32c58cafb7c623b315199da45be",
+  "source": "Isolated TestClient probes. Historical HTTP fixture contains counts, not payloads. Method boundary 405 is separate from the expected verb.",
+  "contracts": {
+    "test_cases": {
+      "passed": 71
+    },
+    "requests_recorded_in_passing_tests": 765,
+    "requests_excluded_from_nonpassing_cases": 0,
+    "ops_observed": 67,
+    "kept_with_2xx_checks": 57,
+    "kept_with_4xx_or_5xx_checks": 49,
+    "kept_with_historical_negative": 39,
+    "kept_with_historical_negative_covered": 39,
+    "kept_historical_route_status_pairs": 138,
+    "missing_kept_route_status_pairs": 1,
+    "kept_with_out_of_contract_method_checked_405": 8,
+    "positive_with_schema": 15,
+    "approved_retired_404_405_detail_checked": 10,
+    "failed_response_checks": 0,
+    "legacy_request_counts_reference_only": 837
+  },
+  "operations": [
+    {
+      "operation": "DELETE /api/auth/tokens/{token_id}",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 1,
+        "403": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:TOKEN_NOT_FOUND",
+        "fields:id,revoked_at,scopes,actor"
+      ]
+    },
+    {
+      "operation": "DELETE /api/v1/submissions/{submission_id}",
+      "category": "retired-approved",
+      "observed": {
+        "405": 2
+      },
+      "missing_historical_statuses": [
+        200
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "GET /api/auth/session",
+      "category": "kept",
+      "observed": {
+        "200": 5
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "fields:user"
+      ]
+    },
+    {
+      "operation": "GET /api/auth/tokens",
+      "category": "kept",
+      "observed": {
+        "200": 9,
+        "401": 5
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "fields:items"
+      ]
+    },
+    {
+      "operation": "GET /api/auth/verify-lm",
+      "category": "kept",
+      "observed": {
+        "200": 3,
+        "401": 2,
+        "403": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "fields:revision,base_url,model,auth_scheme,has_api_key"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/admin/submissions",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "fields:count,status,items",
+        "v1:detail"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/changelog",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "304": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "304:empty+etag",
+        "fields:entries"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/evalsets",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "304": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "304:empty+etag",
+        "fields:knowledge_domains,sub_domains,difficulty,types,schema_fields,examples"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/faq",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "304": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "304:empty+etag",
+        "fields:faqs"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/healthz",
+      "category": "kept",
+      "observed": {
+        "200": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "fields:ok"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/leaderboard",
+      "category": "kept",
+      "observed": {
+        "200": 5,
+        "304": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "304:empty+etag",
+        "fields:entries,planned_roster,evalset_version,source,updated_at"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/mlflow/info",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 3
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "fields:ui_url,evaluation_ui_url,experiment",
+        "v1:detail"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/mlflow/runs",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "fields:runs,ui_url,evaluation_ui_url,experiment",
+        "v1:detail"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/playground/bank",
+      "category": "kept",
+      "observed": {
+        "200": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "fields:count,items"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/playground/probe",
+      "category": "kept",
+      "observed": {
+        "200": 8,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "fields:models,harnesses,combos,model_status",
+        "v1:detail"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/playground/votes",
+      "category": "retired-approved",
+      "observed": {
+        "404": 1
+      },
+      "missing_historical_statuses": [
+        200
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/agent-configs/{config_id}",
+      "category": "kept",
+      "observed": {
+        "200": 3,
+        "401": 2,
+        "404": 3
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AGENT_CONFIG_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "fields:agent_config_id,agent_config"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets",
+      "category": "kept",
+      "observed": {
+        "200": 12,
+        "401": 5,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:INVALID_TOKEN",
+        "schema+fields:items,next_cursor"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}",
+      "category": "kept",
+      "observed": {
+        "200": 8,
+        "404": 6
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "fields:dataset_id,track,version,visibility,status,profiles"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}/files/evalset.jsonl",
+      "category": "kept",
+      "observed": {
+        "200": 10,
+        "404": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "JSONL+public+ETag",
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:DOWNLOAD_NOT_FOUND"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}/files/task.zip",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "ZIP+CRC+ETag",
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}/manifest",
+      "category": "kept",
+      "observed": {
+        "200": 6,
+        "404": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:DOWNLOAD_NOT_FOUND",
+        "fields:manifest,manifest_digest,download_urls"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}/overview",
+      "category": "kept",
+      "observed": {
+        "200": 10,
+        "404": 5
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:DATASET_OVERVIEW_NOT_FOUND",
+        "schema+fields:dataset,distribution,examples"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/datasets/{dataset_id}/tasks",
+      "category": "kept",
+      "observed": {
+        "200": 7,
+        "404": 4
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:TASKS_NOT_FOUND",
+        "fields:items,next_cursor"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/evaluations/compare",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "404": 1,
+        "409": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:COMPARISON_CURSOR_STALE",
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:REGRESSION_BASELINE_REQUIRED",
+        "schema+fields:base,candidate,comparable,paired_samples,paired_delta,differences"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/evaluations/{evaluation_id}",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "schema+fields:evaluation_id,plan_id,status,expected_trials"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/evaluations/{evaluation_id}/results",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "schema+fields:evaluation_id,plan_id,visibility,status,scoring_status"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/evaluations/{evaluation_id}/trials",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "schema+fields:items,next_cursor"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/leaderboards",
+      "category": "kept",
+      "observed": {
+        "200": 10,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "schema+fields:items,next_cursor"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/leaderboards/{board_id}/entries",
+      "category": "kept",
+      "observed": {
+        "200": 10,
+        "404": 1,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:BOARD_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "schema+fields:items,next_cursor,currencies"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/operations/queue",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "401": 1,
+        "403": 2,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "schema+fields:channels,scope,measured_at,window_seconds"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/submissions",
+      "category": "kept",
+      "observed": {
+        "200": 11,
+        "401": 2,
+        "403": 3,
+        "422": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "schema+fields:items,next_cursor"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/submissions/{submission_id}",
+      "category": "kept",
+      "observed": {
+        "200": 27,
+        "401": 1,
+        "404": 5
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:SUBMISSION_NOT_FOUND",
+        "fields:submission_id,plan_id,review_status,review_revision,status"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/submissions/{submission_id}/artifact",
+      "category": "kept",
+      "observed": {
+        "200": 4,
+        "403": 3,
+        "404": 2,
+        "503": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "ZIP+CRC+ETag",
+        "error-envelope+code+request-id+retryable:ARTIFACT_STORE_UNAVAILABLE",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:SUBMISSION_NOT_FOUND"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/submissions/{submission_id}/assessments",
+      "category": "kept",
+      "observed": {
+        "200": 3,
+        "403": 1,
+        "404": 2,
+        "409": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ASSESSMENT_NOT_READY",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:SUBMISSION_NOT_FOUND",
+        "fields:items"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/trials/{trial_id}/trace",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "403": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "schema+fields:attempts,trial_id,evaluation_id,task_id,repeat_index"
+      ]
+    },
+    {
+      "operation": "GET /healthz",
+      "category": "kept",
+      "observed": {
+        "200": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": true,
+      "checks": [
+        "schema+fields:ok"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/datasets/sync",
+      "category": "kept",
+      "observed": {
+        "200": 5,
+        "401": 2,
+        "403": 2,
+        "409": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:DATASET_DIRECTORY_UNAVAILABLE",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "schema+fields:items"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/login",
+      "category": "kept",
+      "observed": {
+        "200": 23,
+        "401": 1,
+        "403": 3
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:INVALID_CREDENTIALS",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "fields:user"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/logout",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "403": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "fields:ok"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/password",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 2,
+        "403": 2,
+        "422": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:INCORRECT_PASSWORD",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:PASSWORD_UNCHANGED",
+        "fields:ok"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/tokens",
+      "category": "kept",
+      "observed": {
+        "201": 4,
+        "401": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "fields:token,id,actor,scopes"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/verify-lm/check",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "401": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "fields:ok"
+      ]
+    },
+    {
+      "operation": "POST /api/auth/verify-lm/models",
+      "category": "kept",
+      "observed": {
+        "200": 2,
+        "401": 2,
+        "403": 1,
+        "422": 1,
+        "502": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:VERIFY_LM_KEY_REQUIRED",
+        "error-envelope+code+request-id+retryable:VERIFY_LM_MODELS_FAILED",
+        "fields:items"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/admin/submissions/{submission_id}/reject",
+      "category": "retired-approved",
+      "observed": {
+        "405": 2
+      },
+      "missing_historical_statuses": [
+        200,
+        401
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/admin/submissions/{submission_id}/verify",
+      "category": "retired-approved",
+      "observed": {
+        "405": 2
+      },
+      "missing_historical_statuses": [
+        200,
+        401
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/playground/answer",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        200
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/playground/arena",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        200
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/playground/chat",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "409": 1,
+        "422": 5,
+        "503": 4
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "SSE:content+done",
+        "v1:detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/playground/sample",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        200
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/playground/votes",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        200,
+        422
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/questions/bulk",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        200,
+        401
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/submissions",
+      "category": "retired-approved",
+      "observed": {
+        "405": 1
+      },
+      "missing_historical_statuses": [
+        201,
+        401,
+        403
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "retired:404/405+detail"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/datasets",
+      "category": "kept",
+      "observed": {
+        "201": 25,
+        "403": 2,
+        "422": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:RETRIEVAL_REMOVED",
+        "fields:dataset_id,status,visibility"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/datasets/{dataset_id}/publish",
+      "category": "kept",
+      "observed": {
+        "200": 24,
+        "404": 1,
+        "409": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:DATASET_OVERLAP",
+        "fields:dataset_id,status,visibility,dataset_digest"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/datasets/{dataset_id}/retire",
+      "category": "kept",
+      "observed": {
+        "200": 4,
+        "401": 1,
+        "403": 1,
+        "404": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "fields:dataset_id,status,visibility"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/datasets/{dataset_id}/tasks/bulk",
+      "category": "kept",
+      "observed": {
+        "200": 26,
+        "404": 2,
+        "409": 2,
+        "422": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_FROZEN",
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:RETRIEVAL_REMOVED",
+        "fields:dataset_id,imported,task_count"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/evaluations",
+      "category": "kept",
+      "observed": {
+        "202": 1,
+        "401": 1,
+        "404": 3,
+        "409": 1,
+        "410": 6
+      },
+      "missing_historical_statuses": [
+        429
+      ],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:AUTH_REQUIRED",
+        "error-envelope+code+request-id+retryable:IDEMPOTENCY_CONFLICT",
+        "error-envelope+code+request-id+retryable:MANAGED_EXECUTION_RETIRED",
+        "error-envelope+code+request-id+retryable:PLAN_NOT_FOUND",
+        "schema+fields:evaluation_id,plan_id,status"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/evaluations/plan",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "201": 37,
+        "403": 2,
+        "404": 1,
+        "409": 2,
+        "422": 10,
+        "503": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:DATASET_NOT_FROZEN",
+        "error-envelope+code+request-id+retryable:EXTERNAL_ONLY",
+        "error-envelope+code+request-id+retryable:INVALID_CERTIFIED_PLAN",
+        "error-envelope+code+request-id+retryable:INVALID_REGRESSION_BASELINE",
+        "error-envelope+code+request-id+retryable:JUDGE_NOT_CONFIGURED",
+        "error-envelope+code+request-id+retryable:JUDGE_VISIBILITY_DENIED",
+        "error-envelope+code+request-id+retryable:RETRIEVAL_REMOVED",
+        "error-envelope+code+request-id+retryable:RUNNER_SEED_NOT_SUPPORTED",
+        "fields:expected_trials,agent_config_id,execution_mode,dataset_digest"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/evaluations/{evaluation_id}/cancel",
+      "category": "kept",
+      "observed": {
+        "200": 1,
+        "202": 1,
+        "404": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_NOT_FOUND",
+        "fields:evaluation_id,plan_id,status",
+        "schema+fields:evaluation_id,plan_id,status"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/submission-uploads",
+      "category": "kept",
+      "observed": {
+        "201": 50,
+        "409": 2,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:IDEMPOTENCY_CONFLICT",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:INVALID_SUBMISSION_SOURCE",
+        "fields:upload_id,upload_url,headers"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/submissions",
+      "category": "kept",
+      "observed": {
+        "202": 41,
+        "403": 2,
+        "404": 3,
+        "409": 2,
+        "422": 2,
+        "429": 5,
+        "503": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ARTIFACT_REFERENCE_MISMATCH",
+        "error-envelope+code+request-id+retryable:ARTIFACT_STORE_UNAVAILABLE",
+        "error-envelope+code+request-id+retryable:EVALUATION_QUEUE_FULL",
+        "error-envelope+code+request-id+retryable:EVALUATION_TENANT_QUOTA",
+        "error-envelope+code+request-id+retryable:IDEMPOTENCY_CONFLICT",
+        "error-envelope+code+request-id+retryable:INVALID_TRIAL_ID",
+        "error-envelope+code+request-id+retryable:PLAN_EXPIRED",
+        "error-envelope+code+request-id+retryable:PLAN_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:SUBMISSION_TOKEN_LIMIT_REACHED",
+        "fields:submission_id,status,review_status"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/submissions/validate",
+      "category": "kept",
+      "observed": {
+        "200": 6,
+        "404": 3,
+        "422": 2
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:BUNDLE_NOT_FOUND",
+        "error-envelope+code+request-id+retryable:INVALID_TRIAL_ID",
+        "error-envelope+code+request-id+retryable:PLAN_NOT_FOUND",
+        "fields:valid,total,expected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/submissions/{submission_id}/rescore",
+      "category": "kept",
+      "observed": {
+        "202": 6,
+        "403": 1,
+        "404": 1,
+        "409": 1,
+        "422": 1,
+        "429": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:EVALUATION_QUEUE_FULL",
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:INVALID_REQUEST",
+        "error-envelope+code+request-id+retryable:RETRIEVAL_REMOVED",
+        "error-envelope+code+request-id+retryable:SUBMISSION_NOT_FOUND",
+        "fields:job_id,status,submission_id"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/submissions/{submission_id}/review",
+      "category": "kept",
+      "observed": {
+        "200": 8,
+        "403": 3,
+        "404": 1,
+        "409": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:INSUFFICIENT_SCOPE",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:REVIEW_REVISION_CONFLICT",
+        "error-envelope+code+request-id+retryable:SUBMISSION_NOT_FOUND",
+        "fields:review_status,review_revision,submission_id,assessment_set_id"
+      ]
+    },
+    {
+      "operation": "PUT /api/auth/verify-lm",
+      "category": "kept",
+      "observed": {
+        "200": 3,
+        "401": 1,
+        "403": 1,
+        "409": 1,
+        "422": 1
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:ADMIN_LOGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:ORIGIN_REQUIRED",
+        "error-envelope+code+request-id+retryable:VERIFY_LM_CHANGED",
+        "error-envelope+code+request-id+retryable:VERIFY_LM_KEY_REQUIRED",
+        "fields:model,auth_scheme,revision,has_api_key"
+      ]
+    },
+    {
+      "operation": "PUT /api/v2/submission-uploads/{upload_id}/content",
+      "category": "kept",
+      "observed": {
+        "204": 48,
+        "404": 1,
+        "409": 47
+      },
+      "missing_historical_statuses": [],
+      "method_boundary_checked": false,
+      "checks": [
+        "error-envelope+code+request-id+retryable:UPLOAD_DIGEST_MISMATCH",
+        "error-envelope+code+request-id+retryable:UPLOAD_NOT_FOUND",
+        "no-content"
+      ]
+    }
+  ],
+  "fixture": {
+    "scale": 1000,
+    "tasks": 10000,
+    "tenants": 1,
+    "mixed": {
+      "scale": 4,
+      "tenants": 2
+    }
+  },
+  "probes": {
+    "baseline": {
+      "fixed": {
+        "review": {
+          "sql": 1,
+          "rows_per_sql": [
+            21
+          ],
+          "items": 20,
+          "sha256": "3d90a99ff3d4b1e610a4e4bacfe898887957f6d232909cd2426a4250531bfee0"
+        },
+        "groups": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            1000
+          ],
+          "items": 1,
+          "sha256": "7d4f1551c5e875888348ac4677b1536ec4a87a07ab91d81e1b22f36d0688fee1"
+        },
+        "entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            1000,
+            0
+          ],
+          "items": 20,
+          "sha256": "ba44a671fcf1fd3c701fe24851977356859b50e5583dd960f3a4395b9a836aa1"
+        },
+        "tasks": {
+          "sql": 3,
+          "rows_per_sql": [
+            1,
+            0,
+            21
+          ],
+          "items": 20,
+          "sha256": "9a5f2a624c7401f1c4a1d1496c02486773cebdef7314cc2dab262fa699ed24d1"
+        },
+        "overview": {
+          "sql": 3,
+          "rows_per_sql": [
+            1,
+            1,
+            2
+          ],
+          "items": 2,
+          "sha256": "bea4bbb4ca197fbd3a42d577ce781784d9f3976ea23da40f029d19b8f273d1c0"
+        }
+      },
+      "mixed": {
+        "review": {
+          "sql": 1,
+          "rows_per_sql": [
+            3
+          ],
+          "items": 3,
+          "sha256": "c1b4e07bcc957de403d87d22e877b8db325d18551ec2c0b68c13f2c45db2db54"
+        },
+        "groups": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            4
+          ],
+          "items": 1,
+          "sha256": "7d4f1551c5e875888348ac4677b1536ec4a87a07ab91d81e1b22f36d0688fee1"
+        },
+        "entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            6,
+            0
+          ],
+          "items": 4,
+          "sha256": "c9a9e28240696bc7d4dde142548aa1901f94e1bf96764b3231bae94370c3bb0f"
+        },
+        "tasks": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            40
+          ],
+          "items": 20,
+          "sha256": "7970bd6b4bea0cc2c5cf7f520e1cd66fbe26b8cb6aa434a798376940ac90d46d"
+        },
+        "overview": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            40
+          ],
+          "items": 2,
+          "sha256": "be68b2a4a9f96719cf5c47aa178a9b4da1c7b60114ce62eef38a51df91d01c9b"
+        },
+        "empty": {
+          "sql": 1,
+          "rows_per_sql": [
+            0
+          ],
+          "items": 0,
+          "sha256": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd"
+        },
+        "anonymous": {
+          "sql": 1,
+          "rows_per_sql": [
+            2
+          ],
+          "items": 0,
+          "sha256": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd"
+        },
+        "private_groups": {
+          "sql": 1,
+          "rows_per_sql": [
+            2
+          ],
+          "items": 1,
+          "sha256": "4d168c6dc632dc5213fb75e130b767851011e0b6c4756b222904b65b9e83701e"
+        },
+        "private_entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            6,
+            0
+          ],
+          "items": 1,
+          "sha256": "f9ff452117c0052605f154fcd9468d44313cda90b52eb7a2ffd7ac60b52b4c98"
+        }
+      }
+    },
+    "candidate": {
+      "fixed": {
+        "review": {
+          "sql": 1,
+          "rows_per_sql": [
+            21
+          ],
+          "items": 20,
+          "sha256": "3d90a99ff3d4b1e610a4e4bacfe898887957f6d232909cd2426a4250531bfee0"
+        },
+        "groups": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            1
+          ],
+          "items": 1,
+          "sha256": "7d4f1551c5e875888348ac4677b1536ec4a87a07ab91d81e1b22f36d0688fee1"
+        },
+        "entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            1000,
+            0
+          ],
+          "items": 20,
+          "sha256": "ba44a671fcf1fd3c701fe24851977356859b50e5583dd960f3a4395b9a836aa1"
+        },
+        "tasks": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            21
+          ],
+          "items": 20,
+          "sha256": "9a5f2a624c7401f1c4a1d1496c02486773cebdef7314cc2dab262fa699ed24d1"
+        },
+        "overview": {
+          "sql": 3,
+          "rows_per_sql": [
+            1,
+            1,
+            2
+          ],
+          "items": 2,
+          "sha256": "bea4bbb4ca197fbd3a42d577ce781784d9f3976ea23da40f029d19b8f273d1c0"
+        }
+      },
+      "mixed": {
+        "review": {
+          "sql": 1,
+          "rows_per_sql": [
+            3
+          ],
+          "items": 3,
+          "sha256": "c1b4e07bcc957de403d87d22e877b8db325d18551ec2c0b68c13f2c45db2db54"
+        },
+        "groups": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            4
+          ],
+          "items": 1,
+          "sha256": "7d4f1551c5e875888348ac4677b1536ec4a87a07ab91d81e1b22f36d0688fee1"
+        },
+        "entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            6,
+            0
+          ],
+          "items": 4,
+          "sha256": "c9a9e28240696bc7d4dde142548aa1901f94e1bf96764b3231bae94370c3bb0f"
+        },
+        "tasks": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            40
+          ],
+          "items": 20,
+          "sha256": "7970bd6b4bea0cc2c5cf7f520e1cd66fbe26b8cb6aa434a798376940ac90d46d"
+        },
+        "overview": {
+          "sql": 2,
+          "rows_per_sql": [
+            1,
+            40
+          ],
+          "items": 2,
+          "sha256": "be68b2a4a9f96719cf5c47aa178a9b4da1c7b60114ce62eef38a51df91d01c9b"
+        },
+        "empty": {
+          "sql": 1,
+          "rows_per_sql": [
+            0
+          ],
+          "items": 0,
+          "sha256": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd"
+        },
+        "anonymous": {
+          "sql": 1,
+          "rows_per_sql": [
+            2
+          ],
+          "items": 0,
+          "sha256": "516b6e57ba8606a10f3d41ea1bf580804122c7e74695b1bb657efb629ad2f7bd"
+        },
+        "private_groups": {
+          "sql": 1,
+          "rows_per_sql": [
+            2
+          ],
+          "items": 1,
+          "sha256": "4d168c6dc632dc5213fb75e130b767851011e0b6c4756b222904b65b9e83701e"
+        },
+        "private_entries": {
+          "sql": 2,
+          "rows_per_sql": [
+            6,
+            0
+          ],
+          "items": 1,
+          "sha256": "f9ff452117c0052605f154fcd9468d44313cda90b52eb7a2ffd7ac60b52b4c98"
+        }
+      }
+    }
+  },
+  "playground": {
+    "sessions": 72,
+    "chunks": 240,
+    "total_seconds": 295,
+    "first_screen": {
+      "requests": 8,
+      "ms": 1260
+    },
+    "main_js": {
+      "bytes": 182845,
+      "gzip": 60883
+    },
+    "streaming_ms": {
+      "p50": 197,
+      "p95": 434
+    },
+    "first_input_ms": {
+      "p50": 196,
+      "p95": 413
+    },
+    "send_ms": {
+      "p50": 315,
+      "p95": 565
+    },
+    "tool_stream_ms": {
+      "p50": 122,
+      "p95": 303
+    },
+    "scroll_bottom_ms": {
+      "p50": 731,
+      "p95": 1030
+    },
+    "stop_ms": {
+      "p50": 494,
+      "p95": 1132
+    },
+    "stop_response_ms": {
+      "p50": 365,
+      "p95": 866
+    },
+    "stop_dispatch_ms": {
+      "p50": 20.699999999254942,
+      "p95": 35.600000001490116
+    },
+    "open_ms": {
+      "p50": 345,
+      "p95": 701
+    },
+    "stop_sessions": 12,
+    "stale_chunks_rejected": true,
+    "raw": [
+      {
+        "open": 345,
+        "first_input": 126,
+        "send": 313,
+        "stream": 257,
+        "tool_stream": 122,
+        "scroll_bottom": 758
+      },
+      {
+        "open": 266,
+        "first_input": 201,
+        "send": 237,
+        "stream": 194,
+        "tool_stream": 117,
+        "scroll_bottom": 969
+      },
+      {
+        "open": 364,
+        "first_input": 246,
+        "send": 342,
+        "stream": 228,
+        "tool_stream": 107,
+        "scroll_bottom": 469
+      },
+      {
+        "open": 391,
+        "first_input": 262,
+        "send": 350,
+        "stream": 144,
+        "tool_stream": 145,
+        "scroll_bottom": 871
+      },
+      {
+        "open": 294,
+        "first_input": 141,
+        "send": 272,
+        "stream": 109,
+        "tool_stream": 163,
+        "scroll_bottom": 731
+      },
+      {
+        "open": 476,
+        "first_input": 413,
+        "send": 421,
+        "stream": 0,
+        "tool_stream": 186,
+        "scroll_bottom": 0,
+        "stop": 701,
+        "stop_response": 474,
+        "stop_dispatch": 25,
+        "stop_aborted": true
+      },
+      {
+        "open": 594,
+        "first_input": 270,
+        "send": 565,
+        "stream": 197,
+        "tool_stream": 303,
+        "scroll_bottom": 615
+      },
+      {
+        "open": 396,
+        "first_input": 193,
+        "send": 335,
+        "stream": 149,
+        "tool_stream": 174,
+        "scroll_bottom": 771
+      },
+      {
+        "open": 379,
+        "first_input": 303,
+        "send": 339,
+        "stream": 242,
+        "tool_stream": 121,
+        "scroll_bottom": 675
+      },
+      {
+        "open": 517,
+        "first_input": 455,
+        "send": 490,
+        "stream": 204,
+        "tool_stream": 144,
+        "scroll_bottom": 910
+      },
+      {
+        "open": 355,
+        "first_input": 168,
+        "send": 318,
+        "stream": 238,
+        "tool_stream": 171,
+        "scroll_bottom": 831
+      },
+      {
+        "open": 369,
+        "first_input": 171,
+        "send": 347,
+        "stream": 0,
+        "tool_stream": 158,
+        "scroll_bottom": 0,
+        "stop": 798,
+        "stop_response": 596,
+        "stop_dispatch": 35.600000001490116,
+        "stop_aborted": true
+      },
+      {
+        "open": 476,
+        "first_input": 395,
+        "send": 446,
+        "stream": 434,
+        "tool_stream": 201,
+        "scroll_bottom": 530
+      },
+      {
+        "open": 420,
+        "first_input": 206,
+        "send": 378,
+        "stream": 114,
+        "tool_stream": 146,
+        "scroll_bottom": 980
+      },
+      {
+        "open": 602,
+        "first_input": 274,
+        "send": 561,
+        "stream": 205,
+        "tool_stream": 162,
+        "scroll_bottom": 931
+      },
+      {
+        "open": 305,
+        "first_input": 229,
+        "send": 263,
+        "stream": 108,
+        "tool_stream": 115,
+        "scroll_bottom": 893
+      },
+      {
+        "open": 473,
+        "first_input": 209,
+        "send": 459,
+        "stream": 266,
+        "tool_stream": 111,
+        "scroll_bottom": 604
+      },
+      {
+        "open": 336,
+        "first_input": 171,
+        "send": 316,
+        "stream": 0,
+        "tool_stream": 161,
+        "scroll_bottom": 0,
+        "stop": 573,
+        "stop_response": 365,
+        "stop_dispatch": 27.5,
+        "stop_aborted": true
+      },
+      {
+        "open": 284,
+        "first_input": 195,
+        "send": 269,
+        "stream": 49,
+        "tool_stream": 115,
+        "scroll_bottom": 907
+      },
+      {
+        "open": 280,
+        "first_input": 168,
+        "send": 265,
+        "stream": 228,
+        "tool_stream": 126,
+        "scroll_bottom": 1016
+      },
+      {
+        "open": 419,
+        "first_input": 325,
+        "send": 380,
+        "stream": 218,
+        "tool_stream": 107,
+        "scroll_bottom": 470
+      },
+      {
+        "open": 366,
+        "first_input": 191,
+        "send": 345,
+        "stream": 266,
+        "tool_stream": 72,
+        "scroll_bottom": 769
+      },
+      {
+        "open": 367,
+        "first_input": 133,
+        "send": 222,
+        "stream": 136,
+        "tool_stream": 144,
+        "scroll_bottom": 835
+      },
+      {
+        "open": 625,
+        "first_input": 227,
+        "send": 524,
+        "stream": 0,
+        "tool_stream": 245,
+        "scroll_bottom": 0,
+        "stop": 1132,
+        "stop_response": 866,
+        "stop_dispatch": 30.399999998509884,
+        "stop_aborted": true
+      },
+      {
+        "open": 344,
+        "first_input": 164,
+        "send": 298,
+        "stream": 206,
+        "tool_stream": 126,
+        "scroll_bottom": 748
+      },
+      {
+        "open": 414,
+        "first_input": 273,
+        "send": 377,
+        "stream": 326,
+        "tool_stream": 128,
+        "scroll_bottom": 1111
+      },
+      {
+        "open": 871,
+        "first_input": 391,
+        "send": 717,
+        "stream": 226,
+        "tool_stream": 729,
+        "scroll_bottom": 554
+      },
+      {
+        "open": 263,
+        "first_input": 145,
+        "send": 246,
+        "stream": 153,
+        "tool_stream": 172,
+        "scroll_bottom": 1017
+      },
+      {
+        "open": 557,
+        "first_input": 172,
+        "send": 505,
+        "stream": 160,
+        "tool_stream": 122,
+        "scroll_bottom": 453
+      },
+      {
+        "open": 293,
+        "first_input": 178,
+        "send": 270,
+        "stream": 0,
+        "tool_stream": 121,
+        "scroll_bottom": 0,
+        "stop": 479,
+        "stop_response": 330,
+        "stop_dispatch": 18.399999998509884,
+        "stop_aborted": true
+      },
+      {
+        "open": 235,
+        "first_input": 224,
+        "send": 219,
+        "stream": 116,
+        "tool_stream": 89,
+        "scroll_bottom": 694
+      },
+      {
+        "open": 834,
+        "first_input": 204,
+        "send": 471,
+        "stream": 495,
+        "tool_stream": 333,
+        "scroll_bottom": 711
+      },
+      {
+        "open": 256,
+        "first_input": 161,
+        "send": 234,
+        "stream": 218,
+        "tool_stream": 136,
+        "scroll_bottom": 550
+      },
+      {
+        "open": 223,
+        "first_input": 126,
+        "send": 196,
+        "stream": 698,
+        "tool_stream": 116,
+        "scroll_bottom": 923
+      },
+      {
+        "open": 295,
+        "first_input": 186,
+        "send": 267,
+        "stream": 239,
+        "tool_stream": 106,
+        "scroll_bottom": 740
+      },
+      {
+        "open": 319,
+        "first_input": 226,
+        "send": 290,
+        "stream": 0,
+        "tool_stream": 93,
+        "scroll_bottom": 0,
+        "stop": 480,
+        "stop_response": 365,
+        "stop_dispatch": 13.099999997764826,
+        "stop_aborted": true
+      },
+      {
+        "open": 373,
+        "first_input": 149,
+        "send": 331,
+        "stream": 154,
+        "tool_stream": 98,
+        "scroll_bottom": 673
+      },
+      {
+        "open": 303,
+        "first_input": 209,
+        "send": 284,
+        "stream": 344,
+        "tool_stream": 96,
+        "scroll_bottom": 1045
+      },
+      {
+        "open": 288,
+        "first_input": 266,
+        "send": 268,
+        "stream": 178,
+        "tool_stream": 109,
+        "scroll_bottom": 541
+      },
+      {
+        "open": 376,
+        "first_input": 224,
+        "send": 325,
+        "stream": 197,
+        "tool_stream": 99,
+        "scroll_bottom": 784
+      },
+      {
+        "open": 278,
+        "first_input": 127,
+        "send": 250,
+        "stream": 193,
+        "tool_stream": 169,
+        "scroll_bottom": 879
+      },
+      {
+        "open": 251,
+        "first_input": 319,
+        "send": 229,
+        "stream": 0,
+        "tool_stream": 85,
+        "scroll_bottom": 0,
+        "stop": 494,
+        "stop_response": 381,
+        "stop_dispatch": 20.699999999254942,
+        "stop_aborted": true
+      },
+      {
+        "open": 357,
+        "first_input": 167,
+        "send": 331,
+        "stream": 89,
+        "tool_stream": 182,
+        "scroll_bottom": 406
+      },
+      {
+        "open": 321,
+        "first_input": 203,
+        "send": 287,
+        "stream": 150,
+        "tool_stream": 129,
+        "scroll_bottom": 653
+      },
+      {
+        "open": 212,
+        "first_input": 167,
+        "send": 193,
+        "stream": 215,
+        "tool_stream": 84,
+        "scroll_bottom": 404
+      },
+      {
+        "open": 411,
+        "first_input": 331,
+        "send": 349,
+        "stream": 219,
+        "tool_stream": 153,
+        "scroll_bottom": 729
+      },
+      {
+        "open": 215,
+        "first_input": 174,
+        "send": 208,
+        "stream": 245,
+        "tool_stream": 47,
+        "scroll_bottom": 784
+      },
+      {
+        "open": 725,
+        "first_input": 293,
+        "send": 626,
+        "stream": 0,
+        "tool_stream": 258,
+        "scroll_bottom": 0,
+        "stop": 860,
+        "stop_response": 554,
+        "stop_dispatch": 21.199999999254942,
+        "stop_aborted": true
+      },
+      {
+        "open": 415,
+        "first_input": 252,
+        "send": 365,
+        "stream": 230,
+        "tool_stream": 420,
+        "scroll_bottom": 507
+      },
+      {
+        "open": 340,
+        "first_input": 538,
+        "send": 303,
+        "stream": 398,
+        "tool_stream": 118,
+        "scroll_bottom": 599
+      },
+      {
+        "open": 283,
+        "first_input": 182,
+        "send": 255,
+        "stream": 311,
+        "tool_stream": 134,
+        "scroll_bottom": 565
+      },
+      {
+        "open": 701,
+        "first_input": 768,
+        "send": 673,
+        "stream": 102,
+        "tool_stream": 160,
+        "scroll_bottom": 917
+      },
+      {
+        "open": 270,
+        "first_input": 192,
+        "send": 250,
+        "stream": 103,
+        "tool_stream": 102,
+        "scroll_bottom": 352
+      },
+      {
+        "open": 209,
+        "first_input": 149,
+        "send": 196,
+        "stream": 0,
+        "tool_stream": 71,
+        "scroll_bottom": 0,
+        "stop": 393,
+        "stop_response": 318,
+        "stop_dispatch": 11.799999997019768,
+        "stop_aborted": true
+      },
+      {
+        "open": 204,
+        "first_input": 107,
+        "send": 189,
+        "stream": 170,
+        "tool_stream": 86,
+        "scroll_bottom": 1030
+      },
+      {
+        "open": 189,
+        "first_input": 196,
+        "send": 181,
+        "stream": 163,
+        "tool_stream": 66,
+        "scroll_bottom": 826
+      },
+      {
+        "open": 258,
+        "first_input": 192,
+        "send": 239,
+        "stream": 472,
+        "tool_stream": 194,
+        "scroll_bottom": 528
+      },
+      {
+        "open": 453,
+        "first_input": 162,
+        "send": 421,
+        "stream": 121,
+        "tool_stream": 170,
+        "scroll_bottom": 1012
+      },
+      {
+        "open": 400,
+        "first_input": 80,
+        "send": 356,
+        "stream": 134,
+        "tool_stream": 95,
+        "scroll_bottom": 695
+      },
+      {
+        "open": 308,
+        "first_input": 244,
+        "send": 278,
+        "stream": 0,
+        "tool_stream": 93,
+        "scroll_bottom": 0,
+        "stop": 453,
+        "stop_response": 341,
+        "stop_dispatch": 18,
+        "stop_aborted": true
+      },
+      {
+        "open": 489,
+        "first_input": 253,
+        "send": 431,
+        "stream": 225,
+        "tool_stream": 94,
+        "scroll_bottom": 636
+      },
+      {
+        "open": 340,
+        "first_input": 366,
+        "send": 324,
+        "stream": 116,
+        "tool_stream": 93,
+        "scroll_bottom": 933
+      },
+      {
+        "open": 534,
+        "first_input": 274,
+        "send": 496,
+        "stream": 175,
+        "tool_stream": 108,
+        "scroll_bottom": 530
+      },
+      {
+        "open": 295,
+        "first_input": 320,
+        "send": 233,
+        "stream": 186,
+        "tool_stream": 109,
+        "scroll_bottom": 815
+      },
+      {
+        "open": 356,
+        "first_input": 220,
+        "send": 315,
+        "stream": 160,
+        "tool_stream": 144,
+        "scroll_bottom": 696
+      },
+      {
+        "open": 293,
+        "first_input": 153,
+        "send": 259,
+        "stream": 0,
+        "tool_stream": 124,
+        "scroll_bottom": 0,
+        "stop": 373,
+        "stop_response": 228,
+        "stop_dispatch": 13.100000001490116,
+        "stop_aborted": true
+      },
+      {
+        "open": 475,
+        "first_input": 159,
+        "send": 449,
+        "stream": 100,
+        "tool_stream": 79,
+        "scroll_bottom": 393
+      },
+      {
+        "open": 283,
+        "first_input": 106,
+        "send": 267,
+        "stream": 103,
+        "tool_stream": 54,
+        "scroll_bottom": 1044
+      },
+      {
+        "open": 323,
+        "first_input": 100,
+        "send": 294,
+        "stream": 238,
+        "tool_stream": 127,
+        "scroll_bottom": 482
+      },
+      {
+        "open": 218,
+        "first_input": 131,
+        "send": 192,
+        "stream": 122,
+        "tool_stream": 65,
+        "scroll_bottom": 720
+      },
+      {
+        "open": 238,
+        "first_input": 124,
+        "send": 207,
+        "stream": 46,
+        "tool_stream": 86,
+        "scroll_bottom": 442
+      },
+      {
+        "open": 447,
+        "first_input": 162,
+        "send": 426,
+        "stream": 0,
+        "tool_stream": 80,
+        "scroll_bottom": 0,
+        "stop": 315,
+        "stop_response": 224,
+        "stop_dispatch": 13,
+        "stop_aborted": true
+      }
+    ],
+    "playground_chunk_gzip": 5703
+  },
+  "ci": {
+    "00": {
+      "pr": 18,
+      "head": "9f998b70666e61a137dd2d1f4d5423a607441377",
+      "merge": "b84506b0fedf19139a96082795c7ce95715ffc7d",
+      "runs": [
+        {
+          "run": 52124929450,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52124929492,
+          "jobs": [
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B1": {
+      "pr": 16,
+      "head": "de6751fd2e1855557609cee172ffcf48d02df516",
+      "merge": "2a08cc904464cc3e36303f1f440d885dcb7ab24f",
+      "runs": [
+        {
+          "run": 52125165612,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125165578,
+          "jobs": [
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "F1": {
+      "pr": 17,
+      "head": "c456401f915ee1ffcf00e6b5de7407488a71a3ec",
+      "merge": "3f93fa2002fe7e7f820104fce4520b598766498d",
+      "runs": [
+        {
+          "run": 52124563530,
+          "jobs": [
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52124563547,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B2": {
+      "pr": 22,
+      "head": "c8fd92445f734d293eae77e35099e417f5ee560b",
+      "merge": "afd0518ae169bda91dc04126000edc6ec8f202bd",
+      "runs": [
+        {
+          "run": 52125432954,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125432958,
+          "jobs": [
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B4": {
+      "pr": 21,
+      "head": "e88170b5bc68c413564b213f70c1d8cb496aae09",
+      "merge": "05d19fc9254883eca8e2bf2829203f9b0e3fa0ba",
+      "runs": [
+        {
+          "run": 52125433856,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125433815,
+          "jobs": [
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B5": {
+      "pr": 23,
+      "head": "ec74967cec66b92828e821f6432f48dc0e983719",
+      "merge": "4643aeca0d3ed00f1a5fde894909da50d13fbb7b",
+      "runs": [
+        {
+          "run": 52125767985,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125767996,
+          "jobs": [
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "F2": {
+      "pr": 20,
+      "head": "74cbc380aea6b5bab5adf00679c4f35b2e75815b",
+      "merge": "83d2eea6082cd69578183802c41657abdfe3d454",
+      "runs": [
+        {
+          "run": 52125093276,
+          "jobs": [
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125093303,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "F2a": {
+      "pr": 26,
+      "head": "abf18834363d5fcad610c414c9eb72845776fa30",
+      "merge": "06ae881e275a9c717156a533a3cf00ad544e2e17",
+      "runs": [
+        {
+          "run": 52126835457,
+          "jobs": [
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52126835637,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B3": {
+      "pr": 25,
+      "head": "16bc17a849e9e9f43ffcff6591dacfaaaa19e1f4",
+      "merge": "3a0e0a7995b1a787d11e8690561be38cba75d226",
+      "runs": [
+        {
+          "run": 52126893774,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52126893753,
+          "jobs": [
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "X1": {
+      "pr": 24,
+      "head": "335af7e180e80289b7082aa2d17031fda52f7cfc",
+      "merge": "548ee8f5f3f0890cf321508ddd0e2af762c4363f",
+      "runs": [
+        {
+          "run": 52127106227,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52127106200,
+          "jobs": [
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "B6": {
+      "pr": 28,
+      "head": "904cff0ca179eecc66ca8dc53cf9a1d8a7c5f976",
+      "merge": "fbb2b511cd27faf522169dc4473e18dd40b1c39b",
+      "runs": [
+        {
+          "run": 52127661902,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52127661912,
+          "jobs": [
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "X2": {
+      "pr": 27,
+      "head": "5aa9d3c847174ee7ec48690af0e6b91b4d0717c5",
+      "merge": "2267008079ae05c3fc5da8450606d789e2cee9d3",
+      "runs": [
+        {
+          "run": 52127663109,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52127663170,
+          "jobs": [
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "F3": {
+      "pr": 29,
+      "head": "8ec5bfdce73adde66f65d1d24bda5ee0cd060bea",
+      "merge": "bbcf8b8d7a62461cb61ea578feec1449029a2ce6",
+      "runs": [
+        {
+          "run": 52128317911,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52128317880,
+          "jobs": [
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (windows-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    },
+    "G": {
+      "pr": 19,
+      "head": "9e489e57388dec8b1f5c87b5f353623b0451fcba",
+      "merge": "54dcfdd3313070b77c5e9a0e882c3f6ebb696e8f",
+      "runs": [
+        {
+          "run": 52125012429,
+          "jobs": [
+            [
+              "ui",
+              "success"
+            ]
+          ]
+        },
+        {
+          "run": 52125012484,
+          "jobs": [
+            [
+              "e2e (windows-latest)",
+              "success"
+            ],
+            [
+              "runtime",
+              "success"
+            ],
+            [
+              "e2e (ubuntu-latest)",
+              "success"
+            ],
+            [
+              "contract",
+              "success"
+            ],
+            [
+              "cli (windows-latest)",
+              "success"
+            ],
+            [
+              "cli (ubuntu-latest)",
+              "success"
+            ]
+          ]
+        }
+      ],
+      "passed": 7
+    }
+  },
+  "master_runs": {
+    "ui": 52128775733,
+    "checks": 52128775689,
+    "passed": 7
+  }
+}
