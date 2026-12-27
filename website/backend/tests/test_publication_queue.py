@@ -630,3 +630,53 @@ def test_takeover_during_trace_lookup_cannot_publish_stale_result(evaluation_sto
     assert len(traces) == 1
     assert traces[0].info.trace_id == takeover["trace_id"]
     assert traces[0].info.tags["kb_export_id"] == takeover["export_id"]
+
+
+def test_watch_retries_startup_then_only_polls_durable_jobs(evaluation_store, monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy import event, insert
+
+    from app import mlflow_score_runs as publications
+    from app.models import EvaluationSubmission
+
+    client, auth, sessions = evaluation_store
+    with sessions.begin() as db:
+        db.add(EvaluationPlan(id="p", snapshot={"visibility": "public"}, request_digest="d"))
+        db.add(EvaluationSubmission(id="s", plan_id="p", tenant="a", actor="a",
+                                    source="external", trust_level="server_verified"))
+        db.execute(insert(AssessmentSet), [
+            dict(id=str(i), submission_id="s", summary={}, rules_digest="r", verifier_digest="v")
+            for i in range(2000)])
+        db.execute(insert(EvaluationJob), [
+            dict(id=f"score_export_{i}", resource_id="s", kind="score_export", status="completed")
+            for i in range(2000)])
+
+    rounds, statements = [], []
+
+    @event.listens_for(sessions.kw["bind"], "before_cursor_execute")
+    def record_sql(conn, cursor, sql, params, context, multiple):
+        statements.append(sql.split()[0].upper())
+        if not rounds:
+            raise ConnectionError("startup unavailable")
+
+    def tick(seconds):
+        assert seconds == 30
+        rounds.append(statements.copy())
+        if len(rounds) == 4:
+            _approved_submission(client, auth, sessions, tasks=(0,))
+        if len(rounds) == 5:
+            raise StopIteration
+        statements.clear()
+
+    monkeypatch.setattr(publications, "time", SimpleNamespace(sleep=tick, time=time.time, monotonic=time.monotonic))
+    with pytest.raises(StopIteration):
+        publications.synchronize_scores(OfflineTracking(), session_factory=sessions, watch=True)
+    assert rounds[0] == ["SELECT"] and rounds[1].count("INSERT") == 2000
+    assert rounds[2:4] == [["SELECT"], ["SELECT"]]
+    with sessions() as db:
+        fresh = db.scalars(select(EvaluationJob).where(
+            EvaluationJob.resource_id != "s", EvaluationJob.kind.in_(PUBLICATION_JOBS))).all()
+        assert {job.kind for job in fresh} >= {"score_export", "client_trace"}
+        assert all(job.fence == 1 and job.payload["export_status"] == "publication_failed" for job in fresh)
+        assert db.get(EvaluationJob, "score_export_0").fence == 0
