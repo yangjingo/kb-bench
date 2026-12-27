@@ -87,6 +87,48 @@ def _write_trace(client, run, submission_id, artifact_digest, trial, row, window
     return True
 
 
+def _approved_trace_query(*columns):
+    """Manual enqueue, startup recovery and actual delivery require the same pinned evidence."""
+    submission = EvaluationSubmission
+    return (select(*columns).select_from(submission)
+            .join(EvaluationPlan, EvaluationPlan.id == submission.plan_id)
+            .outerjoin(SubmissionArtifact, (SubmissionArtifact.submission_id == submission.id)
+                       & (SubmissionArtifact.tenant == submission.tenant))
+            .outerjoin(AssessmentSet, (AssessmentSet.id == submission.reviewed_set_id)
+                       & (AssessmentSet.submission_id == submission.id))
+            .where(submission.evaluation_id.is_(None), submission.review_status == "verified",
+                   submission.trust_level == "server_verified", submission.reviewed_set_id != "",
+                   EvaluationPlan.snapshot["visibility"].as_string() == "public",
+                   func.coalesce(EvaluationPlan.snapshot["tenant"].as_string(), "local") == submission.tenant))
+
+
+def _approved_trace_source(db, submission_id, *, expected_assessment_id=None, expected_revision=None):
+    query = _approved_trace_query(EvaluationSubmission, EvaluationPlan.snapshot, SubmissionArtifact, AssessmentSet)
+    query = query.where(EvaluationSubmission.id == submission_id)
+    if expected_revision is not None:
+        query = query.where(EvaluationSubmission.review_revision == expected_revision,
+                            EvaluationSubmission.reviewed_set_id == expected_assessment_id)
+    source = db.execute(query).one_or_none()
+    if source is None:
+        if expected_revision is not None:
+            return None  # Revoked or superseded. Do not retry the old decision.
+        raise ValueError("Trace import requires an approved public externally scored submission")
+    if source.SubmissionArtifact is None or source.AssessmentSet is None:
+        # Keep an approved job retryable if its matching sealed evidence is unavailable.
+        raise ValueError("The approved assessment or sealed submission artifact is unavailable")
+    return source
+
+
+def approved_trace_candidates(db):
+    query = _approved_trace_query(
+        EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, EvaluationSubmission.review_revision,
+        func.json_type(EvaluationPlan.snapshot, "$.judge") == "object", SubmissionArtifact.manifest)
+    query = query.where(SubmissionArtifact.submission_id.is_not(None), AssessmentSet.id.is_not(None))
+    for submission_id, assessment_id, revision, judged, manifest in db.execute(query):
+        if judged or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]):
+            yield submission_id, assessment_id, revision
+
+
 def publish_submission_traces(client, submission_id, *, session_factory=SessionLocal,
                               expected_assessment_id=None, expected_revision=None, lease_guard=None):
     from mlflow import set_tracking_uri
@@ -98,20 +140,11 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
     if lease_guard is not None:
         lease_guard()
     with session_factory.begin() as db:
-        submission = db.get(EvaluationSubmission, submission_id)
-        if expected_revision is not None and (submission is None or submission.review_revision != expected_revision
-                or submission.reviewed_set_id != expected_assessment_id or submission.review_status != "verified"):
+        source = _approved_trace_source(db, submission_id, expected_assessment_id=expected_assessment_id,
+                                        expected_revision=expected_revision)
+        if source is None:
             return None  # superseded or revoked before delivery
-        if (submission is None or submission.evaluation_id or submission.review_status != "verified"
-                or submission.trust_level != "server_verified" or not submission.reviewed_set_id):
-            raise ValueError("Trace import requires an approved externally scored submission")
-        snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-        if snapshot.get("visibility") != "public":
-            raise ValueError("Only public submissions are eligible for this trace import")
-        artifact = db.get(SubmissionArtifact, submission_id)
-        score = db.get(AssessmentSet, submission.reviewed_set_id)
-        if artifact is None or artifact.tenant != submission.tenant or score is None or score.submission_id != submission_id:
-            raise ValueError("The approved assessment or sealed submission artifact is unavailable")
+        submission, snapshot, artifact, score = source
         reference = BundleReference(plan_id=submission.plan_id, manifest_digest=manifest_digest(artifact.manifest),
                                     upload_id=submission.upload_id or "")
         try:
@@ -173,36 +206,20 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
 
 
 def publish_approved_client_traces(client, published=None, *, session_factory=SessionLocal):
-    # Judge plans can reconstruct each question and answer without a client trace file.
-    from .mlflow_score_runs import _rearm, _wake_backlog, drain_publication_queue, enqueue_publication
+    from .evaluation_queue import enqueue_publication
+    from .mlflow_score_runs import _rearm, drain_publication_queue
 
     published = set() if published is None else published
-    has_judge = func.json_type(EvaluationPlan.snapshot, "$.judge") == "object"
-    statement = (
-        select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id, EvaluationSubmission.review_revision,
-               has_judge, SubmissionArtifact.manifest)
-        .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
-        .join(EvaluationPlan, EvaluationPlan.id == EvaluationSubmission.plan_id)
-        .where(EvaluationSubmission.evaluation_id.is_(None),
-               EvaluationSubmission.review_status == "verified",
-               EvaluationSubmission.trust_level == "server_verified",
-               EvaluationPlan.snapshot["visibility"].as_string() == "public")
-    )
-    with session_factory() as db:
-        pending = [(submission_id, assessment_id, revision)
-                   for submission_id, assessment_id, revision, judged, manifest in db.execute(statement)
-                   if (submission_id, assessment_id) not in published
-                   and (judged or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]))]
-    if not pending:
-        return 0
     jobs = []
     with session_factory.begin() as db:
-        for submission_id, assessment_id, revision in pending:
+        for submission_id, assessment_id, revision in approved_trace_candidates(db):
+            if (submission_id, assessment_id) in published:
+                continue
             job_id = enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
             jobs.append((submission_id, assessment_id, job_id))
-        _rearm(db, [job_id for _, _, job_id in jobs])
-        # 手动补同步同时唤醒该提交积压的评分与事件作业，仍由同一个消费入口按序处理。
-        _wake_backlog(db, [submission_id for submission_id, _, _ in jobs])
+        if not jobs:
+            return 0
+        _rearm(db, [job_id for _, _, job_id in jobs], submission_ids=[sid for sid, _, _ in jobs])
     drain_publication_queue(client, session_factory=session_factory)
     total = 0
     with session_factory() as db:

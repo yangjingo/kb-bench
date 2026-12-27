@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -16,14 +16,13 @@ from math import isfinite
 from sqlalchemy import and_, or_, select, update
 
 from src.kb_core.identity import digest
-from src.kb_core.trace_protocol import CLIENT_TRACE_PATH
 
 from .db import SessionLocal
 from .evaluation_service import attempt_observations, comparison_conditions, summarize_resources
 from .models import (
-    Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact,
+    Assessment, AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission,
 )
-from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, finish
+from .evaluation_queue import PUBLICATION_JOBS, claim, defer_publication, enqueue_publication, fenced, finish
 
 
 log = logging.getLogger(__name__)
@@ -385,33 +384,19 @@ def sync_judgements(db, client, run, submission_id, *, trace_id=None):
         page = traces.token
 
 
-def _rearm(db, job_ids, *, now=None):
-    """手动补同步立即重试同一持久作业；保留活跃消费者的租约与 fence。"""
+def _rearm(db, job_ids, *, submission_ids=(), now=None):
+    """Wake queued or expired publications. Replay completed jobs only when explicitly targeted."""
+    if not job_ids:
+        return
     now = now or datetime.now(timezone.utc)
-    identifiers = [identifier for identifier in job_ids if identifier]
-    if identifiers:
-        db.execute(update(EvaluationJob).where(
-            EvaluationJob.id.in_(identifiers),
-            or_(EvaluationJob.status.in_(("queued", "completed")),
-                and_(EvaluationJob.status == "running",
-                     or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now))),
-        )
-                   .values(status="queued", lease_until=None))
-    return identifiers
-
-
-def _wake_backlog(db, submission_ids, *, now=None):
-    """只唤醒排队/失败退避/租约过期的发布作业；不重放已完成事件，不抢占活跃消费者。"""
-    now = now or datetime.now(timezone.utc)
-    identifiers = sorted({identifier for identifier in submission_ids if identifier})
-    if identifiers:
-        db.execute(update(EvaluationJob).where(
-            EvaluationJob.resource_id.in_(identifiers),
-            EvaluationJob.kind.in_(PUBLICATION_JOBS),
-            or_(EvaluationJob.status == "queued",
-                and_(EvaluationJob.status == "running",
-                     or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now))),
-        ).values(status="queued", lease_until=None))
+    selected = EvaluationJob.id.in_(job_ids)
+    scope = selected | EvaluationJob.resource_id.in_(set(submission_ids)) if submission_ids else selected
+    expired = and_(EvaluationJob.status == "running",
+                   or_(EvaluationJob.lease_until.is_(None), EvaluationJob.lease_until <= now))
+    db.execute(update(EvaluationJob).where(
+        EvaluationJob.kind.in_(PUBLICATION_JOBS), scope,
+        or_(EvaluationJob.status == "queued", expired, and_(selected, EvaluationJob.status == "completed")),
+    ).values(status="queued", lease_until=None))
 
 
 def drain_publication_queue(client, *, session_factory=SessionLocal, limit=None):
@@ -438,10 +423,7 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
                 continue
             targets.append((assessment_id, submission_id))
             job_ids.append(enqueue_publication(db, "score_export", submission_id, assessment_id))
-        _rearm(db, job_ids)
-        if targets:
-            # 手动补同步是追补入口：同一提交积压的事件与 Trace 一并唤醒，按原作业顺序消费。
-            _wake_backlog(db, [submission_id for _, submission_id in targets])
+        _rearm(db, job_ids, submission_ids=[submission_id for _, submission_id in targets])
     if job_ids:
         drain_publication_queue(client, session_factory=session_factory)
     synchronized = 0
@@ -456,6 +438,8 @@ def publish_scores(client, published=None, *, session_factory=SessionLocal):
 
 def recover_publication_jobs(*, session_factory=SessionLocal):
     """One startup backfill for pre-outbox data; completed jobs remain completed."""
+    from .submission_tracing import approved_trace_candidates
+
     with session_factory.begin() as db:
         public = EvaluationPlan.snapshot["visibility"].as_string() == "public"
         scores = db.execute(select(AssessmentSet.id, EvaluationSubmission.id).select_from(AssessmentSet)
@@ -464,20 +448,8 @@ def recover_publication_jobs(*, session_factory=SessionLocal):
                             .where(public)).all()
         for assessment_id, submission_id in scores:
             enqueue_publication(db, "score_export", submission_id, assessment_id)
-        approved = db.execute(
-            select(EvaluationSubmission.id, EvaluationSubmission.reviewed_set_id,
-                   EvaluationSubmission.review_revision, EvaluationPlan.snapshot, SubmissionArtifact.manifest)
-            .join(EvaluationPlan)
-            .join(SubmissionArtifact, SubmissionArtifact.submission_id == EvaluationSubmission.id)
-            .where(public, EvaluationSubmission.evaluation_id.is_(None),
-                   EvaluationSubmission.review_status == "verified",
-                   EvaluationSubmission.trust_level == "server_verified",
-                   EvaluationSubmission.reviewed_set_id.is_not(None))
-        ).all()
-        for submission_id, assessment_id, revision, snapshot, manifest in approved:
-            # 无裁判且没有客户端 Trace 的产物提交没有可导出的 Trace，不再空转作业。
-            if "judge" in snapshot or any(item["path"] == CLIENT_TRACE_PATH for item in manifest["files"]):
-                enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
+        for submission_id, assessment_id, revision in approved_trace_candidates(db):
+            enqueue_publication(db, "client_trace", submission_id, assessment_id, revision=revision)
 
 
 class PublicationLeaseLost(Exception):
@@ -492,12 +464,8 @@ def _publication_lease(session_factory, job, lease_seconds):
     interval = max(0.05, lease_seconds / 3)
 
     def renew():
-        now = datetime.now(timezone.utc)
         with session_factory.begin() as db:
-            changed = db.execute(update(EvaluationJob).where(
-                EvaluationJob.id == job.id, EvaluationJob.fence == job.fence,
-                EvaluationJob.status == "running", EvaluationJob.lease_until > now,
-            ).values(lease_until=now + timedelta(seconds=lease_seconds))).rowcount
+            changed = fenced(db, job, lease_seconds=lease_seconds)
         if not changed:
             lost.set()
             return False
@@ -545,30 +513,12 @@ def run_publication_once(client, *, session_factory=SessionLocal):
         clean_payload = {key: value for key, value in job.payload.items()
                          if key not in {"export_status", "last_error"}}
         with session_factory.begin() as db:
-            db.execute(update(EvaluationJob).where(
-                EvaluationJob.id == job.id, EvaluationJob.fence == job.fence,
-                EvaluationJob.status == "running",
-            ).values(payload=clean_payload))
+            if not fenced(db, job, lease_seconds=lease_seconds, payload=clean_payload):
+                return True
     try:
         with _publication_lease(session_factory, job, lease_seconds) as lease_check:
             result = {"export_status": "skipped"}
-            with session_factory.begin() as db:
-                submission = db.get(EvaluationSubmission, job.resource_id)
-                snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-                public = snapshot["visibility"] == "public"
-                if public and job.kind == "run_event" and "judge" in snapshot:
-                    lease_check()
-                    result = _publish_event(db, client, submission, snapshot, job)
-                if public and job.kind == "score_export":
-                    score = db.get(AssessmentSet, job.payload["assessment_set_id"])
-                    if score.submission_id != submission.id:
-                        raise ValueError("assessment belongs to a different submission")
-                    lease_check()
-                    target = _publish(db, client, score, submission, snapshot)
-                    if not target:
-                        raise RuntimeError("MLflow score experiment unavailable")
-                    result = {"export_status": "exported", "mlflow_run_id": target}
-            if public and job.kind == "client_trace":
+            if job.kind == "client_trace":
                 published = publish_submission_traces(
                     client, job.resource_id, session_factory=session_factory,
                     expected_assessment_id=job.payload["assessment_set_id"],
@@ -579,6 +529,23 @@ def run_publication_once(client, *, session_factory=SessionLocal):
                     result = {"export_status": "exported", "mlflow_run_id": published["run_id"],
                               "observed_trials": published["client_trace_observed_trials"],
                               "exported_traces": published["exported_traces"], "publication": published}
+            else:
+                with session_factory.begin() as db:
+                    submission = db.get(EvaluationSubmission, job.resource_id)
+                    snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
+                    public = snapshot["visibility"] == "public"
+                    if public and job.kind == "run_event" and "judge" in snapshot:
+                        lease_check()
+                        result = _publish_event(db, client, submission, snapshot, job)
+                    if public and job.kind == "score_export":
+                        score = db.get(AssessmentSet, job.payload["assessment_set_id"])
+                        if score.submission_id != submission.id:
+                            raise ValueError("assessment belongs to a different submission")
+                        lease_check()
+                        target = _publish(db, client, score, submission, snapshot)
+                        if not target:
+                            raise RuntimeError("MLflow score experiment unavailable")
+                        result = {"export_status": "exported", "mlflow_run_id": target}
             with session_factory.begin() as db:
                 payload = {**job.payload, **result}
                 payload.pop("last_error", None)
@@ -595,18 +562,10 @@ def run_publication_once(client, *, session_factory=SessionLocal):
 
 def export_traces_now(client, submission_id, *, session_factory=SessionLocal):
     """命令行为指定提交补导出 Trace，同样投递到持久队列并由消费者执行。"""
+    from .submission_tracing import _approved_trace_source
+
     with session_factory.begin() as db:
-        submission = db.get(EvaluationSubmission, submission_id)
-        if (submission is None or submission.evaluation_id or submission.review_status != "verified"
-                or submission.trust_level != "server_verified" or not submission.reviewed_set_id):
-            raise ValueError("Trace import requires an approved externally scored submission")
-        snapshot = db.get(EvaluationPlan, submission.plan_id).snapshot
-        if snapshot.get("visibility") != "public":
-            raise ValueError("Only public submissions are eligible for this trace import")
-        artifact = db.get(SubmissionArtifact, submission_id)
-        score = db.get(AssessmentSet, submission.reviewed_set_id)
-        if artifact is None or artifact.tenant != submission.tenant or score is None or score.submission_id != submission_id:
-            raise ValueError("The approved assessment or sealed submission artifact is unavailable")
+        submission, _, _, score = _approved_trace_source(db, submission_id)
         job_id = enqueue_publication(db, "client_trace", submission_id, score.id, revision=submission.review_revision)
         _rearm(db, [job_id])
     drain_publication_queue(client, session_factory=session_factory)

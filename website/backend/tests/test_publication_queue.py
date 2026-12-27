@@ -680,3 +680,46 @@ def test_watch_retries_startup_then_only_polls_durable_jobs(evaluation_store, mo
         assert {job.kind for job in fresh} >= {"score_export", "client_trace"}
         assert all(job.fence == 1 and job.payload["export_status"] == "publication_failed" for job in fresh)
         assert db.get(EvaluationJob, "score_export_0").fence == 0
+
+
+@pytest.mark.parametrize("invalid", ["plan_tenant", "artifact_tenant", "missing", "other_score", "hidden"])
+def test_trace_eligibility_is_shared_by_manual_recovery_and_delivery(evaluation_store, monkeypatch, invalid):
+    from types import SimpleNamespace
+
+    import mlflow
+
+    from app.mlflow_score_runs import export_traces_now, run_publication_once
+    from app.models import SubmissionArtifact
+    from app.submission_tracing import approved_trace_candidates
+
+    client, auth, sessions = evaluation_store
+    _, plan, sid, _ = _approved_submission(client, auth, sessions, tasks=(0,))
+    with sessions.begin() as db:
+        for job in db.scalars(select(EvaluationJob).where(EvaluationJob.kind.in_(PUBLICATION_JOBS))):
+            if job.kind == "client_trace":
+                trace = job
+            else:
+                job.status = "completed"
+        artifact = db.get(SubmissionArtifact, sid)
+        if invalid == "artifact_tenant":
+            artifact.tenant = "foreign"
+        elif invalid == "missing":
+            db.delete(artifact)
+        elif invalid == "other_score":
+            db.get(AssessmentSet, trace.payload["assessment_set_id"]).submission_id = "other"
+        else:
+            frozen = db.get(EvaluationPlan, plan["plan_id"])
+            change = {"visibility": "hidden"} if invalid == "hidden" else {"tenant": "foreign"}
+            frozen.snapshot = {**frozen.snapshot, **change}
+    tracking = SimpleNamespace(tracking_uri="http://tracking.invalid")
+    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda _: None)
+    with pytest.raises(ValueError, match="approved"):
+        export_traces_now(tracking, sid, session_factory=sessions)
+    with sessions() as db:
+        assert not list(approved_trace_candidates(db))
+    assert run_publication_once(tracking, session_factory=sessions)
+    state = _job_state(sessions, trace.id)
+    if invalid in {"hidden", "plan_tenant"}:
+        assert state["status"] == "completed" and state["payload"]["export_status"] == "skipped"
+    else:
+        assert state["status"] == "queued" and state["payload"]["last_error"] == "ValueError"
