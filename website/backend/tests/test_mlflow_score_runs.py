@@ -249,7 +249,11 @@ def test_active_creator_renews_claim_across_ttl(business_db, monkeypatch):
 
     active_claim = _claim_row(engine, key)
     assert active_claim is not None and active_claim[0] and active_claim[1] is None
-    assert active_claim[2] is None
+    assert active_claim[2] is not None, "creation intent must be durable before create_run"
+    with engine.connect() as connection:
+        renewed_at = connection.exec_driver_sql(
+            "SELECT claimed_at FROM mlflow_run_claims WHERE key = ?", (key,)).scalar_one()
+    assert renewed_at > active_claim[2], "heartbeat must renew while create_run is blocked"
     waiter = threading.Thread(target=consume, args=("b",))
     waiter.start()
     time.sleep(0.6)  # 旧实现中 B 会在此窗口内接管并进入 create_run。
@@ -287,6 +291,9 @@ def test_stale_owner_cannot_overwrite_or_release_new_claim(business_db):
     assert mlflow_score_runs._record_claim(engine, key, "owner-b", "run-b") is True
     assert _claim_row(engine, key) == ("owner-b", "run-b", None)
 
+    # 等待者可能先于创建者完成对账。相同 ID 可重复确认，不允许换成其他 ID。
+    assert mlflow_score_runs._record_claim(engine, key, "owner-b", "run-b") is True
+    assert mlflow_score_runs._record_claim(engine, key, "owner-b", "run-other") is False
     # B 已记录结果后，A 的迟到操作仍不能删除或覆盖。
     assert mlflow_score_runs._release_claim(engine, key, "owner-a") is False
     assert mlflow_score_runs._record_claim(engine, key, "owner-a", "run-a") is False
@@ -351,14 +358,15 @@ def test_stale_empty_lookup_cannot_create_after_ownership_loss(business_db):
     assert [run.info.run_id for run in client.runs[key]] == [run_b.info.run_id]
 
 
-def test_timed_out_create_reconciles_without_duplicate_run(business_db, monkeypatch):
+@pytest.mark.parametrize("error", [TimeoutError("mlflow create timed out"), ValueError("invalid response")])
+def test_uncertain_create_reconciles_without_duplicate_run(business_db, monkeypatch, error):
     """create 结果未知时保留 pending claim：只按 key 对账，恢复可见后回写原 Run。"""
     engine, sessions = business_db
     monkeypatch.setattr(mlflow_score_runs, "WAIT_DEADLINE_S", 0.4)
     monkeypatch.setattr(mlflow_score_runs, "POLL_INTERVAL_S", 0.05)
     key = _identity("tenant-a", "sub_1", SNAPSHOT, SCORE)[1]
-    client = FakeClient(raise_after_create=TimeoutError("mlflow create timed out"))
-    with pytest.raises(TimeoutError):
+    client = FakeClient(raise_after_create=error)
+    with pytest.raises(type(error)):
         _consume(sessions, client)
     assert client.create_calls == 1
     assert len(client.created) == 1
@@ -382,3 +390,48 @@ def test_timed_out_create_reconciles_without_duplicate_run(business_db, monkeypa
     assert len(client.created) == 1
     assert [run.info.run_id for run in client.runs[key]] == [run_id]
     assert _claim_row(engine, key) == (owner, run_id, None)
+
+
+def test_failed_writeback_preserves_remote_run(business_db, monkeypatch):
+    """远端已创建，本地首次回写失败且查询暂不可见，也只能对账。"""
+    engine, sessions = business_db
+    client = FakeClient()
+    key = _identity("tenant-a", "sub_1", SNAPSHOT, SCORE)[1]
+
+    def fail_writeback(*args):
+        raise OSError("registry write failed")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(mlflow_score_runs, "_record_claim", fail_writeback)
+        with pytest.raises(OSError, match="registry write failed"):
+            _consume(sessions, client)
+
+    # 即使租期过去，前两次查询为空也不能触发第二次 create。
+    with engine.begin() as connection:
+        connection.exec_driver_sql("UPDATE mlflow_run_claims SET claimed_at = 0 WHERE key = ?", (key,))
+    monkeypatch.setattr(mlflow_score_runs, "POLL_INTERVAL_S", 0.01)
+    client.hidden_lookups = 2
+    recovered = _consume(sessions, client)
+    assert client.create_calls == 1
+    assert recovered.info.run_id == client.created[0].info.run_id
+    assert _claim_row(engine, key)[1:] == (recovered.info.run_id, None)
+
+
+def test_permission_denied_allows_create_after_access_restored(business_db, monkeypatch):
+    from mlflow.exceptions import RestException
+
+    engine, sessions = business_db
+    client = FakeClient()
+    key = _identity("tenant-a", "sub_1", SNAPSHOT, SCORE)[1]
+
+    def deny(*args, **kwargs):
+        raise RestException({"error_code": "PERMISSION_DENIED", "message": "write denied"})
+
+    with monkeypatch.context() as fault:
+        fault.setattr(client, "create_run", deny)
+        with pytest.raises(RestException):
+            _consume(sessions, client)
+    assert _claim_row(engine, key) is None
+    run = _consume(sessions, client)
+    assert _consume(sessions, client).info.run_id == run.info.run_id
+    assert client.create_calls == 1

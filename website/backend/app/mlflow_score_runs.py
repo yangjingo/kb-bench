@@ -127,38 +127,25 @@ def _claim_creation(engine, key, owner):
         return "waiting", None
 
 
-def _verify_owner(engine, key, owner):
-    """创建 Run 前在同一短事务里确认 owner 未失租并续租；返回当前状态。"""
-    cutoff = time.time() - CLAIM_TTL_S
-    now = time.time()
+def _begin_create(engine, key, owner):
+    """发送前原子校验租约并持久化创建意图，进程退出或回写失败时只按原键对账。"""
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        row = connection.exec_driver_sql(
-            "SELECT claimed_at, run_id, owner, pending_since FROM mlflow_run_claims WHERE key = ?",
-            (key,)).fetchone()
-        if row is None:
-            return "missing", None
-        claimed_at, run_id, current_owner, pending_since = row
-        if run_id:
-            return "recorded", run_id
-        if pending_since is not None:
-            return "reconcile", current_owner
-        if current_owner != owner:
-            return "lost", None
-        if claimed_at < cutoff:
-            return "expired", None
-        connection.exec_driver_sql(
-            "UPDATE mlflow_run_claims SET claimed_at = ? "
-            "WHERE key = ? AND owner = ? AND run_id IS NULL", (now, key, owner))
-        return "owner", None
+        now = time.time()
+        return connection.exec_driver_sql(
+            "UPDATE mlflow_run_claims SET claimed_at = ?, pending_since = ? "
+            "WHERE key = ? AND owner = ? AND claimed_at >= ? "
+            "AND run_id IS NULL AND pending_since IS NULL",
+            (now, now, key, owner, now - CLAIM_TTL_S)).rowcount == 1
 
 
 def _record_claim(engine, key, owner, run_id):
+    # 等待者可能已按 key 对账并回填同一个 Run。
     with engine.begin() as connection:
         return connection.exec_driver_sql(
             "UPDATE mlflow_run_claims SET run_id = ?, claimed_at = ?, pending_since = NULL "
-            "WHERE key = ? AND owner = ? AND run_id IS NULL",
-            (run_id, time.time(), key, owner)).rowcount == 1
+            "WHERE key = ? AND owner = ? AND (run_id IS NULL OR run_id = ?)",
+            (run_id, time.time(), key, owner, run_id)).rowcount == 1
 
 
 def _record_found_run(engine, key, run_id):
@@ -176,28 +163,25 @@ def _record_found_run(engine, key, run_id):
         return changed == 1
 
 
-def _release_claim(engine, key, owner):
-    """创建失败时归还选举权；已记录 run_id 的行保留供崩溃恢复查回。"""
+def _release_claim(engine, key, owner, *, rejected=False):
+    """只释放未发出或已明确拒绝的请求，保留结果未知的创建意图。"""
     with engine.begin() as connection:
         return connection.exec_driver_sql(
             "DELETE FROM mlflow_run_claims WHERE key = ? AND owner = ? "
-            "AND run_id IS NULL AND pending_since IS NULL",
-            (key, owner)).rowcount == 1
+            "AND run_id IS NULL AND (pending_since IS NULL OR ?)",
+            (key, owner, rejected)).rowcount == 1
 
 
-def _mark_uncertain(engine, key, owner):
-    """创建请求可能已发出但结果未知：保留 claim 等待按 key 对账，禁止再次创建。"""
-    now = time.time()
-    with engine.begin() as connection:
-        return connection.exec_driver_sql(
-            "UPDATE mlflow_run_claims SET pending_since = ?, claimed_at = ? "
-            "WHERE key = ? AND owner = ? AND run_id IS NULL",
-            (now, now, key, owner)).rowcount == 1
+def _creation_rejected(error):
+    from mlflow.exceptions import MlflowException
 
-
-def _creation_outcome_unknown(error):
-    # 本地参数错误不可能已经发到远端；其余异常都可能发生在远端接受之后。
-    return not isinstance(error, (TypeError, ValueError, KeyError))
+    # 响应解析错误也可能是 ValueError。仅凭异常类型不能断定远端未创建。
+    return isinstance(error, ConnectionRefusedError) or (
+        isinstance(error, MlflowException) and error.error_code in {
+            "PERMISSION_DENIED", "UNAUTHENTICATED", "INVALID_PARAMETER_VALUE",
+            "RESOURCE_DOES_NOT_EXIST",
+        }
+    )
 
 
 @contextmanager
@@ -264,30 +248,26 @@ def submission_run(db, client, tenant, submission_id, snapshot, evaluation_id=No
                         if not _record_claim(engine, key, owner, run.info.run_id):
                             _record_found_run(engine, key, run.info.run_id)
                         return run
-                    if lost.is_set():
-                        continue
-                    verified, recorded = _verify_owner(engine, key, owner)
-                    if verified == "recorded":
-                        return client.get_run(recorded)
-                    if verified != "owner":
-                        continue
                     tags = {"kb_score_key": key, "kb_submission_id": submission_id}
                     if evaluation_id:
                         tags["kb_evaluation_id"] = evaluation_id
                     config = snapshot["agent_config"]
                     title = f'{submission_id} · {config["harness"]["name"]} × {config["model"]["name"]}'
-                    try:
-                        run = client.create_run(experiment, run_name=title, tags=tags)
-                    except BaseException as error:
-                        if _creation_outcome_unknown(error):
-                            _mark_uncertain(engine, key, owner)
-                        raise
-                    if not _record_claim(engine, key, owner, run.info.run_id):
-                        raise RuntimeError("MLflow Run 创建所有权已失效")
-                    return run
+                    if lost.is_set() or not _begin_create(engine, key, owner):
+                        continue
                 except BaseException:
                     _release_claim(engine, key, owner)
                     raise
+
+                try:
+                    run = client.create_run(experiment, run_name=title, tags=tags)
+                except Exception as error:
+                    if _creation_rejected(error):
+                        _release_claim(engine, key, owner, rejected=True)
+                    raise
+                if not _record_claim(engine, key, owner, run.info.run_id):
+                    raise RuntimeError("MLflow Run 创建所有权已失效")
+                return run
         # 其他进程正在创建：轮询远端结果，不占用任何 SQLite 写锁。
         if time.monotonic() > deadline:
             raise TimeoutError(f"另一发布进程正在创建 MLflow Run（{key}）")
