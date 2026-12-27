@@ -155,8 +155,9 @@ def _board_conditions(snapshot, trust_level, rules_digest):
     return conditions
 
 
-def _submissions(principal, snapshot=EvaluationPlan.snapshot):
-    query = (select(EvaluationSubmission, snapshot).join(EvaluationPlan)
+def _submissions(principal, *columns):
+    query = (select(*(columns or (EvaluationSubmission, EvaluationPlan.snapshot)))
+             .select_from(EvaluationSubmission).join(EvaluationPlan)
              .where(EvaluationSubmission.tenant == principal.tenant))
     if not principal.has("submission:review"):
         query = query.where(EvaluationSubmission.actor == principal.actor)
@@ -178,23 +179,27 @@ def _views(principal):
     error = (select(EvaluationJob.payload).where(EvaluationJob.resource_id == submission.id,
                                                  EvaluationJob.kind.in_(SCORING_JOBS))
              .order_by(EvaluationJob.created_at.desc()).limit(1).scalar_subquery())
-    return (_submissions(principal, PLAN_METADATA).add_columns(
-        AssessmentSet, SubmissionArtifact.submission_id,
-        case((submission.scoring_status == "pending", active_scoring(submission.id))),
-        case((submission.scoring_status.in_(("retrying", "manual_review", "failed")), error)),
+    return (_submissions(
+        principal, submission.id, submission.plan_id, submission.evaluation_id, submission.scoring_status,
+        submission.trust_level, submission.source, submission.review_status, submission.review_revision,
+        submission.reviewed_set_id, PLAN_METADATA.label("snapshot"), AssessmentSet.id.label("assessment_set_id"),
+        AssessmentSet.summary, SubmissionArtifact.submission_id.label("artifact_id"),
+        case((submission.scoring_status == "pending", active_scoring(submission.id))).label("active"),
+        case((submission.scoring_status.in_(("retrying", "manual_review", "failed")), error)).label("payload"),
     ).outerjoin(AssessmentSet, AssessmentSet.id == latest_assessment_id(submission.id))
      .outerjoin(SubmissionArtifact, (SubmissionArtifact.submission_id == submission.id)
                 & (SubmissionArtifact.tenant == submission.tenant)))
 
 
-def _view(row, latest, active, payload):
-    details = {k: payload[k] for k in ("judge_error", "task_id", "repeat_index") if payload and k in payload}
+def _view(row):
+    payload = row.payload or {}
+    details = {k: payload[k] for k in ("judge_error", "task_id", "repeat_index") if k in payload}
     return {
         **details, "submission_id": row.id, "plan_id": row.plan_id, "evaluation_id": row.evaluation_id,
-        "status": "scoring" if active else row.scoring_status, "score_source": row.trust_level, "source": row.source,
+        "status": "scoring" if row.active else row.scoring_status, "score_source": row.trust_level, "source": row.source,
         "review_status": row.review_status, "review_revision": row.review_revision,
-        "reviewed_set_id": row.reviewed_set_id, "assessment_set_id": latest.id if latest else None,
-        "summary": latest.summary if latest else None,
+        "reviewed_set_id": row.reviewed_set_id, "assessment_set_id": row.assessment_set_id,
+        "summary": row.summary,
     }
 
 
@@ -245,23 +250,25 @@ def list_submissions(status: str = "pending", cursor: str = "", limit: int = Que
         statement = statement.where(EvaluationSubmission.review_status == status)
     if submission_id is not None:
         statement = statement.where(EvaluationSubmission.id == submission_id)
-    items = [{**_view(row, latest, active, payload), "dataset": snapshot["dataset"], "visibility": snapshot.get("visibility", "public"),
-              "model": snapshot["agent_config"]["model"]["name"],
-              "harness": snapshot["agent_config"]["harness"]["name"],
-              "verifier_version": snapshot.get("verifier_version"),
-              "submission_kind": snapshot.get("submission_kind", "answer"),
-              "artifact_available": can_download and artifact_id is not None
-              and snapshot.get("visibility", "public") == "public"}
-             for row, snapshot, latest, artifact_id, active, payload in db.execute(statement.limit(limit + 1))]
+    items = []
+    for row in db.execute(statement.limit(limit + 1)):
+        snapshot = row.snapshot
+        visibility = snapshot.get("visibility", "public")
+        items.append({
+            **_view(row), "dataset": snapshot["dataset"], "visibility": visibility,
+            "model": snapshot["agent_config"]["model"]["name"], "harness": snapshot["agent_config"]["harness"]["name"],
+            "verifier_version": snapshot.get("verifier_version"), "submission_kind": snapshot.get("submission_kind", "answer"),
+            "artifact_available": can_download and row.artifact_id is not None and visibility == "public",
+        })
     return JSONResponse(page(items, cursor, limit, lambda item: item["submission_id"]))
 
 
 @router.get("/submissions/{submission_id}")
 def submission_status(submission_id: str, db=Depends(get_db), principal=Depends(authenticate)):
     require(principal, "eval:read")
-    row, snapshot, latest, _, active, payload, manifest = _submission(db, submission_id, principal, detail=True)
-    context = {key: snapshot.get(key) for key in ("dataset", "dataset_digest", "profile", "agent_config_id")}
-    return {**_view(row, latest, active, payload), **context, "content_digest": (manifest or {}).get("content_digest")}
+    row = _submission(db, submission_id, principal, detail=True)
+    context = {key: row.snapshot.get(key) for key in ("dataset", "dataset_digest", "profile", "agent_config_id")}
+    return {**_view(row), **context, "content_digest": (row.manifest or {}).get("content_digest")}
 
 
 @router.get("/submissions/{submission_id}/artifact", response_class=Response,
