@@ -5,6 +5,7 @@ import os
 from functools import lru_cache
 
 from jsonschema import Draft202012Validator
+from sqlalchemy import event
 
 from app.export_openapi import contract
 from app.models import (
@@ -101,7 +102,23 @@ def test_review_preserves_nulls_error_fields_summary_and_artifact_permissions(ev
     assert pending["summary"] is pending["assessment_set_id"] is pending["verifier_version"] is None
     assert "judge_error" not in pending and "repeat_index" not in pending and not pending["artifact_available"]
     assert failed["judge_error"] == "request_failed" and failed["repeat_index"] == 0 and "private" not in failed
-    public, hidden = _page(client, "submissions", owner, cursor=first["next_cursor"])["items"]
+    loaded = []
+
+    def observe(target, _context):
+        loaded.append(type(target).__name__)
+
+    for model in (EvaluationSubmission, AssessmentSet):
+        event.listen(model, "load", observe)
+    try:
+        public, hidden = _page(client, "submissions", owner, cursor=first["next_cursor"])["items"]
+        detail = client.get("/api/v2/submissions/c", headers=owner)
+    finally:
+        for model in (EvaluationSubmission, AssessmentSet):
+            event.remove(model, "load", observe)
+    assert not loaded
+    assert detail.status_code == 200
+    assert detail.json()["summary"] == summary and detail.json()["assessment_set_id"] == "set_c"
+    assert "artifact_id" not in detail.json() and "manifest" not in detail.json()
     assert public["artifact_available"] and public["summary"] == summary
     assert not hidden["artifact_available"] and "coverage" not in hidden["summary"]
     assert _page(client, "submissions", reviewer, cursor="b")["items"] == [{**public, "artifact_available": False}]
