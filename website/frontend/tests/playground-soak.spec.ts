@@ -157,6 +157,8 @@ test("体验场固定回放", async ({ browser }) => {
         await page.waitForTimeout(0);
       }
       // 流式传输中真实滚轮上滚 → “回到底部”出现 → 点击回到最新 → 继续流完
+      // The final batch may still be waiting for the next browser frame.
+      await expect(page.locator("[data-slot=streaming-text]").last()).toContainText(chunk(chunks - 1));
       const box = await page.evaluate(() => {
         const viewports = [...document.querySelectorAll("[data-slot=conversation-viewport]")];
         const viewport = viewports.find(el => el.scrollHeight > el.clientHeight + 10) as HTMLElement | undefined;

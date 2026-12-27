@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { EvaluationAuthError, getEvaluationReport, getEvaluationTrace, type EvaluationReport as Report, type EvaluationTrace } from "../api/evaluation";
 import { useAuth } from "./AuthProvider";
 
@@ -118,7 +118,8 @@ function ReportResult({ access, onFailure }: { access: Access; onFailure: (error
   const [trace, setTrace] = useState<EvaluationTrace | Error>();
   const [limit, setLimit] = useState(displayCount);
 
-  useEffect(() => {
+  // Suspense may hide this route before unmount. Stop its requests as soon as it is hidden.
+  useLayoutEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
     function load() {
@@ -136,7 +137,7 @@ function ReportResult({ access, onFailure }: { access: Access; onFailure: (error
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [access, onFailure]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!target) return;
     const controller = new AbortController();
     getEvaluationTrace(access.evaluation, target.task_id, target.repeat_index, access.token, controller.signal)

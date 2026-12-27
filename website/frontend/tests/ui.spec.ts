@@ -203,7 +203,8 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
   });
 
   test("同一评测换令牌会丢弃迟到追踪，轮询遇到 401 清空报告并允许重试", async ({ page, context }) => {
-    await page.clock.install();
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     const calls: string[] = [];
     let release!: () => void;
     const late = new Promise<void>((resolve) => { release = resolve; });
@@ -254,9 +255,16 @@ test.describe("排行榜筛选交互（cannbench 式按钮组）", () => {
     await page.clock.fastForward(5000);
     await expect(report.getByText(/old-trace|t-first/)).toHaveCount(0);
     await expect(report.getByRole("button", { name: /查看追踪/ })).toHaveCount(0);
+    // Keep the next lazy route suspended to exercise hiding independently of unmount.
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/assets/Info-*.js", async route => { await pending; await route.continue(); });
     await submit("fixture-running");
     await expect(report.getByText("评测 执行中")).toBeVisible();
     await page.getByRole("navigation", { name: "主导航" }).getByText("常见问题").click();
+    await expect(page.getByRole("status").filter({ hasText: "加载中" })).toBeVisible();
+    await page.clock.fastForward(5000);
+    resume();
     await expect(report).toHaveCount(0);
     await page.clock.fastForward(5000);
     expect(calls).toEqual(["Bearer fixture-first", "Bearer fixture-expiring", "Bearer fixture-expiring",
