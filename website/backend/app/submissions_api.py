@@ -12,7 +12,6 @@ from sqlalchemy import JSON, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from typing_extensions import NotRequired, TypedDict
 
-from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
 
 from .api import _invalidate
@@ -20,7 +19,7 @@ from .dataset_service import audit, dataset_record, page
 from .db import get_db
 from .evaluation_admission import QUEUE_LIMIT_RESPONSE, lock_admission, require_queue_capacity
 from .evaluation_service import (
-    COMPARABLE, MAX_MANAGED_BUNDLE, BundleReference, verify_bundle, _frozen_bank, _identifier, comparison_conditions,
+    COMPARABLE, MAX_MANAGED_BUNDLE, verify_artifact, _frozen_bank, _identifier, comparison_conditions,
     attempt_observations, latest_assessment_id, load_artifact, require_active_plan, summarize_resources,
 )
 from .evaluation_auth import authenticate, fail, operation_id, require
@@ -316,11 +315,7 @@ def assessments(submission_id: str, response: Response, assessment_set_id: str =
             item.pop("reason", None)
     if show_answers and items:
         artifact = db.get(SubmissionArtifact, row.id)
-        if not artifact or artifact.tenant != row.tenant:
-            fail(404, "ARTIFACT_NOT_FOUND", "未找到该提交的封存答卷")
-        reference = BundleReference(plan_id=row.plan_id, upload_id=row.upload_id or "",
-                                    manifest_digest=manifest_digest(artifact.manifest))
-        trials = verify_bundle(load_artifact(artifact), reference, snapshot, limit=MAX_MANAGED_BUNDLE).trials
+        trials = verify_artifact(row, artifact, snapshot, limit=MAX_MANAGED_BUNDLE).trials
         bank = _frozen_bank(db, snapshot)
         for item in items:
             task, golden, _ = bank[item["task_id"]]

@@ -83,7 +83,7 @@ def latest_assessment(db, submission):
         return db.scalar(select(AssessmentSet).where(AssessmentSet.id == latest_assessment_id(submission.id)))
 
 
-def require_active_plan(snapshot):
+def require_active_plan(snapshot, *, check_expiry=False):
     artifact = snapshot.get("artifact")
     valid_artifact = artifact == {"version": ARTIFACT_VERIFIER, "path": ARTIFACT_PATH, "max_bytes": ARTIFACT_MAX_BYTES}
     if snapshot.get("retrieval_binding"):
@@ -91,6 +91,10 @@ def require_active_plan(snapshot):
     if (not ("judge" in snapshot or valid_artifact and digest(artifact) == snapshot["verifier_digest"])
             or snapshot["visibility"] != "public"):
         _fail(409, "PLAN_RETIRED", "旧计划仅供查询，请使用新的幂等键创建公开评测计划")
+    # 计划重放和历史重评允许过期，只有新作业和未受理的上传要求有效期。
+    expiry = snapshot.get("expires_at")
+    if check_expiry and expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
+        _fail(409, "PLAN_EXPIRED", "评测计划已过期")
 
 
 def _owned_plan(db, plan_id, principal, *, active=False, write=False):
@@ -101,10 +105,7 @@ def _owned_plan(db, plan_id, principal, *, active=False, write=False):
     if snapshot.get("visibility") == "hidden" and not principal.has("dataset:read"):
         _fail(404, "PLAN_NOT_FOUND", "未找到评测计划")
     if active:
-        require_active_plan(snapshot)
-    expiry = snapshot.get("expires_at")
-    if active and expiry and datetime.now(timezone.utc) >= datetime.fromisoformat(expiry):
-        _fail(409, "PLAN_EXPIRED", "评测计划已过期")
+        require_active_plan(snapshot, check_expiry=True)
     return snapshot
 
 
@@ -169,7 +170,7 @@ def _uploaded_archive(db, upload):
     if upload.archive is not None:
         return upload.archive
     artifact = db.get(SubmissionArtifact, upload.assessment["submission_id"]) if upload.assessment else None
-    if not artifact:
+    if not artifact or artifact.tenant != upload.request_data.get("tenant", "local"):
         _fail(404, "BUNDLE_NOT_FOUND", "未找到已封存的证据束")
     return load_artifact(artifact)
 
@@ -246,6 +247,14 @@ def verify_bundle(archive, reference, snapshot, *, limit=MAX_UPLOAD) -> Verified
     except (BadZipFile, KeyError, TypeError, ValueError, AttributeError, RuntimeError, RecursionError):
         _fail(422, "INVALID_BUNDLE", "证据束内容或作答格式无法读取")
     return VerifiedBundle(manifest, trials, traces)
+
+
+def verify_artifact(submission, artifact, snapshot, *, limit, upload_fallback="") -> VerifiedBundle:
+    if not artifact or artifact.tenant != submission.tenant or artifact.submission_id != submission.id:
+        _fail(404, "ARTIFACT_NOT_FOUND", "未找到该提交的封存答卷")
+    reference = BundleReference(plan_id=submission.plan_id, upload_id=submission.upload_id or upload_fallback,
+                                manifest_digest=manifest_digest(artifact.manifest))
+    return verify_bundle(load_artifact(artifact), reference, snapshot, limit=limit)
 
 
 def artifact_decision(payload, expected):
@@ -339,14 +348,13 @@ def scoring_inputs(db, submission):
     if snapshot.get("retrieval_binding"):
         _fail(409, "RETRIEVAL_REMOVED", "旧知识库检索计划仅供查询")
     artifact = db.get(SubmissionArtifact, submission.id)
-    upload = db.get(EvidenceUpload, submission.upload_id) if not artifact and submission.upload_id else None
-    if artifact or upload:
-        reference = BundleReference(plan_id=submission.plan_id, upload_id=submission.upload_id or submission.id,
-                                    manifest_digest=manifest_digest(artifact.manifest) if artifact
-                                    else upload.request_data["manifest_digest"])
-        archive = load_artifact(artifact) if artifact else _uploaded_archive(db, upload)
-        limit = MAX_MANAGED_BUNDLE if artifact and submission.source == "managed" else MAX_UPLOAD
-        trial_rows = verify_bundle(archive, reference, snapshot, limit=limit).trials
+    if artifact:
+        limit = MAX_MANAGED_BUNDLE if submission.source == "managed" else MAX_UPLOAD
+        trial_rows = verify_artifact(submission, artifact, snapshot, limit=limit, upload_fallback=submission.id).trials
+    elif submission.upload_id and (upload := db.get(EvidenceUpload, submission.upload_id)):
+        reference = BundleReference(plan_id=submission.plan_id, upload_id=upload.id,
+                                    manifest_digest=upload.request_data["manifest_digest"])
+        trial_rows = verify_bundle(_uploaded_archive(db, upload), reference, snapshot).trials
     else:
         rows = db.query(EvaluationTrial).filter_by(evaluation_id=submission.evaluation_id)
         trial_rows = {(row.task_id, row.repeat_index): row.outcome for row in rows if row.outcome is not None}

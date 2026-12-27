@@ -6,14 +6,13 @@ from datetime import timezone
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from src.kb_core.bundle import manifest_digest
 from src.kb_core.identity import digest
 from src.kb_core.model_observation import redact_model_observation
 from src.kb_core.trace_protocol import CLIENT_TRACE_PATH, trace_attempt, trace_timestamp_ns, validate_trace
 from src.kb_core.tracing import SPAN_KINDS
 
 from .db import SessionLocal
-from .evaluation_service import BundleReference, load_artifact, verify_bundle
+from .evaluation_service import MAX_UPLOAD, verify_artifact
 from .evaluation_tracing import trace_secrets, trial_io
 from .evidence_store import bundle_duration_ms
 from .models import AssessmentSet, EvaluationJob, EvaluationPlan, EvaluationSubmission, SubmissionArtifact
@@ -145,10 +144,8 @@ def publish_submission_traces(client, submission_id, *, session_factory=SessionL
         if source is None:
             return None  # superseded or revoked before delivery
         submission, snapshot, artifact, score = source
-        reference = BundleReference(plan_id=submission.plan_id, manifest_digest=manifest_digest(artifact.manifest),
-                                    upload_id=submission.upload_id or "")
         try:
-            evidence = verify_bundle(load_artifact(artifact), reference, snapshot)
+            evidence = verify_artifact(submission, artifact, snapshot, limit=MAX_UPLOAD)
             rows, records = evidence.trials, evidence.traces
         except HTTPException as error:
             raise ValueError("Unable to validate the sealed evidence against its frozen plan") from error
