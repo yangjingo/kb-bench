@@ -8,7 +8,7 @@
 
 **12 个 PR，分 5 轮推进。** 保留单容器、External Only、两类外部提交、历史授权读取、真实 Harness 体验场与 MLflow 手动比较。减少重复校验、无效查询和前端重复状态。代码基线为 [7329bd9](https://github.com/yangjingo/kb-bench/commit/7329bd9b54f38ea21d052da05847eedea79eff81)，生产有效行 12,323（后端 5,551、前端 4,387）。以下为计划与验收标准，勾选进度以 [第三阶段 #15](https://github.com/yangjingo/kb-bench/issues/15) 为准。
 
-建议从最新 `master` 为每项开短分支（如 `refactor/phase3-b1`），前置合入后同步并复测，逐个 PR 合回 `master`。旧分支 `refactor/astra-simplify` 的改动已随 [PR #13](https://github.com/yangjingo/kb-bench/pull/13) 合入，保留作第二阶段快照。
+建议从最新 `master` 为每项开短分支（如 `refactor/phase3-b1`），前置合入后同步并复测，逐个 PR 合回 `master`。`refactor/astra-simplify` 已通过 [PR #13](https://github.com/yangjingo/kb-bench/pull/13) 合入 `master`，远端分支已删除。第二阶段代码快照见 [7490100](https://github.com/yangjingo/kb-bench/tree/7490100261c81a0d3badc31765c67d097d64d239)。
 
 ### 并行顺序与合入依赖
 
