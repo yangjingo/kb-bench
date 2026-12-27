@@ -6,7 +6,7 @@
 
 本分支使用 `kb-bench:astra-external`，镜像与挂载的 `start.sh` 须来自同一版本。首次构建使用仓库原始脚本，配置密码后请勿将服务器上的脚本打包。
 
-升级前停止旧入口收件，清点未完成上传，在旧版完成或取消执行作业、处理 v1 待审直报，然后停写并按第 5 节备份。新容器启动时检查这两类遗留任务，发现未结记录即退出。请恢复旧镜像和对应脚本继续处理，勿直接删除数据库记录。v2 待审、评分与导出不阻塞切换。
+升级前停止旧入口收件，清点未完成上传，在旧版完成或取消执行作业、处理 v1 待审直报，然后停写并按第 5 节备份。新容器启动时复核执行、认证、取消中任务和 v1 待审，发现未结记录即退出。请恢复旧镜像和对应脚本继续处理，勿直接删除数据库记录。v2 待审、评分与导出不阻塞切换。
 
 ```bash
 docker build -f Dockerfile -t kb-bench:astra-external ..
@@ -131,19 +131,16 @@ docker compose stop
 
 ### 切换前只读清单与迁移演练
 
-升级前在**旧容器**上执行只读清单，分类输出执行与认证队列、取消中任务、v1/v2 待审、有效旧计划、未完成上传和导出积压。命令不改任何数据，可重复执行并留档：
+在新版本的 `docker/` 目录运行以下命令，目标为**正在运行的旧容器**。将新脚本从标准输入传入，脚本只依赖 Python 标准库和 SQLite JSON 支持，无需把新模块安装到旧镜像。确认 Compose 项目与挂载对应旧环境，数据库默认路径为 `/app/data/kb.db`，自定义路径请显式传入旧容器的 `KB_DB`。
 
 ```bash
-docker compose exec -T kb-bench python -c "
-import json
-from app.db import SessionLocal
-from app.evaluation_queue import external_cutover_report
-with SessionLocal() as db:
-    print(json.dumps(external_cutover_report(db), ensure_ascii=False, indent=2))
-"
+docker compose exec -T kb-bench python - < ../website/backend/app/cutover.py
 ```
 
-切换阻塞仅看三类：`execution_queue`、`certified_queue` 未清零，或 `v1_pending_reviews` 非零。新容器启动时自动复核并在受阻时打印同一份清单。v2 待审、评分、导出积压、有效旧计划（`active_local_plans`，有效期内仍可补交，过期后新建 external 计划）与未完成上传只作移交清单，不阻塞切换。
+脚本以只读模式在同一事务中输出脱敏计数。退出码 0 表示下列四项均为零，2 表示切换受阻。其他错误（包括文件、表或字段缺失）表示预检未完成，需核对旧版本与实际数据库路径。停收和排空后再次执行并保存结果，新容器启动会复核同一清单。
+
+- **阻断切换**　执行队列 `execution_queue`、认证队列 `certified_queue`、取消中运行 `cancelling_runs`、v1 待审直报 `v1_pending_reviews`。即使队列已空，也须等旧版处理完取消请求。
+- **移交记录**　未过期的 `active_local_plans` 与 `active_managed_plans` 分列。符合条件的 local 计划仍可补交，managed 计划仅供历史查询，不能恢复正式执行。未上传槽 `unfinished_uploads` 和已上传未提交 `uploaded_unsubmitted` 分列，排除已受理记录。v2 待审、评分和导出积压不阻断切换。
 
 **迁移演练**在隔离副本上覆盖三种状态，逐项记录脱敏计数：
 
