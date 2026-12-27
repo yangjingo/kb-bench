@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer,
+                        LargeBinary, String, Text, UniqueConstraint, func, literal_column)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -132,6 +133,12 @@ class DatasetTask(Base):
     public: Mapped[dict] = mapped_column(JSON)
     golden: Mapped[dict] = mapped_column(JSON, deferred=True)
     rules: Mapped[dict] = mapped_column(JSON, deferred=True)
+
+
+# SQLite matches expression indexes only when the JSON paths are SQL literals.
+PUBLIC_TASK_STATUS = func.json_extract(DatasetTask.public, literal_column("'$.status'"))
+PUBLIC_TASK_ID = func.json_extract(DatasetTask.public, literal_column("'$.id'"))
+Index("ix_dataset_tasks_public_cursor", DatasetTask.dataset_id, PUBLIC_TASK_STATUS, PUBLIC_TASK_ID)
 
 
 class EvaluationAuditEvent(Base):
