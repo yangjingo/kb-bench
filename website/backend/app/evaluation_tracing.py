@@ -203,6 +203,11 @@ def deliver_feedback(data):
     return assessment.assessment_id
 
 
+def _review_matches(submission, payload):
+    return (submission is not None and submission.review_revision == payload["review_revision"]
+            and submission.reviewed_set_id == payload["assessment_set"])
+
+
 def export_feedback(session_factory, job, exporter=deliver_feedback):
     with session_factory() as db:
         if not fenced(db, job):
@@ -210,7 +215,7 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
         payload = job.payload
         submission = db.get(EvaluationSubmission, payload["submission"])
         revision = payload["review_revision"]
-        if submission.review_revision != revision or submission.reviewed_set_id != payload["assessment_set"]:
+        if not _review_matches(submission, payload):
             finish(db, job)
             db.commit()
             return
@@ -230,12 +235,21 @@ def export_feedback(session_factory, job, exporter=deliver_feedback):
             "verifier_digest": assessment_set.verifier_digest,
             "value": {field: item.outcome[field] for field in ("pass", "score", "reason_code")},
         }
-        try:
-            target = exporter(data)
-        except Exception:
-            db.get(EvaluationJob, job.id).payload = {**payload, "export_status": "feedback_failed"}
-            db.commit()
-            return
+        db.commit()  # Release the SQLite writer before any remote I/O.
+
+    try:
+        target = exporter(data)
+    except Exception:
+        result = None  # Retry via deliver_feedback's remote review revision lookup.
+    else:
         result = {**payload, "mlflow_assessment_id": target, "export_status": "exported"}
-        if finish(db, job, payload=result):
-            db.commit()
+
+    # A fresh session avoids a stale identity map even with expire_on_commit=False.
+    with session_factory() as db:
+        if not fenced(db, job) or not _review_matches(db.get(EvaluationSubmission, payload["submission"]), payload):
+            return
+        if result is None:
+            db.get(EvaluationJob, job.id).payload = {**payload, "export_status": "feedback_failed"}
+        elif not finish(db, job, payload=result):
+            return
+        db.commit()
