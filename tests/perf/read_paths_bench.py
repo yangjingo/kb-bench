@@ -24,7 +24,9 @@ import tracemalloc
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+from recheck_concurrency import baseline_reference
+
+REPO = Path(os.environ.get("KB_PERF_TREE", Path(__file__).resolve().parents[2]))
 BACKEND = REPO / "website/backend"
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(BACKEND))
@@ -57,10 +59,10 @@ def build_client(engine):
     return TestClient(app)
 
 
-def seed(engine, scale, tenants, mixed):
+def seed(engine, scale, tenants, mixed, *, edge_cases=False):
     """固定合成夹具：N 已审核 + N 待审（均已评分，各一条评分集）+ 10N 道公开题。"""
     Base.metadata.create_all(engine)
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     dataset = {
         "id": DATASET, "track": "synthetic", "version": "one", "tenant": "local",
         "visibility": "public", "source_revision": "perf", "status": "frozen",
@@ -110,6 +112,17 @@ def seed(engine, scale, tenants, mixed):
                                 "coverage": {"submitted": 30, "expected": 30, "rate": 1.0}},
                     "created_at": created_at,
                 })
+                if edge_cases and review_status == "verified":
+                    if index in (0, 1):  # 旧记录未绑定可回退，已绑定记录仍用审核时评分
+                        if index == 0:
+                            submissions[-1]["reviewed_set_id"] = None
+                        sets.append({**sets[-1], "id": f"new_{submission_id}", "created_at": now})
+                    elif index == 2:
+                        plans[-1]["snapshot"].update(visibility="hidden", profile="certified", repeat_seeds=[42],
+                                                     scoring_rules_digest=DIGEST)
+                        submissions[-1]["trust_level"] = "certified"
+                    elif index == 3:
+                        submissions[-1]["review_status"] = "rejected"
     with engine.begin() as connection:
         connection.execute(DatasetVersion.__table__.insert().values(dataset))
         connection.execute(DatasetTask.__table__.insert(), tasks)
@@ -163,16 +176,22 @@ def measure(engine, name, request, rounds, samples):
             for _ in range(samples):
                 _cache.clear()
                 del statements[:]
-                tracemalloc.start()
                 started = time.perf_counter()
                 response = request()
                 elapsed_ms = (time.perf_counter() - started) * 1000
-                _, peak = tracemalloc.get_traced_memory()
-                tracemalloc.stop()
-                alloc_peak = max(alloc_peak, peak / 1024)
                 assert response.status_code == 200, f"{name} 返回 {response.status_code}"
                 latencies.append(elapsed_ms)
                 sql_counts.append(len(statements))
+            # 另跑分配测量，计时批次不启用 tracemalloc。
+            for _ in range(samples):
+                _cache.clear()
+                statements.clear()
+                tracemalloc.start()
+                try:
+                    assert request().status_code == 200
+                    alloc_peak = max(alloc_peak, tracemalloc.get_traced_memory()[1] / 1024)
+                finally:
+                    tracemalloc.stop()
         return {
             "sql_median": statistics.median(sql_counts), "p50_ms": round(statistics.median(latencies), 3),
             "p95_ms": round(sorted(latencies)[max(0, int(round(0.95 * len(latencies))) - 1)], 3),
@@ -182,15 +201,6 @@ def measure(engine, name, request, rounds, samples):
         }
     finally:
         event.remove(engine, "before_cursor_execute", count)
-
-
-def baseline_reference(scale):
-    source = Path(__file__).resolve().parent / "fixtures/read-8k-base.csv"
-    with source.open(encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream):
-            if int(row["pending"]) == scale and int(row["tasks"]) == 10 * scale:
-                return {"p95_ms_old": float(row["p95_ms_old"]), "p95_ms_new": float(row["p95_ms_new"])}
-    return {}
 
 
 def main() -> int:
@@ -223,10 +233,10 @@ def main() -> int:
                 seed_seconds = round(time.perf_counter() - started, 1)
                 for name in ("review", "groups", "entries", "tasks", "overview"):
                     metrics = measure(engine, name, requests[name], options.rounds, options.samples)
-                    metrics.update({"fixture": label, "pending": scale, "tasks": 10 * scale,
+                    metrics.update({"path": name, "fixture": label, "pending": scale, "tasks": 10 * scale,
                                     "tenants": tenants, "seed_seconds": seed_seconds})
                     metrics["sql_over_limit"] = metrics["sql_median"] > 3
-                    metrics["reference"] = baseline_reference(scale) if label == "base" else {}
+                    metrics["reference"] = baseline_reference(scale, name) if label == "base" else {}
                     rows.append(metrics)
                     if metrics["sql_over_limit"]:
                         failures.append(f"{label}/scale={scale}/{name}: {metrics['sql_median']} 条 SQL")
@@ -234,7 +244,7 @@ def main() -> int:
                 engine.dispose()
 
     target = options.out / "read-paths.csv"
-    fields = ("fixture", "pending", "tasks", "tenants", "sql_median", "sql_over_limit", "p50_ms", "p95_ms",
+    fields = ("path", "fixture", "pending", "tasks", "tenants", "sql_median", "sql_over_limit", "p50_ms", "p95_ms",
               "mean_ms", "throughput_rps", "alloc_peak_kb", "sha256", "reference")
     for row in rows:
         row["reference"] = json.dumps(row["reference"], ensure_ascii=False)
