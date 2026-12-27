@@ -119,9 +119,10 @@ def _update_owned(db, job, now, **changes):
     ) is not None
 
 
-def fenced(db, job, *, now=None):
+def fenced(db, job, *, now=None, lease_seconds=LEASE_SECONDS, payload=None):
     now = now or datetime.now(timezone.utc)
-    return _update_owned(db, job, now, lease_until=now + timedelta(seconds=LEASE_SECONDS))
+    changes = {"payload": payload} if payload is not None else {}
+    return _update_owned(db, job, now, lease_until=now + timedelta(seconds=lease_seconds), **changes)
 
 
 def finish(db, job, status="completed", *, now=None, payload=None):
