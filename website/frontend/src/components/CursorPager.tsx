@@ -8,11 +8,17 @@ export function usePages<T extends { next_cursor: string | null }>(
   const cursor = path.at(-1) ?? "";
   const result = useRequest(useCallback(() => load(cursor), [load, cursor]), onError);
   const next = result.failed ? null : result.data?.next_cursor;
+  function navigate(nextPath: string[]) {
+    // A refresh can retain this page. A different query or cursor must never show its rows.
+    result.setData(undefined);
+    setPath(nextPath);
+    if (nextPath.at(-1) === cursor) result.refresh();
+  }
   const navigation = {
     cursor, next, loading: result.loading,
-    first: () => setPath([""]),
-    previous: () => setPath(path.slice(0, -1)),
-    advance: () => next && setPath([...path, next]),
+    first: () => navigate([""]),
+    previous: () => navigate(path.slice(0, -1)),
+    advance: () => next && navigate([...path, next]),
   };
   return { ...result, navigation };
 }

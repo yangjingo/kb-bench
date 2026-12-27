@@ -209,20 +209,21 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
   const { data: page, loading, failed: loadFailed, refresh } = pages;
   const { busy, act, notice, setNotice } = useAction(onError, refresh);
 
+  const readOnly = busy || loading || loadFailed;
+
   function search(value: string) {
     const id = value.trim();
     setQuery(id);
     setSubmissionId(id);
     pages.navigation.first();
-    pages.setData(undefined);
     setNotice("");
     onError(null);
-    refresh();
   }
 
   const decisionNotice = (decision: string) => decision === "verify" ? "已通过审核" : "已驳回提交";
   function review(event: FormEvent<HTMLFormElement>, item: ReviewSubmission) {
     event.preventDefault();
+    if (readOnly) return;
     const button = (event.nativeEvent as SubmitEvent).submitter;
     const decision = button instanceof HTMLButtonElement && button.value === "reject" ? "reject" : "verify";
     const reason = String(new FormData(event.currentTarget).get("reason")).trim();
@@ -239,6 +240,7 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
   }
 
   function retryJudge(item: ReviewSubmission) {
+    if (readOnly) return;
     void act(async () => {
       await adminApi.retryJudge(item.submission_id, item.verifier_version);
       return "已提交重新评分";
@@ -312,7 +314,7 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
             </dl>}
             <div className="admin-actions">
               {item.status === "manual_review" && <button className="btn btn-ghost" type="button"
-                disabled={busy || loading} onClick={() => retryJudge(item)}>整份重新评分</button>}
+                disabled={readOnly} onClick={() => retryJudge(item)}>整份重新评分</button>}
               {item.evaluation_id && <Link className="board-report-link"
                 to={`/leaderboard?evaluation=${encodeURIComponent(item.evaluation_id)}#evaluation-report`}>评测报告</Link>}
               {canDownload && <a className="board-report-link"
@@ -327,8 +329,8 @@ function PendingManager({ onError }: { onError: (error: unknown) => void }) {
               <form className="admin-form" onSubmit={(event) => review(event, item)}>
                 <label>审核理由<textarea name="reason" maxLength={4096} rows={2} required /></label>
                 <div className="admin-actions">
-                  <button className="btn btn-primary" type="submit" value="verify" disabled={busy || loading}>通过审核</button>
-                  <button className="btn btn-ghost" type="submit" value="reject" disabled={busy || loading}>驳回</button>
+                  <button className="btn btn-primary" type="submit" value="verify" disabled={readOnly}>通过审核</button>
+                  <button className="btn btn-ghost" type="submit" value="reject" disabled={readOnly}>驳回</button>
                 </div>
               </form>
               </details>
