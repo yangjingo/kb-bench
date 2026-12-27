@@ -22,15 +22,20 @@ async function getPublicBoardData<T>(path: string): Promise<T> {
   return response.json();
 }
 
+export class EvaluationAuthError extends Error {}
+
 async function getEvaluationData<T>(path: string, token: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v2${path}`, {
+    credentials: token ? "omit" : "same-origin",
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     cache: "no-store",
     signal,
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new Error(data?.error?.message ?? `请求失败（${response.status}）`);
+    const message = data?.error?.message ?? `请求失败（${response.status}）`;
+    if (response.status === 401) throw new EvaluationAuthError(message);
+    throw new Error(message);
   }
   return response.json();
 }

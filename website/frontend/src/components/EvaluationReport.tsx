@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { getEvaluationReport, getEvaluationTrace, type EvaluationReport as Report, type EvaluationTrace } from "../api/evaluation";
+import { EvaluationAuthError, getEvaluationReport, getEvaluationTrace, type EvaluationReport as Report, type EvaluationTrace } from "../api/evaluation";
 import { useAuth } from "./AuthProvider";
 
 type FailedTrial = NonNullable<Report["failed_trials"]>[number];
@@ -70,27 +70,58 @@ function TraceAttempts({ trace }: { trace: EvaluationTrace }) {
   );
 }
 
+type Access = { evaluation: string; token: string; request: number };
+
 export default function EvaluationReport({ initialEvaluation }: { initialEvaluation: string }) {
   const { user } = useAuth();
+  const identity = JSON.stringify([user?.tenant, user?.username]);
+  return <ReportForm key={identity} initialEvaluation={initialEvaluation} signedIn={!!user} />;
+}
+
+function ReportForm({ initialEvaluation, signedIn }: { initialEvaluation: string; signedIn: boolean }) {
   const section = useRef<HTMLElement>(null);
-  const [access, setAccess] = useState<{ evaluation: string; token: string }>();
-  const [report, setReport] = useState<Report>();
-  const [error, setError] = useState("");
-  const [target, setTarget] = useState<FailedTrial>();
-  const [trace, setTrace] = useState<EvaluationTrace>();
-  const [traceError, setTraceError] = useState("");
-  const [limit, setLimit] = useState(displayCount);
+  const [access, setAccess] = useState<Access | Error>();
 
   useEffect(() => {
     section.current?.focus();
   }, [initialEvaluation]);
 
+  function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.namedItem("token") as HTMLInputElement;
+    const evaluation = String(new FormData(form).get("evaluation") ?? "").trim();
+    const token = input.value.trim();
+    if (!evaluation || (!token && !signedIn)) return;
+    input.value = "";
+    // A new submission always owns fresh state, even for the same ID. Keep credentials out of keys.
+    setAccess((prev) => ({ evaluation, token, request: prev && !(prev instanceof Error) ? prev.request + 1 : 1 }));
+  }
+
+  return (
+    <section id="evaluation-report" ref={section} tabIndex={-1} className="card evaluation-form-card evaluation-report" aria-labelledby="evaluation-report-title">
+      <h3 id="evaluation-report-title">受控评测报告</h3>
+      <form onSubmit={start}>
+        <label>Evaluation ID<input name="evaluation" defaultValue={initialEvaluation} placeholder="eval_…" required maxLength={64} /></label>
+        <label>{signedIn ? "报告令牌（可选）" : "报告令牌"}<input name="token" type="password" autoComplete="off" required={!signedIn} /></label>
+        <button className="btn btn-primary" type="submit">查看报告</button>
+      </form>
+      {access instanceof Error ? <p role="alert" className="comparison-error">{access.message}</p>
+        : access && <ReportResult key={access.request} access={access} onFailure={setAccess} />}
+    </section>
+  );
+}
+
+function ReportResult({ access, onFailure }: { access: Access; onFailure: (error: Error) => void }) {
+  const [report, setReport] = useState<Report>();
+  const [target, setTarget] = useState<FailedTrial>();
+  const [trace, setTrace] = useState<EvaluationTrace | Error>();
+  const [limit, setLimit] = useState(displayCount);
+
   useEffect(() => {
-    if (!access) return;
     const controller = new AbortController();
     let timer: number | undefined;
     function load() {
-      if (!access) return;
       getEvaluationReport(access.evaluation, access.token, controller.signal)
         .then((next) => {
           if (controller.signal.aborted) return;
@@ -99,73 +130,48 @@ export default function EvaluationReport({ initialEvaluation }: { initialEvaluat
             timer = window.setTimeout(load, 2000);
           }
         })
-        .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
+        .catch((failure: Error) => { if (!controller.signal.aborted) onFailure(failure); });
     }
     load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [access]);
+  }, [access, onFailure]);
 
   useEffect(() => {
-    if (!access || !target) return;
+    if (!target) return;
     const controller = new AbortController();
     getEvaluationTrace(access.evaluation, target.task_id, target.repeat_index, access.token, controller.signal)
       .then((result) => { if (!controller.signal.aborted) setTrace(result); })
-      .catch((failure: Error) => { if (!controller.signal.aborted) setTraceError(failure.message); });
+      .catch((failure: Error) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof EvaluationAuthError) onFailure(failure);
+        else setTrace(failure);
+      });
     return () => controller.abort();
-  }, [access, target]);
+  }, [access, target, onFailure]);
 
-  function start(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const input = form.elements.namedItem("token") as HTMLInputElement;
-    const evaluation = String(new FormData(form).get("evaluation") ?? "").trim();
-    const token = input.value.trim();
-    if (!evaluation || (!token && !user)) return;
-    input.value = "";
-    setAccess({ evaluation, token });
-    setReport(undefined);
-    setTarget(undefined);
-    setTrace(undefined);
-    setTraceError("");
-    setError("");
-    setLimit(displayCount);
-  }
-
-  const failed = report?.visibility === "public" ? report.failed_trials ?? [] : [];
+  if (!report) return <p role="status">正在读取评测报告</p>;
+  const failed = report.visibility === "public" ? report.failed_trials ?? [] : [];
   return (
-    <section id="evaluation-report" ref={section} tabIndex={-1} className="card evaluation-form-card evaluation-report" aria-labelledby="evaluation-report-title">
-      <h3 id="evaluation-report-title">受控评测报告</h3>
-      <form onSubmit={start}>
-        <label>Evaluation ID<input name="evaluation" defaultValue={initialEvaluation} placeholder="eval_…" required maxLength={64} /></label>
-        <label>{user ? "报告令牌（可选）" : "报告令牌"}<input name="token" type="password" autoComplete="off" required={!user} /></label>
-        <button className="btn btn-primary" type="submit">查看报告</button>
-      </form>
-      {error && <p role="alert" className="comparison-error">{error}</p>}
-      {access && !error && !report && <p role="status">正在读取评测报告</p>}
-      {report && (
-        <div className="evaluation-report-result">
-          <ReportStats report={report} />
-          {failed.length > 0 && (
-            <>
-              <h4>失败 Trial <span className="sys-sub">{failed.length} 条</span></h4>
-              <ul className="evaluation-report-failures">
-                {failed.slice(0, limit).map((trial) => (
-                  <li key={`${trial.task_id}:${trial.repeat_index}`}>
-                    <code>{trial.task_id}</code><span>第 {trial.repeat_index} 轮 · {reasons[trial.reason_code] ?? trial.reason_code}</span>
-                    <button type="button" className="chip" aria-label={`查看追踪 ${trial.task_id} 第 ${trial.repeat_index} 轮`}
-                      onClick={() => { setTrace(undefined); setTraceError(""); setTarget({ ...trial }); }}>查看追踪</button>
-                  </li>
-                ))}
-              </ul>
-              {failed.length > limit && <button type="button" className="chip" onClick={() => setLimit(limit + displayCount)}>显示更多</button>}
-            </>
-          )}
-          {report.visibility === "public" && report.summary && !failed.length && <p>当前评分没有失败 Trial。</p>}
-          {traceError && <p role="alert" className="comparison-error">{traceError}</p>}
-          {target && !traceError && !trace && <p role="status">正在读取执行追踪</p>}
-          {trace && <TraceAttempts trace={trace} />}
-        </div>
+    <div className="evaluation-report-result">
+      <ReportStats report={report} />
+      {failed.length > 0 && (
+        <>
+          <h4>失败 Trial <span className="sys-sub">{failed.length} 条</span></h4>
+          <ul className="evaluation-report-failures">
+            {failed.slice(0, limit).map((trial) => (
+              <li key={`${trial.task_id}:${trial.repeat_index}`}>
+                <code>{trial.task_id}</code><span>第 {trial.repeat_index} 轮 · {reasons[trial.reason_code] ?? trial.reason_code}</span>
+                <button type="button" className="chip" aria-label={`查看追踪 ${trial.task_id} 第 ${trial.repeat_index} 轮`}
+                  onClick={() => { setTrace(undefined); setTarget({ ...trial }); }}>查看追踪</button>
+              </li>
+            ))}
+          </ul>
+          {failed.length > limit && <button type="button" className="chip" onClick={() => setLimit(limit + displayCount)}>显示更多</button>}
+        </>
       )}
-    </section>
+      {report.visibility === "public" && report.summary && !failed.length && <p>当前评分没有失败 Trial。</p>}
+      {failed.length > 0 && target && (trace instanceof Error ? <p role="alert" className="comparison-error">{trace.message}</p>
+        : trace ? <TraceAttempts trace={trace} /> : <p role="status">正在读取执行追踪</p>)}
+    </div>
   );
 }
