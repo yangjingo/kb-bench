@@ -626,10 +626,22 @@ def export_traces_now(client, submission_id, *, session_factory=SessionLocal):
         }
 
 
-def synchronize_scores(client, published=None, published_traces=None, *, session_factory=SessionLocal):
-    """自动导出的补同步入口：先补齐持久作业，再按队列顺序消费。"""
-    recover_publication_jobs(session_factory=session_factory)
-    return drain_publication_queue(client, session_factory=session_factory)
+def synchronize_scores(client, published=None, published_traces=None, *, session_factory=SessionLocal, watch=False):
+    """Backfill once per successful startup. New scores and reviews enqueue in their own transactions."""
+    recovered = False
+    while True:
+        try:
+            if not recovered:
+                recover_publication_jobs(session_factory=session_factory)
+                recovered = True
+            count = drain_publication_queue(client, session_factory=session_factory)
+            if not watch:
+                return count
+        except Exception as error:
+            if not watch:
+                raise
+            log.warning("Score synchronization unavailable (%s)", type(error).__name__)
+        time.sleep(30)
 
 
 def main():
@@ -655,18 +667,11 @@ def main():
             log.warning("Submission trace sync unavailable (%s)", type(error).__name__)
             parser.exit(1)
         return
-    published = set()
-    published_traces = set()
-    while True:
-        try:
-            synchronize_scores(client, published, published_traces)
-        except Exception as error:
-            log.warning("Score synchronization unavailable (%s)", type(error).__name__)
-            if not args.watch:
-                raise SystemExit(1) from None
-        if not args.watch:
-            break
-        time.sleep(30)
+    try:
+        synchronize_scores(client, watch=args.watch)
+    except Exception as error:
+        log.warning("Score synchronization unavailable (%s)", type(error).__name__)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
