@@ -1,6 +1,148 @@
 # KB-Bench 重构日志
 
-2026-12-27 更新 · `master` · [RFC 0002](rfc/0002-astra-simplify.md) · [合入复核](#acceptance-20261227) · [逐项记录](#第二阶段验收-2026-12-25) · [总跟踪 #12](https://github.com/yangjingo/kb-bench/issues/12)
+2026-12-27 更新 · `master` · [RFC 0002](rfc/0002-astra-simplify.md) · [第三阶段计划](#phase3) · [第三阶段 #15](https://github.com/yangjingo/kb-bench/issues/15) · [第二阶段复核](#acceptance-20261227) · [第二阶段逐项记录](#第二阶段验收-2026-12-25) · [第二阶段 #12](https://github.com/yangjingo/kb-bench/issues/12)
+
+<a name="phase3"></a>
+
+## 第三阶段 · Backend 与 Frontend 简化计划（2026-12-27）
+
+**12 个 PR，分 5 轮推进。** 保留单容器、External Only、两类外部提交、历史授权读取、真实 Harness 体验场与 MLflow 手动比较。减少重复校验、无效查询和前端重复状态。代码基线为 [7329bd9](https://github.com/yangjingo/kb-bench/commit/7329bd9b54f38ea21d052da05847eedea79eff81)，生产有效行 12,323（后端 5,551、前端 4,387）。以下为计划与验收标准，勾选进度以 [第三阶段 #15](https://github.com/yangjingo/kb-bench/issues/15) 为准。
+
+建议从最新 `master` 为每项开短分支（如 `refactor/phase3-b1`），前置合入后同步并复测，逐个 PR 合回 `master`。旧分支 `refactor/astra-simplify` 的改动已随 [PR #13](https://github.com/yangjingo/kb-bench/pull/13) 合入，保留作第二阶段快照。
+
+### 并行顺序与合入依赖
+
+轮次用于排期，按每项前置决定合入时机，无关任务无需互等。00 为独立 PR。优先启动 00、B1、F1，先用 Playwright 核实 F1、F2 的风险。
+
+| 轮次 | 后端 | 前端 | 契约与集成 |
+|---|---|---|---|
+| 1 | [B1 历史反馈写锁](#phase3-b1) | [F1 审核冲突](#phase3-f1) | [00 基线](#phase3-00) |
+| 2 | [B2 独立轮询](#phase3-b2)、[B4 榜单分组](#phase3-b4)、[B5 题目分页](#phase3-b5) | [F2 报告授权](#phase3-f2) | 复用 00 的夹具 |
+| 3 | [B3 发布与租约](#phase3-b3) | 准备权限和空值样例 | [X1 服务端列表契约](#phase3-x1) |
+| 4 | [B6 计划与封存证据](#phase3-b6) | [X2 使用生成类型](#phase3-x2) | 复测 03、08 和 SDK |
+| 5 | 复测五条读路径 | [F3 题集编辑](#phase3-f3) | [同一 SHA 集成验收](#phase3-done) |
+
+涉及同一文件时，按以下顺序合入以减少冲突。
+
+- `submissions_api.py` 按 B4 → X1 → B6，`submission_tracing.py` 按 B3 → B6。
+- `mlflow_score_runs.py` 按 B2 → B3，`Admin.tsx` 按 F1 → X2。
+- B4 与 B5 分别扩展已有榜单和分页用例。F1 与 F2 可并行开发，若共改请求逻辑则先合 F1。
+
+[第二阶段 #12](https://github.com/yangjingo/kb-bench/issues/12) 的任务 12/G 与首轮并行，单独修正只读清单，覆盖仅余取消中作业时阻断、local 与 managed 分类、已上传未提交单列和旧镜像预检。B3 对 12/G 的依赖仅限队列代码，无需等现场排空。现场排空、真实网关与 Harness、非空副本、MLflow 追补和回滚继续记录在 [#14](https://github.com/yangjingo/kb-bench/issues/14)。任务 13、14 按同一发布候选 SHA 取证，不计入第三阶段 12 项。
+
+### 逐项验收标准
+
+<a name="phase3-00"></a>
+
+#### 00 · 固定性能、契约与规模基线
+
+第 1 轮 · 无前置依赖 · [recheck_concurrency.py](../tests/perf/recheck_concurrency.py)
+
+**验收**　同一计数脚本在 `56926f8` 与 `7329bd9` 分别复算出 12,566 与 12,323 个生产有效行。保留五条读路径逐轮原始数据，耗时与分配峰值分开测。固定 SHA、机器、依赖和夹具。记录 SQL 次数、返回行数、响应摘要及进程分配峰值。补混合状态、多租户、隐藏题、未绑定旧评分、未审核重评、拒绝与空结果。RFC 历史目标和第三阶段防回退基线分别出表。
+
+<a name="phase3-b1"></a>
+
+#### B1 · 历史审核反馈调用 MLflow 前释放写锁
+
+第 1 轮 · 无前置依赖 · [evaluation_tracing.py](../website/backend/app/evaluation_tracing.py)
+
+**验收**　SQLite 开启 WAL，在模拟导出阻塞时，另一连接仍能写入并提交。撤销、接管、迟到或丢响应时，旧消费者不得覆盖新状态。`export_feedback` 在远程调用前提交短事务。成功和失败回写均核对作业、fence、租约、审核修订与评分版本。对结果不明的远端反馈按版本对账。保留历史读取和重放。
+
+<a name="phase3-f1"></a>
+
+#### F1 · 审核冲突后禁止提交旧版本
+
+第 1 轮 · 无前置依赖 · [Admin.tsx](../website/frontend/src/pages/Admin.tsx)
+
+**验收**　Playwright 覆盖 409 → 刷新失败 → 手动刷新 → 再确认。失败期间鼠标与键盘都不能再次发出审核或重评请求。刷新成功后仅允许用户确认新的 `review_revision` 和 `assessment_set_id`，禁止自动重发。切换账号、搜索、翻页、清空、乱序响应均不串数据，回归关联分页和 401。
+
+<a name="phase3-b2"></a>
+
+#### B2 · 独立 `--watch` 只在启动时补齐历史作业
+
+第 2 轮 · 依赖 00 · [mlflow_score_runs.py](../website/backend/app/mlflow_score_runs.py)
+
+**验收**　2,000 个已完成作业、无积压，首次补齐成功后每轮 0 次 INSERT、1 次 SELECT。补齐失败可重试，新评分与获准 Trace 下一轮可消费。统计 SQL 尝试次数，原来的冲突忽略不等于新增记录。覆盖各写入方的事务入队、失败退避、重启恢复和手动补同步，不自动重放已完成事件。默认容器 Worker 已在启动时补齐。
+
+<a name="phase3-b4"></a>
+
+#### B4 · 精简榜单分组查询并统一分组规则
+
+第 2 轮 · 依赖 00 · [submissions_api.py](../website/backend/app/submissions_api.py)
+
+**验收**　匿名查询同组的 1,000 个公开已审核提交，数据库只向 Python 返回 1 行分组候选。`board_id`、排名、并列、币种与游标不变。使用 `scale=1000, tenants=1, mixed=False`。保留审核固定版本、未绑定旧记录回退、隐藏题租户权限、种子和预算规则。先选有效成绩，再排名，最后筛选。分组与明细的 HTTP P95 分别核验。
+
+<a name="phase3-b5"></a>
+
+#### B5 · 按公开 ID 分页读取题目
+
+第 2 轮 · 依赖 00 · [dataset_service.py](../website/backend/app/dataset_service.py)
+
+**验收**　万题取 20 条，`dataset_tasks` 最多 2 次 SELECT。按公开 ID 跨页无重漏，只返回公开且 `ACCEPTED` 的题目。最大档 HTTP P95 较历史基线下降至少 60%。覆盖首尾、空页、旧导入 ID 不同、内置 Demo 和小题集。概览示例仍按冻结顺序。若新增索引，提交查询计划、体积、导入耗时和迁移回退证据。
+
+<a name="phase3-f2"></a>
+
+#### F2 · 按当前授权管理报告、轮询和 Trace
+
+第 2 轮 · 可独立开发，共改请求逻辑时在 F1 后合入 · [EvaluationReport.tsx](../website/frontend/src/components/EvaluationReport.tsx)
+
+**验收**　登出、换租户或同 ID 换令牌后清除旧结果，忽略迟到 Trace。同身份聚焦不重置，每份报告至多一条轮询链，终态及卸载后停止轮询。分别测会话、Bearer、401、深链、焦点和重试。隐藏题无失败详情。令牌不进入 URL、组件键、缓存键、持久存储或日志。
+
+<a name="phase3-b3"></a>
+
+#### B3 · 统一发布资格与租约校验
+
+第 3 轮 · 依赖 B1、B2、12/G 的队列清单修正 · [evaluation_queue.py](../website/backend/app/evaluation_queue.py)
+
+**验收**　手动入队和发送前使用同一规则，两次均校验。批量唤醒不重放完成事件。03、08 回归通过，查重后至 `start_trace` 前再验租约，失租者不能发送或写终态。校验审核版本、公开性、租户、评分归属和原件。手动拒绝要报错，排队后撤销则跳过。保留指定任务重放，区分 Run 的 owner 与 pending 对账、作业租约和评分事务。
+
+<a name="phase3-x1"></a>
+
+#### X1 · 为题集和审核列表声明响应契约
+
+第 3 轮 · 依赖 00、B4 · [export_openapi.py](../website/backend/app/export_openapi.py)
+
+**验收**　`list_datasets` 和 `list_submissions` 的 200 JSON 响应消除 `unknown`。服务端、OpenAPI、生成 SDK 同一 PR 提交，兼容旧前端。按样例比对字段缺失与 `null`、嵌套摘要、下载权限、错误、游标、路径和操作 ID。覆盖匿名、管理、内置、隐藏、未评分和失败状态。通过契约与 SDK 检查，复测待审 P95 和分配峰值。
+
+<a name="phase3-b6"></a>
+
+#### B6 · 复用已鉴权计划和封存证据读取逻辑
+
+第 4 轮 · 依赖 B3、B4、X1 · [evaluation_api.py](../website/backend/app/evaluation_api.py)
+
+**验收**　全新会话正常读取未受理上传，`_load_bundle` 最多 2 次 SELECT。同一验证内只解包一次。404/409 优先级、已受理过期重试、旧上传槽与 Trial 回退保持一致。跨租户、不同 actor、篡改、缺失、摘要错配和超限均按原规则处理。外部评分与 Trace 保留 2 MiB，历史托管原件评分及错题回看保留 32 MiB。上传、封存、重评、导出各自校验，不跨请求缓存答案。
+
+<a name="phase3-x2"></a>
+
+#### X2 · 前端直接使用生成的列表类型
+
+第 4 轮 · 依赖 X1、F1 · [auth.ts](../website/frontend/src/api/auth.ts)
+
+**验收**　删除三份重复手写结构。只有 `artifact_available === true` 才显示下载入口，下载接口独立鉴权。SDK、构建、API 和 UI 测试通过。替换 `ReviewSubmission`、`ManagedDataset`、`DatasetVersionSummary` 的重复声明。覆盖公开且已有评分但缺下载字段的旧服务、无权限、无原件、隐藏题与授权下载。分别验证匿名无凭据、后台会话禁缓存、私有 Bearer 与 SSE。
+
+<a name="phase3-f3"></a>
+
+#### F3 · 合并题集编辑状态
+
+第 5 轮 · 依赖 X2 · [AdminDatasets.tsx](../website/frontend/src/components/AdminDatasets.tsx)
+
+**验收**　关闭、新建、编辑互斥。草稿或账号切换后迟到结果不能覆盖当前编辑。手机和键盘可完成导入、失败重试、发布及新建版本。验证焦点、取消、文件框重置、目录同步失败清单、上传与发布失败重试、退役确认。新版本继承 track 和可见性，旧版本可查。
+
+<a name="phase3-done"></a>
+
+### 第三阶段关闭条件
+
+B5、B6、F2、F3 及全部前置合入后，在同一候选 SHA 完成集成复测。12 项均有合入与验收证据，且下列结果已回填日志后，方可关闭第三阶段跟踪。第二阶段现场项独立判定。
+
+| 检查 | 通过条件 |
+|---|---|
+| 兼容性 | 比对 57 个保留操作的正常与失败响应，逐项验证 10 个批准退役操作。覆盖 8 个页面、稳定与兼容 CLI、03/08 全量回归。在 Ubuntu、Windows 安装 wheel，普通答卷和 Terminal-v2 均完成计划、上传、评分、审核、上榜、重评。重复提交只受理一次，重评不改变已审核版本。 |
+| 历史目标 | 按 RFC 原始口径，最大档待审、题目列表 P95 各下降至少 60%，榜单分组、明细各下降至少 40%。[固定夹具](../tests/perf/read_paths_bench.py) 五条路径含概览，每条最多 3 条 SQL。另测混合状态和多租户。函数查询次数单独记录，HTTP 未同机对照则标未验证。 |
+| 防回退 | 对 00 固定的第三阶段基线与候选做[同机交错复测](../tests/perf/recheck_concurrency.py)。预热后按 1、8、32 并发各至少 3 轮，每轮 100 次，取各轮中位数。各路径 P95 和分配峰值增幅、吞吐降幅均 ≤ 5%。超限保留原始结果并扩样。 |
+| 前端 | 通过 SDK 一致性、类型构建、API 和 UI 测试。[体验场回放](../website/frontend/tests/playground-soak.spec.ts) 72 次会话 × 240 片段，覆盖输入、发送、流式更新、回到底部、停止与重试。主 JS gzip 较 RFC 原始基线至少减少 25%，首屏请求数和交互延迟不增加。 |
+| 规模与回滚 | 逐 PR 记录生产有效行、物理行、测试、生成物、依赖变化和删除的重复逻辑。保护性增量单列，8,000 行仍为长期目标。B5 若加索引须可逆。X1 先于 X2 部署，回滚顺序相反。回退前核对新增写入与远端发布结果。 |
+
+**回填格式**　任务编号 · PR 链接 · 合入 SHA · 测试及脱敏证据 · 改动前后指标 · 规模变化 · 遗留与回滚方式。
 
 <a name="acceptance-20261227"></a>
 
@@ -142,4 +284,4 @@
 
 ## 历史资料
 
-12-16 的 28 项候选取舍清单、五种组合测算、第一阶段六批计划与 01–14 的详细验收清单保存在提交 `9d6eea2` 的 `docs/refactor-log.md`；本轮验收标准以 [RFC 0002](rfc/0002-astra-simplify.md) 与 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12) 为准。审计清单可用 `git ls-tree -r --name-only 9d6eea2 -- docs/audits/2026-12-16` 查看。
+12-16 的 28 项候选取舍清单、五种组合测算、第一阶段六批计划与 01–14 的详细验收清单保存在提交 `9d6eea2` 的 `docs/refactor-log.md`；第二阶段验收标准以 [RFC 0002](rfc/0002-astra-simplify.md) 与 [Issue #12](https://github.com/yangjingo/kb-bench/issues/12) 为准。审计清单可用 `git ls-tree -r --name-only 9d6eea2 -- docs/audits/2026-12-16` 查看。
